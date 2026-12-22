@@ -720,10 +720,9 @@ public partial class MainWindowViewModel
             await CloseLeaderSessionIfOwnedAsync(runtime, "exit").ConfigureAwait(false);
             ReleaseLeaderSession(runtime);
             runtime.ClosePendingUpdates();
-            runtime.DetachRows();
+            await runtime.DetachRowsAndResetTranscriptAsync().ConfigureAwait(false);
             try { runtime.ProcessLease?.Dispose(); } catch (Exception) { /* 已释放 */ }
             runtime.ProcessLease = null;
-            runtime.ResetTranscript();
         }
         finally
         {

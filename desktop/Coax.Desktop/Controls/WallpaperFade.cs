@@ -52,6 +52,24 @@ public sealed class WallpaperFade : Control
 
     private Control? _layer;
     private string? _layerName;
+    private Size? _lastArrangeSize;
+    private ImageBrush? _cachedArt;
+    private ArtKey? _cachedArtKey;
+    private LinearGradientBrush? _solidFadeBrush;
+    private Color? _solidFadeColor;
+    private double _solidFadeOpacity = -1;
+
+    private readonly record struct ArtKey(
+        IImageBrushSource Image,
+        ImageBrush Master,
+        Control Layer,
+        Size BoundsSize,
+        Size LayerSize,
+        Point Offset,
+        RelativeRect SourceRect,
+        Stretch MasterStretch,
+        RelativeRect MasterDestinationRect,
+        ITransform? MasterTransform);
 
     public WallpaperFade()
     {
@@ -96,10 +114,17 @@ public sealed class WallpaperFade : Control
         {
             _layer = null;
             _layerName = null;
+            _cachedArt = null;
+            _cachedArtKey = null;
             InvalidateVisual();
         }
-        else if (p == ImageProperty || p == MasterBrushProperty || p == BaseBrushProperty ||
-                 p == ArtOpacityProperty)
+        else if (p == ImageProperty || p == MasterBrushProperty)
+        {
+            _cachedArt = null;
+            _cachedArtKey = null;
+            InvalidateVisual();
+        }
+        else if (p == BaseBrushProperty || p == ArtOpacityProperty)
         {
             InvalidateVisual();
         }
@@ -108,8 +133,12 @@ public sealed class WallpaperFade : Control
     protected override Size ArrangeOverride(Size finalSize)
     {
         var size = base.ArrangeOverride(finalSize);
-        // 中缝拖动后壁纸层与本控件同时换尺寸：重画一次，淡出末段才跟得上新的 cover 摆位。
-        InvalidateVisual();
+        // 仅尺寸真正变化时重绘；位置 / 壁纸摆位变化由 ArtKey 比较自动刷新。
+        if (_lastArrangeSize != finalSize)
+        {
+            _lastArrangeSize = finalSize;
+            InvalidateVisual();
+        }
         return size;
     }
 
@@ -118,20 +147,56 @@ public sealed class WallpaperFade : Control
         var size = Bounds.Size;
         if (size.Width <= 0 || size.Height <= 0) return;
         var rect = new Rect(size);
+        var baseBrush = BaseBrush;
+        var art = BuildArt(size);
+
+        // 无壁纸图时不要 PushOpacityMask（会建离屏 mask 层）：纯色底直接用纵向渐变铺满。
+        if (art is null && baseBrush is ISolidColorBrush solid)
+        {
+            context.FillRectangle(GetSolidFadeBrush(solid), rect);
+            return;
+        }
 
         using var mask = context.PushOpacityMask(Ramp, rect);
 
         // 页底色先铺满（无壁纸时这条就是淡出目标）；壁纸按实际权重叠在上面。
-        if (BaseBrush is { } baseBrush) context.FillRectangle(baseBrush, rect);
-        if (BuildArt(size) is { } art)
+        if (baseBrush is { } fill) context.FillRectangle(fill, rect);
+        if (art is not null)
         {
             using var artOpacity = context.PushOpacity(System.Math.Clamp(ArtOpacity, 0, 1));
             context.FillRectangle(art, rect);
         }
     }
 
+    private LinearGradientBrush GetSolidFadeBrush(ISolidColorBrush solid)
+    {
+        var color = solid.Color;
+        var opacity = solid.Opacity;
+        if (_solidFadeBrush is not null &&
+            _solidFadeColor == color &&
+            _solidFadeOpacity.Equals(opacity))
+        {
+            return _solidFadeBrush;
+        }
+
+        _solidFadeColor = color;
+        _solidFadeOpacity = opacity;
+        _solidFadeBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            Opacity = opacity,
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 0),
+                new GradientStop(color, 1),
+            },
+        };
+        return _solidFadeBrush;
+    }
+
     /// <summary>把壁纸层在当前视口里的 cover 摆位，重采样成本控件这一小块。</summary>
-    private IBrush? BuildArt(Size size)
+    private ImageBrush? BuildArt(Size size)
     {
         var layer = ResolveLayer();
         var master = MasterBrush;
@@ -144,16 +209,23 @@ public sealed class WallpaperFade : Control
         var at = this.TranslatePoint(new Point(0, 0), layer);
         if (at is null) return null;
 
+        var key = new ArtKey(image, master, layer, size, layer.Bounds.Size, at.Value, sr,
+            master.Stretch, master.DestinationRect, master.Transform);
+        if (_cachedArt is not null && _cachedArtKey == key) return _cachedArt;
+
         double u0 = sr.Rect.X + at.Value.X / lw * sr.Rect.Width;
         double v0 = sr.Rect.Y + at.Value.Y / lh * sr.Rect.Height;
         double rw = size.Width / lw * sr.Rect.Width;
         double rh = size.Height / lh * sr.Rect.Height;
-        return new ImageBrush(image)
+        var brush = new ImageBrush(image)
         {
             Stretch = Stretch.Fill,
             SourceRect = new RelativeRect(u0, v0, rw, rh, RelativeUnit.Relative),
             DestinationRect = new RelativeRect(0, 0, 1, 1, RelativeUnit.Relative),
         };
+        _cachedArtKey = key;
+        _cachedArt = brush;
+        return brush;
     }
 
     private Control? ResolveLayer()

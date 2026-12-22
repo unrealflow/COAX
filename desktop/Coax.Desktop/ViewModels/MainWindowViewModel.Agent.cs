@@ -777,8 +777,7 @@ public partial class MainWindowViewModel
         // 恢复成功：同一 sessionId 由新连接接管，旧连接只停不 close leader 会话（设计 2026-12-18 §0.4）。
         try { await old.Session!.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 进程可能已退出 */ }
         try { await old.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
-        old.DetachRows();
-        old.ResetTranscript();
+        await old.DetachRowsAndResetTranscriptAsync().ConfigureAwait(false);
     }
 
     private readonly SemaphoreSlim _sessionCapGate = new(1, 1);
@@ -1092,10 +1091,20 @@ public partial class MainWindowViewModel
         return "session-" + (max + 1);
     }
 
+    /// <summary>把会话流的尾追加 / 未读清理回调挂到运行时（注册与休眠唤醒共用）。</summary>
+    private void ArmRuntimeStreamCallbacks(SessionRuntime runtime)
+    {
+        runtime.FlushPendingRowAppends = Stream.FlushPendingAppends;
+        runtime.DiscardPendingRowAppends = () => Stream.DiscardPendingAppends(runtime);
+        runtime.ForgetUnreadPending = () => Stream.ForgetUnreadPendingFor(runtime);
+        runtime.ForgetUnreadPendingRow = Stream.ForgetUnreadPendingRow;
+    }
+
     /// <summary>把一个新运行时接进它自己的工作区：订阅行集合；只有当前工作区才切视图。</summary>
     public void RegisterRuntime(WorkspaceState workspace, SessionRuntime runtime)
     {
         runtime.Workspace = workspace;
+        ArmRuntimeStreamCallbacks(runtime);
         if (runtime.RowsChangedHandler is null)
         {
             System.Collections.Specialized.NotifyCollectionChangedEventHandler handler =
@@ -1120,6 +1129,9 @@ public partial class MainWindowViewModel
     /// <summary>把运行时从工作区列表与订阅上摘掉（失败清理 / 会话关闭）：退订行集合并收口活动会话指向。</summary>
     public void UnregisterRuntime(WorkspaceState workspace, SessionRuntime runtime)
     {
+        // 摘除运行时前先丢弃属于它的合并尾追加，避免延迟 flush 写入已释放对象。
+        Stream.DiscardPendingAppends(runtime);
+        Stream.ForgetUnreadPendingFor(runtime);
         if (runtime.RowsChangedHandler is { } handler)
         {
             runtime.Rows.CollectionChanged -= handler;
@@ -1411,9 +1423,31 @@ public partial class MainWindowViewModel
         try { await runtime.Session!.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         // 未应用的更新与它的溢出文件一起收尾（进程停了不会再有人消费）。
         runtime.ClosePendingUpdates();
-        await _ui.InvokeAsync(() => UnregisterRuntime(owner, runtime)).ConfigureAwait(false);
-        // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
-        runtime.ResetTranscript();
+        try
+        {
+            await _ui.InvokeAsync(() =>
+            {
+                UnregisterRuntime(owner, runtime);
+                // 历史只有 Grok 源文件一份：丢掉游标即可，没有会话内副本要清理。
+                runtime.ResetTranscript();
+            }).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 调度器不可用（窗口已关闭）：不跨线程改会话集合；关窗路径不再调用 UnregisterRuntime，
+            // 只做线程安全的收尾并吞掉异常。
+            try
+            {
+                Stream.DiscardPendingAppends(runtime);
+                Stream.ForgetUnreadPendingFor(runtime);
+                runtime.DetachRows();
+                runtime.ResetTranscript();
+            }
+            catch (Exception)
+            {
+                // 收尾尽力而为，不把异常抛回关闭链。
+            }
+        }
     }
     /// <summary>删除历史会话前关闭本窗口里打开的运行时（跨工作区按自有集合移除）。</summary>
     private async Task CloseSessionRuntimeForDeleteAsync(SessionRuntime runtime)
@@ -1426,14 +1460,30 @@ public partial class MainWindowViewModel
             await CloseSessionTabAsync(tab).ConfigureAwait(true);
             return;
         }
-        UnregisterRuntime(owner, runtime);
+        // UnregisterRuntime 由 TeardownSessionRuntimeAsync 在 UI 线程统一调用，这里不重复。
         await TeardownSessionRuntimeAsync(runtime, owner, "delete", "SESSION_DELETED").ConfigureAwait(false);
         await StopServicesIfIdleAsync(owner).ConfigureAwait(false);
-        await _ui.InvokeAsync(() =>
+        try
         {
-            RefreshSessionTabsFor(owner);
-            Host?.NotifyChanged();
-        }).ConfigureAwait(false);
+            await _ui.InvokeAsync(() =>
+            {
+                RefreshSessionTabsFor(owner);
+                Host?.NotifyChanged();
+            }).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 调度器不可用（窗口已关闭）：不跨线程改页签集合，只做线程安全的收尾并吞掉异常。
+            try
+            {
+                runtime.DetachRows();
+                runtime.ResetTranscript();
+            }
+            catch (Exception)
+            {
+                // 收尾尽力而为，不把异常抛回删除链。
+            }
+        }
     }
 
     /// <summary>
@@ -1467,6 +1517,8 @@ public partial class MainWindowViewModel
         StartTrace.Mark($"session.activate {runtime.LocalId} title={runtime.TrajectoryTitle}");
         // 点任何工作区会话都离开 Super 表面；Super 的草稿 / 滚动在换输入栏之前收下。
         var wasSuper = _superSurfaceActive;
+        // 切换 _activeSession 前先把旧活动会话合并的尾追加落完。
+        Stream.FlushPendingAppends();
         DeactivateSuperSurface();
         if (ReferenceEquals(runtime, _activeSession))
         {
@@ -1480,6 +1532,8 @@ public partial class MainWindowViewModel
             RefreshSessionTabs();
             return;
         }
+        // 真正切走旧会话时才清它的未读待补计条目；重复激活当前会话不能清掉刚登记的流式行。
+        if (_activeSession is { } previous) Stream.ForgetUnreadPendingFor(previous);
 
         if (_activeSession is { } old && !wasSuper)
         {
@@ -1507,6 +1561,7 @@ public partial class MainWindowViewModel
     /// </summary>
     private void ProjectSessionSurface(SessionRuntime runtime)
     {
+        Stream.ForgetUnreadPendingExcept(runtime);
         _session = runtime.Session;
         // C-23：唤醒时目标不在前台，草稿挂起到切回目标再补写（其它会话不被覆盖）。
         HibernationDraftRouting.ApplyPending(runtime, _pendingHibernationDrafts);
@@ -2125,6 +2180,7 @@ public partial class MainWindowViewModel
             return;
         }
         // 重启只作用于发起方工作区的当前会话：await 期间切走也不把清理 / 新会话落错地方。
+        // Super 运行时是窗口级全局会话，不随工作区会话重启释放；关窗由 StopSuperagentMonitor 收尾。
         var workspace = _state;
         var old = workspace.ActiveSession;
         if (old is not null)
@@ -2132,11 +2188,19 @@ public partial class MainWindowViewModel
             // 切换 agent：只有目标确实属于旧会话时才撤投影；别的会话的目标不能被顺手清掉。
             if (workspace.ReviewLoop?.ClearGoalIfSession(old.SessionKey, "AGENT_RESTART") == true)
                 ClearGoalProjection(workspace);
-            workspace.Sessions.Remove(old);
+            // 统一收口：先丢弃合并尾追加、解绑会话与行集合回调、清理行内存，再切换活动会话。
+            Stream.DiscardPendingAppends(old);
+            UnhookSession(old);
+            old.ClosePendingUpdates();
             if (ReferenceEquals(workspace.ActiveSession, old)) workspace.ActiveSession = null;
+            UnregisterRuntime(workspace, old);
+            old.ReleaseRowsForDispose();
+            old.ResetTranscript();
             // 旧运行时移出列表即不再使用：先让 leader 关闭，再释放归属与停连接（设计 2026-12-18 §5.3）。
             await CloseLeaderSessionIfOwnedAsync(old, "restart").ConfigureAwait(true);
             ReleaseLeaderSession(old);
+            old.ProcessLease?.Dispose();
+            old.ProcessLease = null;
             try { await old.Session!.StopAsync().ConfigureAwait(true); }
             catch { /* 进程可能已退出 */ }
             try { await old.Session!.DisposeAsync().ConfigureAwait(true); }

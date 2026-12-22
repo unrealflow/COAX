@@ -2925,7 +2925,7 @@
             <TextBlock Classes="fieldDesc" Text="没有匹配的设置项"
                        IsVisible="{Binding SettingsVisibility.NoMatches}" />
 
-            <Border Classes="card" Margin="0" IsVisible="{Binding SettingsVisibility.RunSectionVisible}">
+            <Border Classes="card" Name="SettingsCardRun" Margin="0" IsVisible="{Binding SettingsVisibility.RunSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="运行开关" />
                 <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
@@ -3083,90 +3083,124 @@
             </Border>
 
             <!-- A19 登录 / 鉴权：initialize 的 authMethods → ACP authenticate；登出 ACP 未定义。 -->
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardAuth" Margin="0"
                     IsVisible="{Binding SettingsVisibility.AuthSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="登录 / 鉴权" />
-                <ItemsControl ItemsSource="{Binding AuthMethods}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:AuthMethodRow">
-                      <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
-                        <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
-                          <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
-                          <TextBlock Classes="fieldDesc" Text="{Binding Detail}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <Button Grid.Column="1" Classes="optionBtn" Content="登录"
-                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AuthenticateCommand}"
-                                CommandParameter="{Binding}" />
-                      </Grid>
+                <ctl:DeferredContent x:Name="SettingsDeferredAuth">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <ItemsControl ItemsSource="{Binding AuthMethods}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:AuthMethodRow">
+                              <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+                                <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
+                                  <TextBlock Classes="fieldDesc" Text="{Binding Label}" />
+                                  <TextBlock Classes="fieldDesc" Text="{Binding Detail}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Classes="optionBtn" Content="登录"
+                                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AuthenticateCommand}"
+                                        CommandParameter="{Binding}" />
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Classes="fieldDesc" Text="{Binding AuthStatus}" />
+                        <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                                   Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
+                      </StackPanel>
                     </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <TextBlock Classes="fieldDesc" Text="{Binding AuthStatus}" />
-                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                           Text="登出：ACP 未定义 sign-out 方法，凭据由 agent 自己持有（需要时在 agent 侧清理）。" />
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
               </StackPanel>
             </Border>
 
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardWallpaper" Margin="0"
                     IsVisible="{Binding SettingsVisibility.WallpaperSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="背景图权重" />
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.WallpaperVisible}">
-                  <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
-                          HorizontalAlignment="Left" />
-                  <TextBlock Classes="settingValue" Text="{Binding ImageWeightText}" VerticalAlignment="Center" />
-                </StackPanel>
-                <TextBlock Classes="toolKind" Text="保存方式：延迟写回 · 点下方按钮写回 agents.json" TextWrapping="Wrap" />
-                <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
-                        Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
+                <ctl:DeferredContent x:Name="SettingsDeferredWallpaper">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.WallpaperVisible}">
+                          <Slider Minimum="0" Maximum="1" Value="{Binding ImageWeight}" Width="280"
+                                  HorizontalAlignment="Left" />
+                          <TextBlock Classes="settingValue" Text="{Binding ImageWeightText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Classes="toolKind" Text="保存方式：延迟写回 · 点下方按钮写回 agents.json" TextWrapping="Wrap" />
+                        <Button Classes="optionBtn" Content="应用权重并写回 agents.json"
+                                Command="{Binding ApplyWallpaperCommand}" HorizontalAlignment="Left" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
               </StackPanel>
             </Border>
 
             <!-- 字体设置：全局字体 + 各区域字号（ui 段，ApplyFontsWithSave 写回 agents.json）。 -->
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardFont" Margin="0"
                     IsVisible="{Binding SettingsVisibility.FontSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="字体" />
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontUiVisible}">
-                  <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
-                  <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
-                            SelectedItem="{Binding UiFont}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontChatVisible}">
-                  <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChatFontSize}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontThoughtVisible}">
-                  <TextBlock Classes="fieldDesc" Text="思考内容" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ThoughtFontSize}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding ThoughtFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontInputVisible}">
-                  <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding InputFontSize}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontChromeVisible}">
-                  <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChromeFontSize}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.FontMonoVisible}">
-                  <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding MonoFontSize}" />
-                  <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                           Text="标题、行高、行内代码随会话正文缩放；围栏代码块跟随「代码与终端」。" />
+                <!-- 字体卡拆两个串行子块，逐拍挂载摊平长帧。 -->
+                <ctl:DeferredContent x:Name="SettingsDeferredFontA" IsVisible="{Binding SettingsVisibility.FontLeafAVisible}">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontUiVisible}">
+                          <TextBlock Classes="fieldDesc" Text="全局字体" Width="96" VerticalAlignment="Center" />
+                          <ComboBox Classes="headerSelect" Width="280" ItemsSource="{Binding FontOptions}"
+                                    SelectedItem="{Binding UiFont}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontChatVisible}">
+                          <TextBlock Classes="fieldDesc" Text="会话正文" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChatFontSize}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding ChatFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontThoughtVisible}">
+                          <TextBlock Classes="fieldDesc" Text="思考内容" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ThoughtFontSize}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding ThoughtFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
+                <ctl:DeferredContent x:Name="SettingsDeferredFontB" IsVisible="{Binding SettingsVisibility.FontLeafBVisible}">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontInputVisible}">
+                          <TextBlock Classes="fieldDesc" Text="输入框" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding InputFontSize}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding InputFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontChromeVisible}">
+                          <TextBlock Classes="fieldDesc" Text="界面与列表" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding ChromeFontSize}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding ChromeFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.FontMonoVisible}">
+                          <TextBlock Classes="fieldDesc" Text="代码与终端" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="9" Maximum="28" Width="200" Value="{Binding MonoFontSize}" />
+                          <TextBlock Classes="fieldDesc" Text="{Binding MonoFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                        <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                                   Text="标题、行高、行内代码随会话正文缩放；围栏代码块跟随「代码与终端」。" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
+                <!-- 操作区留在卡片外壳：过滤只命中 A 叶子时保存提示与写回按钮仍显示。 -->
                 <TextBlock Classes="toolKind" Text="保存方式：延迟写回 · 点下方按钮写回 agents.json" TextWrapping="Wrap" />
                 <Button Classes="optionBtn" Content="应用字体并写回 agents.json"
                         Command="{Binding ApplyFontsWithSaveCommand}" HorizontalAlignment="Left" />
@@ -3174,124 +3208,157 @@
             </Border>
 
             <!-- 终端外观（R2/R5）：字体族 / 字号 / 行高 / 最小对比度 / 关闭确认，写回 coax-terminal.json。 -->
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardTerminal" Margin="0"
                     IsVisible="{Binding SettingsVisibility.TerminalSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="终端外观" />
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalFontVisible}">
-                  <TextBlock Classes="fieldDesc" Text="字体族" Width="96" VerticalAlignment="Center" />
-                  <ComboBox Classes="headerSelect" Width="280" IsEditable="True"
-                            ItemsSource="{Binding FontOptions}"
-                            SelectedItem="{Binding TerminalFontFamily}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalFontSizeVisible}">
-                  <TextBlock Classes="fieldDesc" Text="字号（0=跟随）" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="0" Maximum="28" Width="200" Value="{Binding TerminalFontSize}" />
-                  <TextBlock Classes="fieldDesc"
-                             Text="{Binding TerminalFontSize, StringFormat={}{0:0.#} px}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalLineHeightVisible}">
-                  <TextBlock Classes="fieldDesc" Text="行高" Width="96" VerticalAlignment="Center" />
-                  <Slider Minimum="0.8" Maximum="2" Width="200" Value="{Binding TerminalLineHeight}" />
-                  <TextBlock Classes="fieldDesc"
-                             Text="{Binding TerminalLineHeight, StringFormat={}{0:0.##}×}" />
-                </StackPanel>
-                <CheckBox Classes="popCheck" Content="最小对比度 4.5（低对比前景自动提亮 / 压暗）"
-                          IsChecked="{Binding TerminalMinContrast}"
-                          IsVisible="{Binding SettingsVisibility.TerminalMinContrastVisible}"
-                          ToolTip.Tip="终端配置键：terminal.minContrast" />
-                <CheckBox Classes="popCheck" Content="关闭仍在运行的终端页签时先确认"
-                          IsChecked="{Binding TerminalCloseConfirm}"
-                          IsVisible="{Binding SettingsVisibility.TerminalCloseConfirmVisible}"
-                          ToolTip.Tip="终端配置键：terminal.closeConfirm" />
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalCursorStyleVisible}">
-                  <TextBlock Classes="fieldDesc" Text="光标样式" Width="96" VerticalAlignment="Center" />
-                  <ComboBox Classes="headerSelect" Width="160"
-                            ItemsSource="{Binding CursorStyleOptions}"
-                            SelectedItem="{Binding TerminalCursorStyle}" />
-                  <CheckBox Classes="popCheck" Content="闪烁" IsChecked="{Binding TerminalCursorBlink}"
-                            IsVisible="{Binding SettingsVisibility.TerminalCursorBlinkVisible}"
-                            ToolTip.Tip="终端配置键：terminal.cursorBlink" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalRightClickVisible}">
-                  <TextBlock Classes="fieldDesc" Text="右键行为" Width="96" VerticalAlignment="Center" />
-                  <ComboBox Classes="headerSelect" Width="160"
-                            ItemsSource="{Binding RightClickOptions}"
-                            SelectedItem="{Binding TerminalRightClickBehavior}" />
-                  <TextBlock Classes="fieldDesc" Text="bell 毫秒" VerticalAlignment="Center"
-                             IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
-                  <Slider Minimum="0" Maximum="1000" Width="140" Value="{Binding TerminalBellDuration}"
-                          IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
-                  <TextBlock Classes="fieldDesc"
-                             Text="{Binding TerminalBellDuration, StringFormat={}{0:0} ms}"
-                             IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
-                </StackPanel>
-                <CheckBox Classes="popCheck" Content="忽略 shell 的 bracketed paste 请求"
-                          IsChecked="{Binding TerminalIgnoreBracketedPaste}"
-                          IsVisible="{Binding SettingsVisibility.TerminalIgnoreBracketedVisible}"
-                          ToolTip.Tip="终端配置键：terminal.ignoreBracketedPasteMode" />
-                <CheckBox Classes="popCheck" Content="多行粘贴先确认"
-                          IsChecked="{Binding TerminalPasteWarning}"
-                          IsVisible="{Binding SettingsVisibility.TerminalPasteWarningVisible}"
-                          ToolTip.Tip="终端配置键：terminal.pasteWarning" />
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
-                            IsVisible="{Binding SettingsVisibility.TerminalWorkspaceTrustVisible}">
-                  <TextBlock Classes="fieldDesc" Width="96" VerticalAlignment="Center"
-                             Text="{Binding TerminalWorkspaceTrustText}" />
-                  <Button Classes="miniBtn" Content="信任此工作区"
-                          Command="{Binding TrustCurrentWorkspaceCommand}" />
-                </StackPanel>
-                <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                           Text="{Binding TerminalProfileSummary}"
-                           IsVisible="{Binding SettingsVisibility.TerminalProfileVisible}" />
+                <!-- 终端卡拆两个串行子块（首个含可编辑字体 ComboBox），逐拍挂载摊平长帧。 -->
+                <ctl:DeferredContent x:Name="SettingsDeferredTerminalA" IsVisible="{Binding SettingsVisibility.TerminalLeafAVisible}">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalFontVisible}">
+                          <TextBlock Classes="fieldDesc" Text="字体族" Width="96" VerticalAlignment="Center" />
+                          <ComboBox Classes="headerSelect" Width="280" IsEditable="True"
+                                    ItemsSource="{Binding FontOptions}"
+                                    SelectedItem="{Binding TerminalFontFamily}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalFontSizeVisible}">
+                          <TextBlock Classes="fieldDesc" Text="字号（0=跟随）" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="0" Maximum="28" Width="200" Value="{Binding TerminalFontSize}" />
+                          <TextBlock Classes="fieldDesc"
+                                     Text="{Binding TerminalFontSize, StringFormat={}{0:0.#} px}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalLineHeightVisible}">
+                          <TextBlock Classes="fieldDesc" Text="行高" Width="96" VerticalAlignment="Center" />
+                          <Slider Minimum="0.8" Maximum="2" Width="200" Value="{Binding TerminalLineHeight}" />
+                          <TextBlock Classes="fieldDesc"
+                                     Text="{Binding TerminalLineHeight, StringFormat={}{0:0.##}×}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
+                <ctl:DeferredContent x:Name="SettingsDeferredTerminalB" IsVisible="{Binding SettingsVisibility.TerminalLeafBVisible}">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <CheckBox Classes="popCheck" Content="最小对比度 4.5（低对比前景自动提亮 / 压暗）"
+                                  IsChecked="{Binding TerminalMinContrast}"
+                                  IsVisible="{Binding SettingsVisibility.TerminalMinContrastVisible}"
+                                  ToolTip.Tip="终端配置键：terminal.minContrast" />
+                        <CheckBox Classes="popCheck" Content="关闭仍在运行的终端页签时先确认"
+                                  IsChecked="{Binding TerminalCloseConfirm}"
+                                  IsVisible="{Binding SettingsVisibility.TerminalCloseConfirmVisible}"
+                                  ToolTip.Tip="终端配置键：terminal.closeConfirm" />
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalCursorStyleVisible}">
+                          <TextBlock Classes="fieldDesc" Text="光标样式" Width="96" VerticalAlignment="Center" />
+                          <ComboBox Classes="headerSelect" Width="160"
+                                    ItemsSource="{Binding CursorStyleOptions}"
+                                    SelectedItem="{Binding TerminalCursorStyle}" />
+                          <CheckBox Classes="popCheck" Content="闪烁" IsChecked="{Binding TerminalCursorBlink}"
+                                    IsVisible="{Binding SettingsVisibility.TerminalCursorBlinkVisible}"
+                                    ToolTip.Tip="终端配置键：terminal.cursorBlink" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalRightClickVisible}">
+                          <TextBlock Classes="fieldDesc" Text="右键行为" Width="96" VerticalAlignment="Center" />
+                          <ComboBox Classes="headerSelect" Width="160"
+                                    ItemsSource="{Binding RightClickOptions}"
+                                    SelectedItem="{Binding TerminalRightClickBehavior}" />
+                          <TextBlock Classes="fieldDesc" Text="bell 毫秒" VerticalAlignment="Center"
+                                     IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                          <Slider Minimum="0" Maximum="1000" Width="140" Value="{Binding TerminalBellDuration}"
+                                  IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                          <TextBlock Classes="fieldDesc"
+                                     Text="{Binding TerminalBellDuration, StringFormat={}{0:0} ms}"
+                                     IsVisible="{Binding SettingsVisibility.TerminalBellVisible}" />
+                        </StackPanel>
+                        <CheckBox Classes="popCheck" Content="忽略 shell 的 bracketed paste 请求"
+                                  IsChecked="{Binding TerminalIgnoreBracketedPaste}"
+                                  IsVisible="{Binding SettingsVisibility.TerminalIgnoreBracketedVisible}"
+                                  ToolTip.Tip="终端配置键：terminal.ignoreBracketedPasteMode" />
+                        <CheckBox Classes="popCheck" Content="多行粘贴先确认"
+                                  IsChecked="{Binding TerminalPasteWarning}"
+                                  IsVisible="{Binding SettingsVisibility.TerminalPasteWarningVisible}"
+                                  ToolTip.Tip="终端配置键：terminal.pasteWarning" />
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center"
+                                    IsVisible="{Binding SettingsVisibility.TerminalWorkspaceTrustVisible}">
+                          <TextBlock Classes="fieldDesc" Width="96" VerticalAlignment="Center"
+                                     Text="{Binding TerminalWorkspaceTrustText}" />
+                          <Button Classes="miniBtn" Content="信任此工作区"
+                                  Command="{Binding TrustCurrentWorkspaceCommand}" />
+                        </StackPanel>
+                        <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+                                   Text="{Binding TerminalProfileSummary}"
+                                   IsVisible="{Binding SettingsVisibility.TerminalProfileVisible}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
                 <TextBlock Classes="fieldDesc" Text="{Binding TerminalSaveHint}" TextWrapping="Wrap" />
                 <Button Classes="optionBtn" Content="应用终端设置并写回 coax-terminal.json"
                         Command="{Binding ApplyTerminalAppearanceCommand}" HorizontalAlignment="Left" />
               </StackPanel>
             </Border>
 
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardTheme" Margin="0"
                     IsVisible="{Binding SettingsVisibility.ThemeSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <TextBlock Classes="fieldLabel" Text="主题包" />
-                <TextBlock Classes="fieldDesc" Text="点选即应用并写回 agents.json"
-                           ToolTip.Tip="配置键：theme.uiTheme" />
-                <ItemsControl ItemsSource="{Binding ThemePacks}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="system:String">
-                      <Button Classes="rowBtn" Content="{Binding}"
-                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
-                              CommandParameter="{Binding}" />
+                <ctl:DeferredContent x:Name="SettingsDeferredTheme">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <TextBlock Classes="fieldDesc" Text="点选即应用并写回 agents.json"
+                                   ToolTip.Tip="配置键：theme.uiTheme" />
+                        <ItemsControl ItemsSource="{Binding ThemePacks}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="system:String">
+                              <Button Classes="rowBtn" Content="{Binding}"
+                                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
+                                      CommandParameter="{Binding}" />
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
                     </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
               </StackPanel>
             </Border>
 
-            <Border Classes="card" Margin="0"
+            <Border Classes="card" Name="SettingsCardDiagnostics" Margin="0"
                     IsVisible="{Binding SettingsVisibility.DiagnosticsSectionVisible}">
               <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                 <CheckBox Classes="popCheck" Content="诊断（配置键与运行状态）"
                           IsChecked="{Binding DiagnosticsExpanded}"
                           ToolTip.Tip="展开后显示配置键、宿主桥与 UI 时间片等诊断事实；默认折叠" />
-                <ItemsControl ItemsSource="{Binding SettingsFacts}"
-                              IsVisible="{Binding DiagnosticsExpanded}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:ToolSection">
-                      <Grid ColumnDefinitions="200,*" Margin="0,1">
-                        <!-- nx `.config-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.5}`。 -->
-                        <TextBlock Grid.Column="0" Classes="configLabel" Text="{Binding Label}" />
-                        <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Body}"
-                                   TextWrapping="Wrap" />
-                      </Grid>
+                <ctl:DeferredContent x:Name="SettingsDeferredDiagnostics" IsVisible="{Binding DiagnosticsExpanded}">
+                  <ctl:DeferredContent.DeferredTemplate>
+                    <DataTemplate x:DataType="vm:MainWindowViewModel">
+                      <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
+                        <ItemsControl ItemsSource="{Binding SettingsFacts}"
+                                      IsVisible="{Binding DiagnosticsExpanded}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ToolSection">
+                              <Grid ColumnDefinitions="200,*" Margin="0,1">
+                                <!-- nx `.config-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.5}`。 -->
+                                <TextBlock Grid.Column="0" Classes="configLabel" Text="{Binding Label}" />
+                                <TextBlock Grid.Column="1" Classes="fieldDesc" Text="{Binding Body}"
+                                           TextWrapping="Wrap" />
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
                     </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                  </ctl:DeferredContent.DeferredTemplate>
+                </ctl:DeferredContent>
               </StackPanel>
             </Border>
           </StackPanel>

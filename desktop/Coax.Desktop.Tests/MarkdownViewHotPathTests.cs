@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -203,6 +204,97 @@ public sealed class MarkdownViewHotPathTests
         view.UpdateHoverForTest(expected[0].Rect.Center);
         Assert.True(view.InteractionStateForTest.HoverLayout);
         Assert.Equal(1, view.CursorWritesForTest);
+    }
+
+    [Fact]
+    public void CodeBlock_DrawsOnlyViewportLines_AndPixelsMatchFullRender()
+    {
+        var code = string.Join("\n", Enumerable.Range(0, 80).Select(i => $"var value{i} = {i};"));
+        var view = new MarkdownView { Text = "```cs\n" + code + "\n```" };
+        view.Rebuild();
+        view.MeasureForTest(600);
+        var block = Assert.Single(view.ProbeBlocks);
+        var height = Math.Max(1, (int)Math.Ceiling(view.ContentHeight));
+        using var full = RenderBitmap(view, 600, height);
+        var total = view.CodeLinesTotalForTest;
+        Assert.True(total >= 80, $"total={total}");
+        Assert.Equal(total, view.CodeLinesDrawnForTest);
+
+        var bands = new[]
+        {
+            new Rect(0, block.Bounds.Top + 40, 600, 120),
+            new Rect(0, block.Bounds.Top + block.Bounds.Height / 2, 600, 120),
+            new Rect(0, block.Bounds.Bottom - 140, 600, 120),
+        };
+        foreach (var band in bands)
+        {
+            view.SetViewportForTest(band);
+            using var clipped = RenderBitmap(view, 600, height);
+            var drawn = view.CodeLinesDrawnForTest;
+            Assert.InRange(drawn, 1, total - 1);
+            Assert.True(drawn < total / 2, $"band={band} drawn={drawn} total={total}");
+            AssertPixelsEqualInBand(full, clipped, (int)band.Top, (int)band.Bottom);
+        }
+    }
+
+    [Fact]
+    public void RunProperties_Cache_Clears_On_Typography_And_Theme_Change()
+    {
+        var view = new MarkdownView { Text = "```cs\nvar x = 1;\n```\n\n`inline`" };
+        view.Rebuild();
+        view.MeasureForTest(600);
+        Assert.True(view.RunPropertiesCacheCountForTest > 0);
+        view.FontSize = 15;
+        Assert.Equal(0, view.RunPropertiesCacheCountForTest);
+        view.MeasureForTest(600);
+        Assert.True(view.RunPropertiesCacheCountForTest > 0);
+        view.ThemeResourcesChangedForTest();
+        Assert.Equal(0, view.RunPropertiesCacheCountForTest);
+    }
+
+    private static RenderTargetBitmap RenderBitmap(MarkdownView view, int width, int height)
+    {
+        var bitmap = new RenderTargetBitmap(new PixelSize(width, height));
+        using (var context = bitmap.CreateDrawingContext()) view.Render(context);
+        return bitmap;
+    }
+
+    private static void AssertPixelsEqualInBand(RenderTargetBitmap expected, RenderTargetBitmap actual,
+        int top, int bottom)
+    {
+        var size = new PixelSize(expected.PixelSize.Width, expected.PixelSize.Height);
+        using var frameA = new BufferFramebuffer(size);
+        using var frameB = new BufferFramebuffer(size);
+        expected.CopyPixels(frameA);
+        actual.CopyPixels(frameB);
+        var rowA = new byte[frameA.RowBytes];
+        var rowB = new byte[frameB.RowBytes];
+        var from = Math.Max(0, top);
+        var to = Math.Min(bottom, size.Height);
+        for (var y = from; y < to; y++)
+        {
+            Marshal.Copy(IntPtr.Add(frameA.Address, y * frameA.RowBytes), rowA, 0, rowA.Length);
+            Marshal.Copy(IntPtr.Add(frameB.Address, y * frameB.RowBytes), rowB, 0, rowB.Length);
+            Assert.True(rowA.AsSpan().SequenceEqual(rowB), $"pixel mismatch at row {y}");
+        }
+    }
+
+    private sealed class BufferFramebuffer : ILockedFramebuffer
+    {
+        public BufferFramebuffer(PixelSize size)
+        {
+            Size = size;
+            RowBytes = size.Width * 4;
+            Address = Marshal.AllocHGlobal(RowBytes * Math.Max(1, size.Height));
+        }
+
+        public IntPtr Address { get; }
+        public PixelSize Size { get; }
+        public int RowBytes { get; }
+        public Vector Dpi => new(96, 96);
+        public PixelFormat Format => PixelFormat.Bgra8888;
+        public AlphaFormat AlphaFormat => AlphaFormat.Premul;
+        public void Dispose() => Marshal.FreeHGlobal(Address);
     }
 
     private sealed class EmptyAssetLoader : IAssetLoader

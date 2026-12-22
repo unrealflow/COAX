@@ -532,6 +532,100 @@ public sealed class SessionControllerConcurrencyTests : IDisposable
         Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(3)));
     }
 
+    [Fact]
+    public async Task SendCoreAsync_Echo_Baseline_Prompt_Order()
+    {
+        var h = NewHarness();
+        h.Runtime.PromptOverride = (_, _) =>
+        {
+            h.State.RecordCall("prompt");
+            return Task.FromResult(PromptDone());
+        };
+
+        Assert.True(await h.Controller.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.Equal(new[] { "send-begin", "baseline", "prompt" }, h.State.CallOrder);
+        Assert.False(h.Runtime.Busy);
+    }
+
+    [Fact]
+    public async Task SendCoreAsync_OnSendBegin_Throws_Logs_And_Continues_Baseline_And_Prompt()
+    {
+        var h = NewHarness();
+        h.State.ThrowOnSendBegin = true;
+        h.Runtime.PromptOverride = (_, _) =>
+        {
+            h.State.RecordCall("prompt");
+            return Task.FromResult(PromptDone());
+        };
+
+        Assert.True(await h.Controller.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.Equal(new[] { "send-begin", "baseline", "prompt" }, h.State.CallOrder);
+        Assert.Contains(h.State.Logs, line => line.Contains("发送回显失败", StringComparison.Ordinal) &&
+                                              line.Contains("echo boom", StringComparison.Ordinal));
+        Assert.Equal(1, h.State.TurnIdleCount);
+        Assert.False(h.Runtime.Busy);
+    }
+
+    [Fact]
+    public async Task SendCoreAsync_Baseline_Throws_Fails_Turn_And_Idles()
+    {
+        var h = NewHarness();
+        h.State.ThrowOnCaptureBaseline = true;
+        var prompted = false;
+        h.Runtime.PromptOverride = (_, _) =>
+        {
+            prompted = true;
+            return Task.FromResult(PromptDone());
+        };
+
+        Assert.True(await h.Controller.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.False(prompted);
+        Assert.Equal(1, h.State.TurnFailedCount);
+        Assert.Equal(1, h.State.TurnIdleCount);
+        Assert.Equal(new[] { "send-begin", "baseline" }, h.State.CallOrder);
+        Assert.Contains(h.State.TurnEndedInfos, info => info.Kind == TurnOutcomeKind.Failed);
+        Assert.False(h.Runtime.Busy);
+    }
+
+    [Fact]
+    public async Task SendCoreAsync_OnSendBegin_Cancel_Rethrows_And_Releases_Slot()
+    {
+        var h = NewHarness();
+        h.State.CancelOnSendBegin = true;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => h.Controller.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.Equal(new[] { "send-begin" }, h.State.CallOrder);
+        Assert.False(h.Runtime.Busy);
+    }
+
+    [Fact]
+    public async Task SendCoreAsync_Baseline_Cancel_Rethrows_And_Releases_Slot()
+    {
+        var h = NewHarness();
+        h.State.CancelOnCaptureBaseline = true;
+        var prompted = false;
+        h.Runtime.PromptOverride = (_, _) =>
+        {
+            prompted = true;
+            return Task.FromResult(PromptDone());
+        };
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => h.Controller.SendAsync("hello").WaitAsync(TimeSpan.FromSeconds(3)));
+
+        Assert.False(prompted);
+        Assert.Equal(new[] { "send-begin", "baseline" }, h.State.CallOrder);
+        Assert.Equal(0, h.State.TurnFailedCount);
+        Assert.Empty(h.State.TurnEndedInfos);
+        Assert.False(h.Runtime.ReviewChainPending);
+        Assert.False(h.Runtime.Busy);
+    }
+
     // ───────────────────────────── 测试夹具 ─────────────────────────────
 
     private sealed class Harness
@@ -672,6 +766,11 @@ public sealed class RecordingHostState
     public List<string> Logs { get; } = [];
 
     public bool ThrowOnRefreshBilling { get; set; }
+    public bool ThrowOnSendBegin { get; set; }
+    public bool ThrowOnCaptureBaseline { get; set; }
+    public bool CancelOnCaptureBaseline { get; set; }
+    public bool CancelOnSendBegin { get; set; }
+    public List<string> CallOrder { get; } = [];
 
     public Func<SessionRuntime, string?, AutoContinueDecision>? DecideAutoContinueHandler { get; set; }
     public Action<SessionRuntime>? OnTurnIdleAction { get; set; }
@@ -681,6 +780,11 @@ public sealed class RecordingHostState
     public void AddLog(string line)
     {
         lock (_gate) Logs.Add(line);
+    }
+
+    public void RecordCall(string name)
+    {
+        lock (_gate) CallOrder.Add(name);
     }
 
     public void RecordQueued(string text)
@@ -780,6 +884,12 @@ public class RecordingHostProxy : DispatchProxy
             case "get_CurrentAgentPreset":
                 return null;
             case "CaptureTurnBaselineAsync":
+                state.RecordCall("baseline");
+                if (state.ThrowOnCaptureBaseline)
+                    return Task.FromException(new InvalidOperationException("baseline boom"));
+                if (state.CancelOnCaptureBaseline)
+                    return Task.FromException(new OperationCanceledException("baseline cancel"));
+                return Task.CompletedTask;
             case "ApplySessionReadyAsync":
             case "DetachFailedRuntimeAsync":
             case "RestoreReclaimedRuntimeAsync":
@@ -792,8 +902,11 @@ public class RecordingHostProxy : DispatchProxy
                 if (targetMethod?.ReturnType == typeof(Task<bool>)) return Task.FromResult(false);
                 return Task.CompletedTask;
             case "OnSendBegin":
+                state.RecordCall("send-begin");
                 if (args is { Length: >= 2 } && args[1] is string sendText)
                     state.RecordSendBegin(sendText, state.Ui.CheckAccess());
+                if (state.CancelOnSendBegin) throw new OperationCanceledException("echo cancel");
+                if (state.ThrowOnSendBegin) throw new InvalidOperationException("echo boom");
                 return null;
             case "OnMessageQueued":
                 if (args is { Length: >= 2 } && args[0] is SessionRuntime queuedRuntime &&

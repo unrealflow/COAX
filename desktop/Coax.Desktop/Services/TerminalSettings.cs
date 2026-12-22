@@ -48,6 +48,9 @@ public sealed record TerminalProfileConfig(
 /// </summary>
 public static class TerminalSettings
 {
+    // 磁盘读写串行：后台 DiffersFromDisk 与 Apply / Load / TrustWorkspace 不交叉。
+    private static readonly object DiskGate = new();
+
     public const string FileName = "coax-terminal.json";
     public const string DefaultFontFamily = "Cascadia Mono,Consolas,monospace";
     public const double MinContrastRatio = 4.5;
@@ -134,34 +137,37 @@ public static class TerminalSettings
 
     public static void Load()
     {
-        var config = SharedConfig.Load(FileName);
-        FontFamily = config.GetString("terminal", "fontFamily") is { Length: > 0 } family
-            ? family
-            : DefaultFontFamily;
-        FontSize = Math.Clamp(config.GetDouble("terminal", "fontSize") ?? 0, 0, 40);
-        LineHeight = Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0);
-        MinContrast = config.GetBool("terminal", "minContrast") ?? true;
-        CloseConfirm = config.GetBool("terminal", "closeConfirm") ?? true;
-        ParkOnClose = config.GetBool("terminal", "parkOnClose") ?? true;
-        IgnoreBracketedPasteMode = config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false;
-        PasteWarning = config.GetBool("terminal", "pasteWarning") ?? true;
-        BellDuration = Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000);
-        RightClickBehavior = NormalizeRightClick(config.GetString("terminal", "rightClickBehavior"));
-        SendSequences = ReadSequences(config);
-        CursorStyle = NormalizeCursorStyle(config.GetString("terminal", "cursorStyle"));
-        CursorBlink = config.GetBool("terminal", "cursorBlink") ?? true;
-        AmbiguousIsWide = config.GetBool("terminal", "ambiguousIsWide") ?? false;
-        UnicodeVersion = NormalizeUnicodeVersion(config.GetInt("terminal", "unicodeVersion"));
-        RescaleOverlappingGlyphs = config.GetBool("terminal", "rescaleOverlappingGlyphs") ?? false;
-        FixedDimensions = config.GetBool("terminal", "fixedDimensions") ?? false;
-        FixedColumns = Math.Clamp(config.GetInt("terminal", "fixedColumns") ?? 120, 20, 400);
-        FixedRows = Math.Clamp(config.GetInt("terminal", "fixedRows") ?? 30, 6, 200);
-        ShellIntegration = config.GetBool("terminal", "shellIntegration") ?? true;
-        AgentTerminalSend = config.GetBool("terminal", "agentTerminalSend") ?? false;
-        AgentTerminalSendApproval = config.GetBool("terminal", "agentTerminalSendApproval") ?? true;
-        TrustedWorkspaces = config.GetStrings("terminal", "trustedWorkspaces");
-        DefaultProfileId = config.GetString("terminal", "defaultProfile") ?? "";
-        ConfiguredProfiles = ReadProfiles(config);
+        lock (DiskGate)
+        {
+            var config = SharedConfig.Load(FileName);
+            FontFamily = config.GetString("terminal", "fontFamily") is { Length: > 0 } family
+                ? family
+                : DefaultFontFamily;
+            FontSize = Math.Clamp(config.GetDouble("terminal", "fontSize") ?? 0, 0, 40);
+            LineHeight = Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0);
+            MinContrast = config.GetBool("terminal", "minContrast") ?? true;
+            CloseConfirm = config.GetBool("terminal", "closeConfirm") ?? true;
+            ParkOnClose = config.GetBool("terminal", "parkOnClose") ?? true;
+            IgnoreBracketedPasteMode = config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false;
+            PasteWarning = config.GetBool("terminal", "pasteWarning") ?? true;
+            BellDuration = Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000);
+            RightClickBehavior = NormalizeRightClick(config.GetString("terminal", "rightClickBehavior"));
+            SendSequences = ReadSequences(config);
+            CursorStyle = NormalizeCursorStyle(config.GetString("terminal", "cursorStyle"));
+            CursorBlink = config.GetBool("terminal", "cursorBlink") ?? true;
+            AmbiguousIsWide = config.GetBool("terminal", "ambiguousIsWide") ?? false;
+            UnicodeVersion = NormalizeUnicodeVersion(config.GetInt("terminal", "unicodeVersion"));
+            RescaleOverlappingGlyphs = config.GetBool("terminal", "rescaleOverlappingGlyphs") ?? false;
+            FixedDimensions = config.GetBool("terminal", "fixedDimensions") ?? false;
+            FixedColumns = Math.Clamp(config.GetInt("terminal", "fixedColumns") ?? 120, 20, 400);
+            FixedRows = Math.Clamp(config.GetInt("terminal", "fixedRows") ?? 30, 6, 200);
+            ShellIntegration = config.GetBool("terminal", "shellIntegration") ?? true;
+            AgentTerminalSend = config.GetBool("terminal", "agentTerminalSend") ?? false;
+            AgentTerminalSendApproval = config.GetBool("terminal", "agentTerminalSendApproval") ?? true;
+            TrustedWorkspaces = config.GetStrings("terminal", "trustedWorkspaces");
+            DefaultProfileId = config.GetString("terminal", "defaultProfile") ?? "";
+            ConfiguredProfiles = ReadProfiles(config);
+        }
     }
 
     /// <summary>规范化右键行为；未知值按 <c>default</c>（弹菜单）。</summary>
@@ -227,15 +233,19 @@ public static class TerminalSettings
     public static bool TrustWorkspace(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return true;
-        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var list = TrustedWorkspaces.Where(p => !string.Equals(p, full, StringComparison.OrdinalIgnoreCase)).ToList();
-        list.Add(full);
-        TrustedWorkspaces = list;
-        var config = SharedConfig.Load(FileName);
-        var array = new System.Text.Json.Nodes.JsonArray();
-        foreach (var item in list) array.AddValue(item);
-        config.Set(array, "terminal", "trustedWorkspaces");
-        var saved = config.Save();
+        bool saved;
+        lock (DiskGate)
+        {
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var list = TrustedWorkspaces.Where(p => !string.Equals(p, full, StringComparison.OrdinalIgnoreCase)).ToList();
+            list.Add(full);
+            TrustedWorkspaces = list;
+            var config = SharedConfig.Load(FileName);
+            var array = new System.Text.Json.Nodes.JsonArray();
+            foreach (var item in list) array.AddValue(item);
+            config.Set(array, "terminal", "trustedWorkspaces");
+            saved = config.Save();
+        }
         Changed?.Invoke();
         return saved;
     }
@@ -273,39 +283,43 @@ public static class TerminalSettings
         string? rightClickBehavior = null, string? cursorStyle = null, bool? cursorBlink = null,
         bool? ambiguousIsWide = null, int? unicodeVersion = null, bool? rescaleOverlappingGlyphs = null)
     {
-        FontFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
-        FontSize = Math.Clamp(fontSize, 0, 40);
-        LineHeight = Math.Clamp(lineHeight, 0.8, 2.0);
-        MinContrast = minContrast;
-        CloseConfirm = closeConfirm;
-        if (defaultProfileId is not null) DefaultProfileId = defaultProfileId.Trim();
-        if (ignoreBracketedPasteMode is { } ignore) IgnoreBracketedPasteMode = ignore;
-        if (pasteWarning is { } warn) PasteWarning = warn;
-        if (bellDuration is { } bell) BellDuration = Math.Clamp(bell, 0, 5000);
-        if (rightClickBehavior is not null) RightClickBehavior = NormalizeRightClick(rightClickBehavior);
-        if (cursorStyle is not null) CursorStyle = NormalizeCursorStyle(cursorStyle);
-        if (cursorBlink is { } blink) CursorBlink = blink;
-        if (ambiguousIsWide is { } ambiguous) AmbiguousIsWide = ambiguous;
-        if (unicodeVersion is { } version) UnicodeVersion = NormalizeUnicodeVersion(version);
-        if (rescaleOverlappingGlyphs is { } rescale) RescaleOverlappingGlyphs = rescale;
+        bool saved;
+        lock (DiskGate)
+        {
+            FontFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
+            FontSize = Math.Clamp(fontSize, 0, 40);
+            LineHeight = Math.Clamp(lineHeight, 0.8, 2.0);
+            MinContrast = minContrast;
+            CloseConfirm = closeConfirm;
+            if (defaultProfileId is not null) DefaultProfileId = defaultProfileId.Trim();
+            if (ignoreBracketedPasteMode is { } ignore) IgnoreBracketedPasteMode = ignore;
+            if (pasteWarning is { } warn) PasteWarning = warn;
+            if (bellDuration is { } bell) BellDuration = Math.Clamp(bell, 0, 5000);
+            if (rightClickBehavior is not null) RightClickBehavior = NormalizeRightClick(rightClickBehavior);
+            if (cursorStyle is not null) CursorStyle = NormalizeCursorStyle(cursorStyle);
+            if (cursorBlink is { } blink) CursorBlink = blink;
+            if (ambiguousIsWide is { } ambiguous) AmbiguousIsWide = ambiguous;
+            if (unicodeVersion is { } version) UnicodeVersion = NormalizeUnicodeVersion(version);
+            if (rescaleOverlappingGlyphs is { } rescale) RescaleOverlappingGlyphs = rescale;
 
-        var config = SharedConfig.Load(FileName);
-        config.Set(FontFamily, "terminal", "fontFamily");
-        config.Set(FontSize, "terminal", "fontSize");
-        config.Set(LineHeight, "terminal", "lineHeight");
-        config.Set(MinContrast, "terminal", "minContrast");
-        config.Set(CloseConfirm, "terminal", "closeConfirm");
-        config.Set(DefaultProfileId, "terminal", "defaultProfile");
-        config.Set(IgnoreBracketedPasteMode, "terminal", "ignoreBracketedPasteMode");
-        config.Set(PasteWarning, "terminal", "pasteWarning");
-        config.Set(BellDuration, "terminal", "bellDuration");
-        config.Set(RightClickBehavior, "terminal", "rightClickBehavior");
-        config.Set(CursorStyle, "terminal", "cursorStyle");
-        config.Set(CursorBlink, "terminal", "cursorBlink");
-        config.Set(AmbiguousIsWide, "terminal", "ambiguousIsWide");
-        config.Set(UnicodeVersion, "terminal", "unicodeVersion");
-        config.Set(RescaleOverlappingGlyphs, "terminal", "rescaleOverlappingGlyphs");
-        var saved = config.Save();
+            var config = SharedConfig.Load(FileName);
+            config.Set(FontFamily, "terminal", "fontFamily");
+            config.Set(FontSize, "terminal", "fontSize");
+            config.Set(LineHeight, "terminal", "lineHeight");
+            config.Set(MinContrast, "terminal", "minContrast");
+            config.Set(CloseConfirm, "terminal", "closeConfirm");
+            config.Set(DefaultProfileId, "terminal", "defaultProfile");
+            config.Set(IgnoreBracketedPasteMode, "terminal", "ignoreBracketedPasteMode");
+            config.Set(PasteWarning, "terminal", "pasteWarning");
+            config.Set(BellDuration, "terminal", "bellDuration");
+            config.Set(RightClickBehavior, "terminal", "rightClickBehavior");
+            config.Set(CursorStyle, "terminal", "cursorStyle");
+            config.Set(CursorBlink, "terminal", "cursorBlink");
+            config.Set(AmbiguousIsWide, "terminal", "ambiguousIsWide");
+            config.Set(UnicodeVersion, "terminal", "unicodeVersion");
+            config.Set(RescaleOverlappingGlyphs, "terminal", "rescaleOverlappingGlyphs");
+            saved = config.Save();
+        }
         ProfileCatalog.Invalidate();
         Changed?.Invoke();
         return saved;
@@ -342,23 +356,26 @@ public static class TerminalSettings
         bool closeConfirm, bool ignoreBracketedPasteMode, bool pasteWarning, double bellDuration,
         string? rightClickBehavior, string? cursorStyle, bool cursorBlink)
     {
-        var config = SharedConfig.Load(FileName);
-        var savedFamily = config.GetString("terminal", "fontFamily") is { Length: > 0 } family
-            ? family
-            : DefaultFontFamily;
-        var currentFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
-        if (!string.Equals(savedFamily, currentFamily, StringComparison.Ordinal)) return true;
-        if (Math.Clamp(fontSize, 0, 40) != Math.Clamp(config.GetDouble("terminal", "fontSize") ?? 0, 0, 40)) return true;
-        if (Math.Clamp(lineHeight, 0.8, 2.0) != Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0)) return true;
-        if (minContrast != (config.GetBool("terminal", "minContrast") ?? true)) return true;
-        if (closeConfirm != (config.GetBool("terminal", "closeConfirm") ?? true)) return true;
-        if (ignoreBracketedPasteMode != (config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false)) return true;
-        if (pasteWarning != (config.GetBool("terminal", "pasteWarning") ?? true)) return true;
-        if (Math.Clamp(bellDuration, 0, 5000) != Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000)) return true;
-        if (NormalizeRightClick(rightClickBehavior) != NormalizeRightClick(config.GetString("terminal", "rightClickBehavior"))) return true;
-        if (NormalizeCursorStyle(cursorStyle) != NormalizeCursorStyle(config.GetString("terminal", "cursorStyle"))) return true;
-        if (cursorBlink != (config.GetBool("terminal", "cursorBlink") ?? true)) return true;
-        return false;
+        lock (DiskGate)
+        {
+            var config = SharedConfig.Load(FileName);
+            var savedFamily = config.GetString("terminal", "fontFamily") is { Length: > 0 } family
+                ? family
+                : DefaultFontFamily;
+            var currentFamily = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
+            if (!string.Equals(savedFamily, currentFamily, StringComparison.Ordinal)) return true;
+            if (Math.Clamp(fontSize, 0, 40) != Math.Clamp(config.GetDouble("terminal", "fontSize") ?? 0, 0, 40)) return true;
+            if (Math.Clamp(lineHeight, 0.8, 2.0) != Math.Clamp(config.GetDouble("terminal", "lineHeight") ?? 1.0, 0.8, 2.0)) return true;
+            if (minContrast != (config.GetBool("terminal", "minContrast") ?? true)) return true;
+            if (closeConfirm != (config.GetBool("terminal", "closeConfirm") ?? true)) return true;
+            if (ignoreBracketedPasteMode != (config.GetBool("terminal", "ignoreBracketedPasteMode") ?? false)) return true;
+            if (pasteWarning != (config.GetBool("terminal", "pasteWarning") ?? true)) return true;
+            if (Math.Clamp(bellDuration, 0, 5000) != Math.Clamp(config.GetDouble("terminal", "bellDuration") ?? 120, 0, 5000)) return true;
+            if (NormalizeRightClick(rightClickBehavior) != NormalizeRightClick(config.GetString("terminal", "rightClickBehavior"))) return true;
+            if (NormalizeCursorStyle(cursorStyle) != NormalizeCursorStyle(config.GetString("terminal", "cursorStyle"))) return true;
+            if (cursorBlink != (config.GetBool("terminal", "cursorBlink") ?? true)) return true;
+            return false;
+        }
     }
 
     /// <summary>命令行展示文本（设置页摘要与探针用）。</summary>

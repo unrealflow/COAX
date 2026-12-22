@@ -97,6 +97,16 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
     }
 
     [Fact]
+    public void RowsArrived_CountsBatch_AndClearsOnSurface()
+    {
+        var runtime = NewRuntime("super", "Super agent", superagent: true);
+        SuperSurfaceRouting.RowsArrived(runtime, 3, superSurfaceActive: false);
+        Assert.Equal(3, runtime.Unread);
+        SuperSurfaceRouting.RowsArrived(runtime, 5, superSurfaceActive: true);
+        Assert.Equal(0, runtime.Unread);
+    }
+
+    [Fact]
     public void Stop_Routes_To_Super_Only_On_The_Super_Surface()
     {
         Assert.True(SuperSurfaceRouting.RoutesStopToSuper(NewRuntime("super", "Super agent", superagent: true)));

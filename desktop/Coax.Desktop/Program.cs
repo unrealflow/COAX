@@ -198,6 +198,8 @@ internal static class Program
             catch (Exception) { /* 取证辅助：写不了日志不拦启动 */ }
         }
         ParseArgs(args);
+        // RenderDoc 应用内捕获触发器：仅在 COAX_RENDERDOC_DIR 设置时生效。
+        RenderDocCapture.Initialize();
 
 #if !COAX_PROBE
         // U-01：取证链路（CaptureEvidenceAsync 产图、--shot-exit 关窗）只编进探针构建；生产构建若继续启动，
@@ -769,12 +771,13 @@ internal static class Program
             .LogToTrace();
 
     /// <summary>
-    /// 渲染后端：默认 GPU 优先（ANGLE→D3D11；驱动 / 远程桌面 / 虚拟机不可用时按顺序回退软件光栅）。
-    /// <c>COAX_RENDER=software</c> 切到软件光栅（内存优先，整档重放峰值约 268 MB）；
-    /// <c>COAX_RENDER=angle|gpu|vulkan|wgl</c> 可显式指定后端（ANGLE 整档重放峰值约 435 MB，仍低于 500 MB 门槛）。
+    /// 渲染后端：默认 ANGLE（AngleEgl 优先，驱动 / 远程桌面 / 虚拟机不可用时按顺序回退软件光栅）。
+    /// 本轮同构建 diff-5k 探针实测：<c>software</c> 约省 95MB priv、GPU 0、线程 173→37，
+    /// 但 DP1d / DP3 两项滚动指标超阈值，属可选低内存模式；默认保持 ANGLE。
+    /// <c>COAX_RENDER=angle|gpu|vulkan|wgl|software</c> 显式指定后端；未设置 / 未知 / 大小写混用均按小写归一。
     /// </summary>
-    private static IReadOnlyList<Win32RenderingMode> RenderModes() =>
-        Environment.GetEnvironmentVariable("COAX_RENDER") switch
+    internal static IReadOnlyList<Win32RenderingMode> RenderModesFor(string? env) =>
+        (env ?? "").Trim().ToLowerInvariant() switch
         {
             "angle" or "gpu" => new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
             "vulkan" => new[] { Win32RenderingMode.Vulkan, Win32RenderingMode.Software },
@@ -783,6 +786,9 @@ internal static class Program
             _ => new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
         };
 
+    private static IReadOnlyList<Win32RenderingMode> RenderModes() =>
+        RenderModesFor(Environment.GetEnvironmentVariable("COAX_RENDER"));
+
     /// <summary>取证开关：Skia GPU 资源缓存上限（MB）；未设置时用 Avalonia 默认值。</summary>
     private static long? GpuResourceBytes() =>
         int.TryParse(Environment.GetEnvironmentVariable("COAX_GPU_CACHE_MB"), out var mb) && mb > 0
@@ -790,7 +796,11 @@ internal static class Program
             : new SkiaOptions().MaxGpuResourceSizeBytes;
 
     private static IReadOnlyList<Win32CompositionMode> CompositionModes() =>
-        Environment.GetEnvironmentVariable("COAX_COMPOSE") switch
+        CompositionModesFor(Environment.GetEnvironmentVariable("COAX_COMPOSE"));
+
+    /// <summary>合成模式：未设置 / 未知用 WinUIComposition 优先、回退 RedirectionSurface。</summary>
+    internal static IReadOnlyList<Win32CompositionMode> CompositionModesFor(string? env) =>
+        (env ?? "").Trim().ToLowerInvariant() switch
         {
             "redirection" => new[] { Win32CompositionMode.RedirectionSurface },
             "dxgi" => new[] { Win32CompositionMode.LowLatencyDxgiSwapChain },

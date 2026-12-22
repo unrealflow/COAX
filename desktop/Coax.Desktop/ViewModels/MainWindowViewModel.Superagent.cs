@@ -186,8 +186,18 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     internal void RegisterSuperRuntime(SessionRuntime runtime)
     {
         if (_superRuntime is { } existing && ReferenceEquals(existing, runtime)) return;
-        if (_superRuntime is { } previous) previous.Rows.CollectionChanged -= OnSuperRowsChanged;
+        if (_superRuntime is { } previous)
+        {
+            previous.Rows.CollectionChanged -= OnSuperRowsChanged;
+            Stream.DiscardPendingAppends(previous);
+            Stream.ForgetUnreadPendingFor(previous);
+            previous.FlushPendingRowAppends = null;
+            previous.DiscardPendingRowAppends = null;
+            previous.ForgetUnreadPending = null;
+            previous.ForgetUnreadPendingRow = null;
+        }
         _superRuntime = runtime;
+        ArmRuntimeStreamCallbacks(runtime);
         runtime.Rows.CollectionChanged += OnSuperRowsChanged;
     }
 
@@ -195,10 +205,15 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     {
         if (_superRuntime is not { } runtime) return;
         // 后台回合的新行点亮入口未读；正在看 Super 时不累计。
-        // 提示行（TODO / 回报）由 MarkSuperagentUnread 自己累计，这里跳过，避免同一行 +2。
-        if (e.Action == NotifyCollectionChangedAction.Add && runtime.Busy &&
-            e.NewItems is { } added && added.Cast<object>().Any(item => item is not SuperagentNoticeRow))
-            NoteSuperagentRowArrived(runtime);
+        // 批量 Add 与逐行入口等价：每个非提示行各记一次；提示行（TODO / 回报）由
+        // MarkSuperagentUnread 自己累计，这里跳过，避免同一行 +2。
+        if (e.Action == NotifyCollectionChangedAction.Add && runtime.Busy && e.NewItems is { } added)
+        {
+            var arrived = 0;
+            foreach (var item in added)
+                if (item is not SuperagentNoticeRow) arrived++;
+            if (arrived > 0) NoteSuperagentRowsArrived(runtime, arrived);
+        }
         OnRowsChanged(runtime, e);
     }
 
@@ -233,6 +248,9 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     internal void DeactivateSuperSurface()
     {
         if (!_superSurfaceActive) return;
+        // 离开 Super 表面前先把合并尾追加按 Super 为活动会话落完。
+        Stream.FlushPendingAppends();
+        if (_superRuntime is { } leavingSuper) Stream.ForgetUnreadPendingFor(leavingSuper);
         _superSurfaceActive = false;
         if (_superRuntime is { } runtime)
         {
@@ -273,6 +291,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     private void ShowSuperSurface(SessionRuntime runtime)
     {
         _superSurfaceActive = true;
+        Stream.ForgetUnreadPendingExcept(runtime);
         Services.StartTrace.Mark($"super.activate local={runtime.LocalId}");
         _session = null;
 

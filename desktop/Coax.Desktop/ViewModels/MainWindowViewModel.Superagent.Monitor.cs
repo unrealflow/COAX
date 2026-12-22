@@ -48,6 +48,15 @@ public partial class MainWindowViewModel
         _todoWatcher = null;
         _dispatchTracker?.Dispose();
         _dispatchTracker = null;
+        // 关窗收尾：Super 运行时是窗口级全局会话，不在工作区会话列表里；退出前统一退订行集合与四回调。
+        _superSession?.Cancel();
+        if (_superRuntime is { } runtime)
+        {
+            runtime.Rows.CollectionChanged -= OnSuperRowsChanged;
+            Stream.DiscardPendingAppends(runtime);
+            Stream.ForgetUnreadPendingFor(runtime);
+            runtime.DetachRows();
+        }
     }
 
     /// <summary>
@@ -349,7 +358,15 @@ public partial class MainWindowViewModel
     // ───────────────────────────── 未读 ─────────────────────────────
 
     /// <summary>新行到达：入口亮未读；正在看 Super 时视为已读（同一判定在 <see cref="SuperSurfaceRouting.RowArrived"/>）。</summary>
-    internal void NoteSuperagentRowArrived(SessionRuntime runtime) => MarkSuperagentUnread(runtime);
+    internal void NoteSuperagentRowArrived(SessionRuntime runtime) => NoteSuperagentRowsArrived(runtime, 1);
+
+    /// <summary>批量新行到达：与逐行调用 <see cref="NoteSuperagentRowArrived"/> 等价。</summary>
+    internal void NoteSuperagentRowsArrived(SessionRuntime runtime, int count)
+    {
+        if (count <= 0) return;
+        SuperSurfaceRouting.RowsArrived(runtime, count, _superSurfaceActive);
+        RaiseSuperagentUnreadChanged();
+    }
 
     private void MarkSuperagentUnread(SessionRuntime runtime)
     {

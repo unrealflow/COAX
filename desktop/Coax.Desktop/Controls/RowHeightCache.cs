@@ -99,11 +99,22 @@ public sealed class RowHeightCache
         _version++;
     }
 
-    /// <summary>列表发生非尾部追加的变更（或换数据源）后让前缀缓存失效。</summary>
+    /// <summary>
+    /// 列表发生非尾部追加的变更（或换数据源）后让前缀缓存失效。
+    /// 尾部 AddRange 也算 appendAtEnd：EnsurePrefix 的 Extend 会按新下标补齐整段新增行。
+    /// </summary>
     public void NoteCollectionChanged(bool appendAtEnd)
     {
         _version++;
-        if (!appendAtEnd) _valid = false;
+        if (!appendAtEnd)
+        {
+            _valid = false;
+            // 索引 / 列表 / 首尾同样强引用行对象：非追加变更后旧下标已失效，一并释放旧行引用。
+            _index.Clear();
+            _items = null;
+            _first = null;
+            _last = null;
+        }
     }
 
     /// <summary><c>[from, toExclusive)</c> 区间的高度合计（未测量的行按估值）。</summary>
@@ -186,10 +197,10 @@ public sealed class RowHeightCache
     }
 
     /// <summary>
-    /// 整表重建后剪掉已不在列表里的陈旧条目。默认阈值内不动：会话流整体重建时行对象多数复用，
-    /// 清空会让 extent 先塌到默认估值再涨回来，正是要消掉的跳变。
+    /// 整表变更后剪掉已不在列表里的陈旧条目。只删离场键、保留复用行的实测高度，
+    /// extent 不会先塌到默认估值；阈值只限制整表扫描的频率。
     /// </summary>
-    public void Prune(IReadOnlyList<object?> liveItems, int threshold = 4096)
+    public void Prune(IReadOnlyList<object?> liveItems, int threshold = 1024)
     {
         _version++;
         if (_heights.Count <= threshold) return;
@@ -203,6 +214,7 @@ public sealed class RowHeightCache
             if (!live.Contains(key)) (stale ??= []).Add(key);
         if (stale is null) return;
         foreach (var key in stale) _heights.Remove(key);
+        _index.Clear();
         _valid = false;
     }
 

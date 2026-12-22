@@ -1570,6 +1570,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                     throw new InvalidOperationException("会话档案未返回可恢复的行");
             }).ConfigureAwait(true);
             ok = true;
+            // 休眠释放清掉了尾追加回调：唤醒成功后重新挂回，后续裁剪 / 再释放照旧收口。
+            ArmRuntimeStreamCallbacks(runtime);
         }
         catch (Exception ex)
         {

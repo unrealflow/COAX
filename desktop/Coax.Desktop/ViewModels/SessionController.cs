@@ -694,9 +694,6 @@ public sealed class SessionController
                 if (!autoContinue)
                 {
                     runtime.AutoContinues = 0;
-                    // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
-                    // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
-                    await _uiBridge.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
                     // 新的发送链从零开始；auto-continue 的续跑沿用链首的标记。
                     runtime.ReviewChainPending = false;
                 }
@@ -706,14 +703,37 @@ public sealed class SessionController
                 // 真正开回合时才占号：忙碌排队的消息在排空时重新走这里。
                 if (revisionEligible) turnSeq = Interlocked.Increment(ref _userTurnSeq);
 
-                if (_ui.CheckAccess())
-                    _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
-                else
-                    await _ui.InvokeAsync(() => _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
-                        .ConfigureAwait(false);
-                AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+                // 用户行回显先落，不被基线采集的 git 子进程阻塞；基线仍在 PromptAsync 之前拍下。
+                // 调度器 / 回显异常只记日志，不绕过后续基线、Prompt 与回合槽清理。
                 try
                 {
+                    if (_ui.CheckAccess())
+                        _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
+                    else
+                        await _ui.InvokeAsync(() => _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
+                            .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _diag.PostAgentLog($"[turn] {runtime.LocalId} 发送回显失败：{ex.Message}");
+                }
+
+                AutoContinueDecision decision = new(false, null, "auto-continue 未启用（界面开关关）");
+                var baselineCaptureActive = !autoContinue;
+                var baselineCancelled = false;
+                try
+                {
+                    if (baselineCaptureActive)
+                    {
+                        // 需求 3（2026-12-07 口径）：真正开回合时先拍工作区基线，早于 agent 第一次写盘。
+                        // 排队消息在出队、真正开回合时才走到这里，入队时一拍会把上一轮的在途改动带进基线。
+                        await _uiBridge.CaptureTurnBaselineAsync(runtime, text, userTurn: revisionEligible).ConfigureAwait(true);
+                        baselineCaptureActive = false;
+                    }
                     // ACP content blocks：文本 + 每张图一个 {type:"image",mimeType,data}。
                     var blocks = new List<JsonObject>();
                     if (text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = text });
@@ -730,8 +750,16 @@ public sealed class SessionController
                         : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
                     _uiBridge.LogAutoContinue(decision);
                 }
+                catch (OperationCanceledException) when (baselineCaptureActive)
+                {
+                    // 与 OnSendBegin 一致：基线取消（如窗口关闭）向上抛，不按回合失败结算，也不写回合结束事件。
+                    baselineCancelled = true;
+                    runtime.ReviewChainPending = false;
+                    throw;
+                }
                 catch (Exception ex)
                 {
+                    baselineCaptureActive = false;
                     failure = ex;
                     outcomeKind = ex is OperationCanceledException ? TurnOutcomeKind.Cancelled : TurnOutcomeKind.Failed;
                     _uiBridge.OnTurnFailed(runtime, ex);
@@ -739,23 +767,27 @@ public sealed class SessionController
                 }
                 finally
                 {
-                    // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
-                    _uiBridge.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
-                        new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
-                    await _lifecycle.RefreshBillingAsync(session).ConfigureAwait(false);
-                    if (turnSeq > 0)
+                    // 基线取消直接中断本条发送链：跳过回合结束事件（与 OnSendBegin 取消一致）。
+                    if (!baselineCancelled)
                     {
-                        // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
-                        var agentText = runtime.AssistantRow?.Text
-                                        ?? (runtime.TurnAssistantText.Length > 0
-                                            ? runtime.TurnAssistantText
-                                            : runtime.TurnAssistant.ToString());
-                        NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
-                        // 成功真实用户回合：把主输出交给本工作区的 turn 作业（失败回合不触发）。
-                        if (ok)
+                        // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
+                        _uiBridge.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
+                            new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
+                        await _lifecycle.RefreshBillingAsync(session).ConfigureAwait(false);
+                        if (turnSeq > 0)
                         {
-                            await _ui.InvokeAsync(() => _uiBridge.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))
-                                .ConfigureAwait(false);
+                            // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
+                            var agentText = runtime.AssistantRow?.Text
+                                            ?? (runtime.TurnAssistantText.Length > 0
+                                                ? runtime.TurnAssistantText
+                                                : runtime.TurnAssistant.ToString());
+                            NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
+                            // 成功真实用户回合：把主输出交给本工作区的 turn 作业（失败回合不触发）。
+                            if (ok)
+                            {
+                                await _ui.InvokeAsync(() => _uiBridge.OnPrimaryTurnCompleted(runtime, agentText, turnSeq))
+                                    .ConfigureAwait(false);
+                            }
                         }
                     }
                 }

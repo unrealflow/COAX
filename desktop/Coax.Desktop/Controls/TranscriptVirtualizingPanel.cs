@@ -386,8 +386,15 @@ namespace Coax.Desktop.Controls
             // Always update special elements
             UpdateSpecialElementsOnItemsChanged(e);
             PruneHeightCache(items, e);
+            if (e.Action == NotifyCollectionChangedAction.Add)
+            {
+                // 批量 AddRange 必须带起始下标与新增列表；缺一时不能按追加处理。
+                Debug.Assert(e.NewStartingIndex >= 0 && e.NewItems is not null,
+                    "范围 Add 通知必须携带 NewStartingIndex 与 NewItems");
+            }
             var appendAtEnd = e.Action == NotifyCollectionChangedAction.Add &&
-                              e.NewItems is not null &&
+                              e.NewItems is { Count: > 0 } &&
+                              e.NewStartingIndex >= 0 &&
                               e.NewStartingIndex + e.NewItems.Count == items.Count;
             _heights.NoteCollectionChanged(appendAtEnd);
 
@@ -397,7 +404,11 @@ namespace Coax.Desktop.Controls
             switch (e.Action)
             {
                 case NotifyCollectionChangedAction.Add:
-                    _realizedElements.ItemsInserted(e.NewStartingIndex, e.NewItems!.Count, _updateElementIndex);
+                    // 范围批量追加（TranscriptDisplayCollection.AddRange）一次补齐整段新增行。
+                    if (e.NewStartingIndex >= 0 && e.NewItems is { } inserted)
+                        _realizedElements.ItemsInserted(e.NewStartingIndex, inserted.Count, _updateElementIndex);
+                    else
+                        _realizedElements.ItemsReset(_recycleElementOnItemRemoved);
                     break;
                 case NotifyCollectionChangedAction.Remove:
                     _realizedElements.ItemsRemoved(e.OldStartingIndex, e.OldItems!.Count, _updateElementIndex, _recycleElementOnItemRemoved);
@@ -432,6 +443,13 @@ namespace Coax.Desktop.Controls
             switch (e.Action)
             {
                 case NotifyCollectionChangedAction.Add:
+                    if (e.NewStartingIndex < 0 || e.NewItems is null)
+                    {
+                        // malformed Add 在 OnItemsChanged 回退为 ItemsReset：焦点 / 滚动目标一并回收并清索引。
+                        RecycleFocusedElement();
+                        RecycleScrollToElement();
+                        break;
+                    }
                     if (_focusedElement is not null && e.NewStartingIndex <= _focusedIndex)
                     {
                         var oldIndex = _focusedIndex;
@@ -796,6 +814,15 @@ namespace Coax.Desktop.Controls
 
         internal int HeightPrefixBuildsForTest => _heights.PrefixBuildsForTest;
 
+        internal int HeightCacheCountForTest => _heights.Count;
+
+        internal bool HasHeightForTest(object item) => _heights.Contains(item);
+
+        internal void RecordHeightForTest(object item, double height) => _heights.Record(item, height);
+
+        internal void PruneHeightCacheForTest(IReadOnlyList<object?> items, NotifyCollectionChangedAction action,
+            System.Collections.IList? oldItems) => PruneHeightCache(items, action, oldItems);
+
         /// <summary>单测缝：注入已实现容器，验证高度缓存与快照版本复用，无需真实布局。</summary>
         internal void SetRealizedForTest(int firstIndex, IReadOnlyList<Control> elements, int? totalCount = null)
         {
@@ -1145,27 +1172,37 @@ namespace Coax.Desktop.Controls
         }
 
         /// <summary>
-        /// 条目移除时修剪高度缓存。Reset（整表重建）刻意保留缓存：会话流整体重建时行对象多数复用，
-        /// 清空会让 extent 先塌到默认估值再涨回来，正是要消掉的跳变；只在缓存明显超出列表规模时剪一次。
+        /// 条目变化时修剪高度缓存：Replace / Remove 优先按 OldItems 删键，Move 不动键，
+        /// 只有 Reset 或 Remove 缺 OldItems 时才整表 Prune；复用行保留实测高度。
         /// </summary>
-        private void PruneHeightCache(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
+        private void PruneHeightCache(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e) =>
+            PruneHeightCache(items, e.Action, e.OldItems);
+
+        private void PruneHeightCache(IReadOnlyList<object?> items, NotifyCollectionChangedAction action,
+            System.Collections.IList? oldItems)
         {
-            switch (e.Action)
+            switch (action)
             {
                 case NotifyCollectionChangedAction.Remove:
                 case NotifyCollectionChangedAction.Replace:
-                    if (e.OldItems is { } oldItems)
+                    if (oldItems is not null)
                     {
                         foreach (var item in oldItems)
                         {
                             if (item is not null)
                                 _heights.Remove(item);
                         }
+                        break;
                     }
+                    _heights.Prune(items, threshold: 0);
+                    break;
+
+                case NotifyCollectionChangedAction.Move:
+                    // 位置变化不改行键 / 高度；前缀失效由 NoteCollectionChanged 处理。
                     break;
 
                 case NotifyCollectionChangedAction.Reset:
-                    _heights.Prune(items);
+                    _heights.Prune(items, threshold: 0);
                     break;
             }
         }

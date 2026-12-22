@@ -64,10 +64,15 @@ public static class SuperSurfaceRouting
         composer.SwitchToSession(target);
 
     /// <summary>入口未读：正在看 Super 时视为已读（清零），否则 +1。</summary>
-    public static void RowArrived(SessionRuntime runtime, bool superSurfaceActive)
+    public static void RowArrived(SessionRuntime runtime, bool superSurfaceActive) =>
+        RowsArrived(runtime, 1, superSurfaceActive);
+
+    /// <summary>批量到达：与逐行 <see cref="RowArrived"/> 同口径（未看 Super 时每行 +1）。</summary>
+    public static void RowsArrived(SessionRuntime runtime, int count, bool superSurfaceActive)
     {
+        if (count <= 0) return;
         if (superSurfaceActive) runtime.Unread = 0;
-        else runtime.Unread++;
+        else runtime.Unread += count;
     }
 
     /// <summary>进入 Super 表面：入口未读清零。</summary>

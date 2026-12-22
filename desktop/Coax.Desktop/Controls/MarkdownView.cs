@@ -97,6 +97,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private readonly Dictionary<MdBlock, BlockLayout> _layouts = new();
     private readonly List<(BlockLayout Layout, Rect Rect)> _visibleButtons = [];
     private readonly List<BlockLayout> _buttonBuffer = [];
+    /// <summary>本帧代码块绘制行数 / 总行数（测试缝：视口裁剪核对）。</summary>
+    private int _codeLinesDrawnThisFrame;
+    private int _codeLinesTotalThisFrame;
     private readonly Dictionary<MdBlock, HeightEntry> _heights = new();
     private readonly Dictionary<MdBlock, ImageState> _images = new();
     private readonly List<double> _tops = [];
@@ -137,7 +140,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private double _drawnTop;
     private double _drawnBottom = -1;
     private int _themeStamp;
+    /// <summary>复制按钮宽度缓存：字体 / 字号 / 主题样式切换时由 OnTypographyChanged / OnThemeResourcesChanged 清空。</summary>
+    private double _copyButtonWidth = -1;
     private ThemeStyle _style;
+    /// <summary>RunProperties 缓存：主题 / 字号 / 字体失效点清空。</summary>
+    private readonly Dictionary<RunPropsKey, GenericTextRunProperties> _runPropsCache = new();
+    private readonly List<CodeToken> _codeTokens = [];
     private long _frameStamp;
     /// <summary>正在 Render 内补建可见块排版：此时不能同步 InvalidateMeasure（Avalonia 会抛渲染期失效异常）。</summary>
     private bool _rendering;
@@ -163,6 +171,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void OnTypographyChanged()
     {
+        _copyButtonWidth = -1;
+        _runPropsCache.Clear();
         _layouts.Clear();
         _heights.Clear();
         _visibleButtons.Clear();
@@ -717,6 +727,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
     }
 
+    internal int CodeLinesDrawnForTest => _codeLinesDrawnThisFrame;
+
+    internal int CodeLinesTotalForTest => _codeLinesTotalThisFrame;
+
+    internal int RunPropertiesCacheCountForTest => _runPropsCache.Count;
+
     internal bool TryHitEntryForTest(Point local, out int entryIndex, out int character) =>
         TryHitEntry(local, out entryIndex, out character);
 
@@ -968,6 +984,10 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void HandleAttachedToTree()
     {
+        // 重新入树时按当前资源刷新样式并清空复制按钮宽度缓存：离树期间主题 / 字号可能已变更。
+        _style = LoadStyle();
+        _copyButtonWidth = -1;
+        _runPropsCache.Clear();
         _wasVisible = IsVisibleForGate;
         if ((!_parseComplete || _pendingRebuild) && IsVisibleForGate)
         {
@@ -1103,11 +1123,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         ResetParsedState();
         ResetLayoutCache();
         ResetInteractionState();
+        _copyButtonWidth = -1;
+        _runPropsCache.Clear();
     }
 
     private void OnThemeResourcesChanged()
     {
         _themeStamp++;
+        _copyButtonWidth = -1;
+        _runPropsCache.Clear();
         _style = LoadStyle();
         _layouts.Clear();
         _heights.Clear();
@@ -1406,6 +1430,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private sealed class InlineModel(List<ModelSegment> segments, string plainText, string layoutText, int layoutLength)
     {
+        public InlineModel(List<ModelSegment> segments, int layoutLength)
+            : this(segments, "", "", layoutLength)
+        {
+        }
+
         public List<ModelSegment> Segments { get; } = segments;
         public string PlainText { get; } = plainText;
         public string LayoutText { get; } = layoutText;
@@ -2178,6 +2207,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public Rect CopyButton;
         public ModelRunSource? Source;
         public FormattedText? HintText;
+        public string? CachedCopyLabel;
+        public FormattedText? CachedCopyText;
         public TextLayout? JsonHeaderTitle;
         public TextLayout? JsonHeaderMeta;
         public TextLayout? JsonTail;
@@ -2318,13 +2349,10 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         layout.CopyLabel = "复制";
         var codeItem = new TextItem(block, body, EntryOf(block)) { X = 12, Y = layout.BodyY };
         layout.Items.Add(codeItem);
-        var labelWidth = TextWidth(block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE", 10,
-            FontWeight.SemiBold);
-        layout.HintText = MakeFormatted(block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE", 10,
-            FontWeight.SemiBold, _style.Muted);
-        var buttonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        var label = block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE";
+        layout.HintText = MakeFormatted(label, 10, FontWeight.SemiBold, _style.Muted);
+        var buttonWidth = CopyButtonWidth();
         layout.CopyButton = new Rect(width - buttonWidth - 8, 1 + (headerHeight - 18) / 2, buttonWidth, 18);
-        _ = labelWidth;
         return layout;
     }
 
@@ -2339,12 +2367,32 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private InlineModel BuildCodeModel(string code, string language)
     {
         var segments = new List<ModelSegment>();
-        var plain = new StringBuilder();
-        var layout = new StringBuilder();
         var offset = 0;
+        StringBuilder? merge = null;
+        var mergeIndex = -1;
+        void FlushMerge()
+        {
+            if (merge is null) return;
+            segments[mergeIndex].Text = merge.ToString();
+            merge = null;
+            mergeIndex = -1;
+        }
         void Add(string text, TokenKind? token = null)
         {
             if (text.Length == 0) return;
+            if (segments.Count > 0 && segments[^1].Token == token)
+            {
+                if (merge is null)
+                {
+                    mergeIndex = segments.Count - 1;
+                    merge = new StringBuilder(segments[mergeIndex].Text);
+                }
+                merge.Append(text);
+                segments[mergeIndex].LayoutLength += text.Length;
+                offset += text.Length;
+                return;
+            }
+            FlushMerge();
             segments.Add(new ModelSegment
             {
                 LayoutStart = offset,
@@ -2353,8 +2401,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 Source = MdInline.TextRun(text),
                 Token = token,
             });
-            plain.Append(text);
-            layout.Append(text);
             offset += text.Length;
         }
 
@@ -2365,15 +2411,23 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
         else
         {
-            var lines = code.Split('\n');
-            for (var i = 0; i < lines.Length; i++)
+            var start = 0;
+            var firstLine = true;
+            while (start <= code.Length)
             {
-                if (i > 0) Add("\n");
-                foreach (var token in FileViewerViewModel.Scan(lines[i], lang))
+                if (!firstLine) Add("\n");
+                var end = code.IndexOf('\n', start);
+                var length = (end < 0 ? code.Length : end) - start;
+                FileViewerViewModel.ScanInto(code.AsSpan(start, length), lang, _codeTokens);
+                foreach (var token in _codeTokens)
                     Add(token.Text, token.Kind == TokenKind.Plain ? null : token.Kind);
+                firstLine = false;
+                if (end < 0) break;
+                start = end + 1;
             }
         }
-        return new InlineModel(segments, plain.ToString(), layout.ToString(), offset);
+        FlushMerge();
+        return new InlineModel(segments, offset);
     }
 
     private BlockLayout BuildTable(MdTable block, double width)
@@ -2531,7 +2585,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             double.NaN, TextWrapping.NoWrap, _style.Muted);
         layout.JsonHeaderMeta = BuildTextLayout(BuildModel([MdInline.TextRun(JsonText.Describe(block.Json), MdInlineStyle.ImageAlt)]),
             width, 11, NormalTypeface(), double.NaN, TextWrapping.NoWrap, _style.Muted);
-        var buttonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        var buttonWidth = CopyButtonWidth();
         layout.CopyButton = new Rect(width - buttonWidth - 8, 5, buttonWidth, 18);
         return layout;
     }
@@ -2619,11 +2673,18 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return new TextLayout(source, paragraph, null, maxWidth, double.PositiveInfinity, 0);
     }
 
-    private TextRunProperties RunProperties(MdInline? inline, TokenKind? token, double size, Typeface typeface,
+    private readonly record struct RunPropsKey(TokenKind? Token, MdInlineStyle Style, bool FileRef, double Size,
+        FontFamily Family, FontStyle FontStyleValue, FontWeight Weight, IBrush Fallback);
+
+    private GenericTextRunProperties RunProperties(MdInline? inline, TokenKind? token, double size, Typeface typeface,
         IBrush? fallback)
     {
         var style = inline?.Style ?? MdInlineStyle.Normal;
-        var brush = fallback ?? _style.Fg;
+        var baseBrush = fallback ?? _style.Fg;
+        var key = new RunPropsKey(token, style, inline is { IsFileRef: true }, size,
+            typeface.FontFamily, typeface.Style, typeface.Weight, baseBrush);
+        if (_runPropsCache.TryGetValue(key, out var cached)) return cached;
+        var brush = baseBrush;
         var weight = typeface.Weight;
         var fontStyle = typeface.Style;
         TextDecorationCollection? decorations = null;
@@ -2669,7 +2730,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var effective = new Typeface(familyTypeface.FontFamily,
             style == MdInlineStyle.Italic ? FontStyle.Italic : fontStyle,
             weight);
-        return new GenericTextRunProperties(effective, Math.Max(1, runSize), decorations, brush);
+        var properties = new GenericTextRunProperties(effective, Math.Max(1, runSize), decorations, brush);
+        _runPropsCache[key] = properties;
+        return properties;
     }
 
     internal sealed class SourceEntry(int start, string? text, TextRunProperties? props, DrawableTextRun? run)
@@ -2841,6 +2904,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         base.Render(context);
         _frameStamp++;
         _visibleButtons.Clear();
+        _codeLinesDrawnThisFrame = 0;
+        _codeLinesTotalThisFrame = 0;
         var width = _lastWidth > 0 ? _lastWidth : Bounds.Width;
         if (width <= 0 || _parser.Blocks.Count == 0) return;
         _rendering = true;
@@ -2990,12 +3055,46 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 var bodyTop = y + layout.BodyY;
                 using (context.PushClip(new Rect(1, bodyTop, width - 2, layout.BodyHeight)))
                 {
-                    DrawSelection(context, layout, layout.Items[0], y);
-                    body.Draw(context, new Point(layout.BodyX - layout.HOffset, bodyTop));
+                    if (HasSelection) DrawSelection(context, layout, layout.Items[0], y);
+                    DrawCodeBody(context, body, layout.BodyX - layout.HOffset, bodyTop, width, layout.BodyHeight);
                 }
                 DrawHorizontalBar(context, layout, y, width, layout.BodyY + layout.BodyHeight + 4);
             }
         }
+    }
+
+    /// <summary>按可见视口裁剪代码正文行：只画与 clip 相交的行（上下各留 1 行余量）。</summary>
+    private void DrawCodeBody(DrawingContext context, TextLayout body, double originX, double bodyTop,
+        double width, double bodyHeight)
+    {
+        var lines = body.TextLines;
+        _codeLinesTotalThisFrame += lines.Count;
+        var visibleClip = VisibleClip();
+        if (visibleClip is not { } clip)
+        {
+            body.Draw(context, new Point(originX, bodyTop));
+            _codeLinesDrawnThisFrame += lines.Count;
+            return;
+        }
+        var bodyClip = new Rect(1, bodyTop, width - 2, bodyHeight);
+        var visible = clip.Intersect(bodyClip);
+        if (visible.Width <= 0 || visible.Height <= 0) return;
+        var top = visible.Top - bodyTop;
+        var bottom = visible.Bottom - bodyTop;
+        var margin = lines.Count > 0 ? Math.Max(1, lines[0].Height) : 1;
+        var lineTop = 0d;
+        var drawn = 0;
+        foreach (var line in lines)
+        {
+            var lineBottom = lineTop + line.Height;
+            if (lineBottom >= top - margin && lineTop <= bottom + margin)
+            {
+                line.Draw(context, new Point(originX, bodyTop + lineTop));
+                drawn++;
+            }
+            lineTop = lineBottom;
+        }
+        _codeLinesDrawnThisFrame += drawn;
     }
 
     private void DrawCopyButton(DrawingContext context, BlockLayout layout, double y, bool hover)
@@ -3005,12 +3104,25 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _visibleButtons.Add((layout, rect));
         var background = hover ? _style.Fg12 : _style.Fg08;
         context.DrawRectangle(background, _style.Line70Pen, rect, 6, 6);
-        var label = CopyLabel(layout);
-        var text = MakeFormatted(label, 11, FontWeight.Normal, _style.Muted);
+        var text = CopyButtonFormatted(layout);
         context.DrawText(text, new Point(rect.Center.X - text.Width / 2, rect.Center.Y - text.Height / 2));
     }
 
     private string CopyLabel(BlockLayout layout) => layout.Feedback ?? layout.CopyLabel;
+
+    private FormattedText CopyButtonFormatted(BlockLayout layout)
+    {
+        var label = CopyLabel(layout);
+        if (layout.CachedCopyText is not null &&
+            string.Equals(layout.CachedCopyLabel, label, StringComparison.Ordinal))
+        {
+            return layout.CachedCopyText;
+        }
+        var text = MakeFormatted(label, 11, FontWeight.Normal, _style.Muted);
+        layout.CachedCopyLabel = label;
+        layout.CachedCopyText = text;
+        return text;
+    }
 
     private void DrawHorizontalBar(DrawingContext context, BlockLayout layout, double y, double width, double barY)
     {
@@ -4052,6 +4164,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private double TextWidth(string text, double size, FontWeight weight) =>
         new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(_style.Ui, FontStyle.Normal, weight), size, _style.Fg).Width;
+
+    private double CopyButtonWidth()
+    {
+        if (_copyButtonWidth >= 0) return _copyButtonWidth;
+        _copyButtonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        return _copyButtonWidth;
+    }
 
     private FormattedText MakeFormatted(string text, double size, FontWeight weight, IBrush brush) =>
         new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,

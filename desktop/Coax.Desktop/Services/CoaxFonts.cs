@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Media;
 
 namespace Coax.Desktop.Services;
@@ -38,48 +39,90 @@ public static class CoaxFonts
     public static void Apply(Application app, Spec spec)
     {
         var res = app.Resources;
-        res["CoaxFontUi"] = new FontFamily(spec.UiFont);
+        // 先算完所有键值，再统一比较并批量写入，避免边算边写触发多次资源通知。
+        var uiFont = new FontFamily(spec.UiFont);
+        var uiFontText = uiFont.ToString();
+        var values = new List<(string Key, object Value)>(28)
+        {
+            ("CoaxFontUi", uiFont),
+        };
         // G6：设置页存的是「100% 下的逻辑字号」，实际字号再乘系统文字缩放；
         // 派生档位一律按放大后的正文算，免得 200% 时标题与正文挤到一起。
         var chat = TextScale.Point(spec.Chat);
         var thought = TextScale.Point(spec.Thought);
         var mono = TextScale.Point(spec.Mono);
         var chrome = TextScale.Point(spec.Chrome);
-        res["CoaxFsChat"] = chat;
-        res["CoaxFsInput"] = TextScale.Point(spec.Input);
-        res["CoaxFsChrome"] = chrome;
-        res["CoaxFsMono"] = mono;
+        values.Add(("CoaxFsChat", chat));
+        values.Add(("CoaxFsInput", TextScale.Point(spec.Input)));
+        values.Add(("CoaxFsChrome", chrome));
+        values.Add(("CoaxFsMono", mono));
         // X-11：小字号与徽标专用令牌（随界面 / 等宽字号缩放，并设可读下限）。
-        res["CoaxFsBadge"] = Math.Round(Math.Max(10, chrome * 0.83), 1);
-        res["CoaxFsCaption"] = Math.Round(Math.Max(11, chrome * 0.92), 1);
-        res["CoaxFsMonoSmall"] = Math.Round(Math.Max(10.5, mono * 0.88), 1);
-        res["CoaxFsBrand"] = TextScale.Point(26);
+        values.Add(("CoaxFsBadge", Math.Round(Math.Max(10, chrome * 0.83), 1)));
+        values.Add(("CoaxFsCaption", Math.Round(Math.Max(11, chrome * 0.92), 1)));
+        values.Add(("CoaxFsMonoSmall", Math.Round(Math.Max(10.5, mono * 0.88), 1)));
+        values.Add(("CoaxFsBrand", TextScale.Point(26)));
         // 派生档位跟着主字号缩放：行高 1.6 / 思考 1.55 / 代码与行内 0.87–0.92em /
         // 标题 1.31·1.15·1.04em（ChatACP 的 `.md-body` 用 em 相对正文，代码块上与代码区字号联动）。
-        res["CoaxFsChatLine"] = Math.Round(chat * 1.6, 1);
-        res["CoaxThoughtTailHeight"] = Math.Round(chat * 1.6 * 3, 1);
-        res["CoaxFsThought"] = thought;
-        res["CoaxFsThoughtLine"] = Math.Round(thought * 1.55, 1);
-        res["CoaxFsThoughtMeta"] = Math.Round(Math.Max(10, thought * 0.88), 1);
-        res["CoaxFsCode"] = mono;
-        res["CoaxFsInlineCode"] = Math.Round(chat * 0.92, 1);
-        res["CoaxFsH1"] = Math.Round(chat * 1.31, 1);
-        res["CoaxFsH2"] = Math.Round(chat * 1.15, 1);
-        res["CoaxFsH3"] = Math.Round(chat * 1.04, 1);
+        values.Add(("CoaxFsChatLine", Math.Round(chat * 1.6, 1)));
+        values.Add(("CoaxThoughtTailHeight", Math.Round(chat * 1.6 * 3, 1)));
+        values.Add(("CoaxFsThought", thought));
+        values.Add(("CoaxFsThoughtLine", Math.Round(thought * 1.55, 1)));
+        values.Add(("CoaxFsThoughtMeta", Math.Round(Math.Max(10, thought * 0.88), 1)));
+        values.Add(("CoaxFsCode", mono));
+        values.Add(("CoaxFsInlineCode", Math.Round(chat * 0.92, 1)));
+        values.Add(("CoaxFsH1", Math.Round(chat * 1.31, 1)));
+        values.Add(("CoaxFsH2", Math.Round(chat * 1.15, 1)));
+        values.Add(("CoaxFsH3", Math.Round(chat * 1.04, 1)));
         // 浮层宽度按同一倍率放大；上限由窗口宽度在 SizeChanged 里更新。
-        res["CoaxTextScale"] = TextScale.Factor;
-        res["CoaxOverlayW620"] = TextScale.Point(620);
-        res["CoaxOverlayW430"] = TextScale.Point(430);
-        res["CoaxOverlayW640"] = TextScale.Point(640);
-        res["CoaxOverlayW880"] = TextScale.Point(880);
-        res["CoaxOverlayW980"] = TextScale.Point(980);
+        values.Add(("CoaxTextScale", TextScale.Factor));
+        values.Add(("CoaxOverlayW620", TextScale.Point(620)));
+        values.Add(("CoaxOverlayW430", TextScale.Point(430)));
+        values.Add(("CoaxOverlayW640", TextScale.Point(640)));
+        values.Add(("CoaxOverlayW880", TextScale.Point(880)));
+        values.Add(("CoaxOverlayW980", TextScale.Point(980)));
         // 内容列上限与字号同倍率（基数见 MainWindow.FlyoutLayout 的 ComposerMaxWidthBase /
         // ChatColumnMaxWidthBase）：XAML 的 MaxWidth 也要跟着放大，否则命令式写入的宽度被它夹回 952。
-        res["CoaxComposerMaxWidth"] = TextScale.Point(952);
-        res["CoaxChatColumnMaxWidth"] = TextScale.Point(920);
+        values.Add(("CoaxComposerMaxWidth", TextScale.Point(952)));
+        values.Add(("CoaxChatColumnMaxWidth", TextScale.Point(920)));
 
         // 浮层上限先给一个保守值；窗口起来后由 MainWindow 的 SizeChanged 按实际宽度更新。
-        if (!res.ContainsKey("CoaxOverlayMaxW")) res["CoaxOverlayMaxW"] = 1200.0;
+        if (!res.ContainsKey("CoaxOverlayMaxW")) values.Add(("CoaxOverlayMaxW", 1200.0));
+
+        var changed = new List<(string Key, object Value)>();
+        foreach (var (key, value) in values)
+        {
+            if (res.TryGetResource(key, null, out var current))
+            {
+                if (value is FontFamily)
+                {
+                    // 每次新建 FontFamily 引用都不同，按实际字体字符串比较。
+                    if (current is FontFamily currentFont &&
+                        string.Equals(currentFont.ToString(), uiFontText, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+                else if (value is double targetDouble &&
+                         current is double currentDouble &&
+                         currentDouble.Equals(targetDouble))
+                {
+                    continue;
+                }
+            }
+            changed.Add((key, value));
+        }
+
+        if (changed.Count == 0) return;
+
+        // SetItems 合并写入整批键，只触发 1 次 ResourcesChanged，避免逐键全树重解析。
+        if (app.Resources is ResourceDictionary dict)
+        {
+            dict.SetItems(changed.Select(item => new KeyValuePair<object, object?>(item.Key, item.Value)));
+        }
+        else
+        {
+            foreach (var (key, value) in changed) res[key] = value;
+        }
     }
 
     /// <summary>无窗口宿主（探针 / 单测）的安全入口：<c>Application.Current</c> 缺失时跳过。</summary>

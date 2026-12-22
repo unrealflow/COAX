@@ -489,7 +489,8 @@ public partial class MainWindow : Window
         {
             _a11yApplyScheduled = false;
             if (_shutdownStarted) return;
-            AccessibilityNames.Apply(this);
+            // 只补可读名；AutomationId 覆盖留给聚焦 / 探针的显式路径。
+            AccessibilityNames.ApplyNames(this);
         }, DispatcherPriority.Background);
     }
 

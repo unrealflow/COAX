@@ -171,7 +171,8 @@ public partial class MainWindowViewModel
                     }
                 }
             }
-            if (target is not null && !ReferenceEquals(target, _activeSession))
+            // 未读按当前显示表面判定：Super 表面下工作区会话都在后台。
+            if (target is not null && !ReferenceEquals(target, ChatSurface))
             {
                 var added = target.Rows.Count - before;
                 if (added > 0 && update.Kind is GrokUpdateKind.UserMessageChunk
@@ -1408,7 +1409,8 @@ public partial class MainWindowViewModel
         if (auto is null) NotifyAttention(runtime, "permission");
         // 自动交互内容交给普通新尾行链路（OnRowsChanged → RequestNewTail）：跟随态追底，
         // 浏览态只累计未读，不改变阅读位置。
-        if (!ReferenceEquals(runtime, _activeSession)) runtime.Unread++;
+        // 未读按当前显示表面判定：Super 表面下工作区会话都在后台。
+        if (!ReferenceEquals(runtime, ChatSurface)) runtime.Unread++;
     }
 
     private void ResolvePermissionCard(SessionRuntime runtime, PermissionCardRow row, string? optionId)
@@ -1531,7 +1533,7 @@ public partial class MainWindowViewModel
                 // 表单写进发起请求的会话流；后台会话的 elicitation 不落到当前 Rows。
                 runtime.Rows.Add(row);
                 // 同 ShowPermissionCard：自动表单只走新尾行链路，浏览态不拽底。
-                if (!ReferenceEquals(runtime, _activeSession)) runtime.Unread++;
+                if (!ReferenceEquals(runtime, ChatSurface)) runtime.Unread++;
                 _ = Task.Delay(delay).ContinueWith(_ => Post(() => row.SubmitCommand.Execute(null)));
             });
             return await pending.Task.ConfigureAwait(false);
@@ -1566,7 +1568,7 @@ public partial class MainWindowViewModel
             card = row;
             runtime.Rows.Add(row);
             // 同 ShowPermissionCard：自动表单只走新尾行链路，浏览态不拽底。
-            if (!ReferenceEquals(runtime, _activeSession)) runtime.Unread++;
+            if (!ReferenceEquals(runtime, ChatSurface)) runtime.Unread++;
         });
         try
         {

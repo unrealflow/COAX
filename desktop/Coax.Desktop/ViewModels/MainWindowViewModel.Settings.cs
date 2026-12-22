@@ -528,6 +528,7 @@ public partial class MainWindowViewModel
             // 宽度表三项已从界面移除（§11-4）：控件没有对应 API，写回时保留配置文件里的现值。
             TerminalSettings.AmbiguousIsWide, TerminalSettings.UnicodeVersion,
             TerminalSettings.RescaleOverlappingGlyphs);
+        _terminalDirtyVersion++;
         TerminalDirty = !saved;
         OnPropertyChanged(nameof(TerminalSettingsSummary));
         OnPropertyChanged(nameof(TerminalProfileSummary));

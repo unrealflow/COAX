@@ -1,5 +1,6 @@
 #if COAX_PROBE
 using System.Diagnostics;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -32,6 +33,8 @@ public partial class MainWindow
         if (vm is null)
         {
             lines.Add("[P] vm=<null>");
+            lines.Add(MemoryProbeCaliberLine);
+            lines.Add(FormatMemoryProbeLine());
             WriteProbe(dir, PerfProbeFile, lines);
             return;
         }
@@ -72,6 +75,7 @@ public partial class MainWindow
             lines.Add($"session-switch.extra switches={switches} {string.Join(" ", switchMs)}");
 
             // P2 流式追加：贴底时逐条追加 200 行（会话行上限与跟随策略由各自的实现决定）。
+            var appendFlushesBefore = vm.Stream.AppendFlushesForTest;
             await PerfSceneAsync(lines, "stream-append", () =>
             {
                 for (var i = 0; i < 200; i++)
@@ -80,12 +84,15 @@ public partial class MainWindow
                 }
                 return Task.CompletedTask;
             }, settleMs: 900);
+            lines.Add($"stream-append.batch flushes={vm.Stream.AppendFlushesForTest - appendFlushesBefore} " +
+                      $"maxBatch={vm.Stream.LastAppendBatchSizeForTest}");
 
             // P3 设置页：打开后按 8 拍滚到底再滚回来（同一段滚动脚本）。
             await PerfSceneAsync(lines, "settings-scroll", async () =>
             {
                 vm.SettingsOpen = true;
                 await Task.Delay(220);
+                lines.Add($"settings-scroll.deferred {SettingsDeferredProbeText} {SettingsOpenProbeText}");
                 var scroll = FindNamed<ScrollViewer>("SettingsScroll");
                 if (scroll is null) throw new InvalidOperationException("SettingsScroll 未找到");
                 var max = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
@@ -101,6 +108,7 @@ public partial class MainWindow
                     scroll.Offset = new Vector(0, max * i / 8.0);
                     await Task.Delay(40);
                 }
+                lines.Add($"settings-scroll.deferredEnd {SettingsDeferredProbeText}");
             }, settleMs: 700);
             await Dispatcher.UIThread.InvokeAsync(() => vm.SettingsOpen = false);
             await Task.Delay(300);
@@ -202,6 +210,7 @@ public partial class MainWindow
 
             // P9 多会话并发：A 发一轮后切到 B，再给 B 发一轮——A 的流在后台继续。
             string multiSteps = "";
+            var multiSend = "sendA=-:rows=0:waitMs=0 sendB=-:rows=0:waitMs=0";
             await PerfSceneAsync(lines, "multi-session", async () =>
             {
                 vm.ResetFlushDiagFor(locals[0]);
@@ -209,20 +218,22 @@ public partial class MainWindow
                 var s0 = GC.GetTotalAllocatedBytes();
                 vm.ProbeActivate(locals[0]);
                 await Task.Delay(120);
-                _ = vm.ProbeSendAsync("后台会话 A：请输出较长的说明，分多段。");
-                await Task.Delay(300);
+                // 保留发送 Task 并轮询落行：发送异常 / 基线阻塞要显式报出来，不能静默丢弃。
+                var sendA = vm.ProbeSendAsync("后台会话 A：请输出较长的说明，分多段。");
+                var reportA = await WaitProbeSendAsync(vm, sendA, locals[0], 2, 8000);
                 var s1 = GC.GetTotalAllocatedBytes();
                 vm.ProbeActivate(locals[1]);
                 await Task.Delay(120);
                 var s2 = GC.GetTotalAllocatedBytes();
-                _ = vm.ProbeSendAsync("前台会话 B：请输出较长的说明，分多段。");
-                await Task.Delay(1600);
+                var sendB = vm.ProbeSendAsync("前台会话 B：请输出较长的说明，分多段。");
+                var reportB = await WaitProbeSendAsync(vm, sendB, locals[1], 2, 8000);
                 var s3 = GC.GetTotalAllocatedBytes();
                 multiSteps = $"startA={(s1 - s0) / 1048576.0:0}MB switch={(s2 - s1) / 1048576.0:0}MB " +
                              $"sendB+stream={(s3 - s2) / 1048576.0:0}MB";
+                multiSend = $"sendA={reportA} sendB={reportB}";
             }, settleMs: 2500);
             lines.Add($"multi-session.extra rowsA={vm.ProbeRowCount(locals[0])} " +
-                      $"rowsB={vm.ProbeRowCount(locals[1])} tabs={vm.SessionTabs.Count}");
+                      $"rowsB={vm.ProbeRowCount(locals[1])} tabs={vm.SessionTabs.Count} {multiSend}");
             lines.Add($"multi-session.diag A={vm.ProbeFlushDiagText(locals[0])} B={vm.ProbeFlushDiagText(locals[1])}");
             if (multiSteps.Length > 0) lines.Add($"multi-session.steps {multiSteps}");
 
@@ -234,8 +245,54 @@ public partial class MainWindow
         }
         finally
         {
+            lines.Add(MemoryProbeCaliberLine);
+            // 全部场景结束后强制 GC 取存活堆，避免把场景垃圾算进 liveHeapMB。
+            lines.Add(FormatMemoryProbeLine(forceLiveHeap: true));
             WriteProbe(dir, PerfProbeFile, lines);
         }
+    }
+
+    /// <summary>等待探针发送完成且目标会话落到阈值行数（或超时）；失败 / 早退立即结束，返回状态摘要。</summary>
+    private static async Task<string> WaitProbeSendAsync(MainWindowViewModel vm, Task<SendDispatchResult> send,
+        string localId, int minRows, int timeoutMs)
+    {
+        var clock = Stopwatch.StartNew();
+        // 行数到阈值即停；只有明确拒绝（Rejected / RejectedConsumed 不会再落行）时早退，
+        // Queued 仍可能被排空后继续落行，继续等到阈值或超时。
+        while (clock.ElapsedMilliseconds < timeoutMs && vm.ProbeRowCount(localId) < minRows)
+        {
+            if (send.IsFaulted || send.IsCanceled) break;
+            if (send.IsCompletedSuccessfully &&
+                send.Result is SendDispatchResult.Rejected or SendDispatchResult.RejectedConsumed) break;
+            await Task.Delay(50);
+        }
+        var rows = vm.ProbeRowCount(localId);
+        string outcome;
+        if (send.IsCompletedSuccessfully)
+        {
+            outcome = send.Result.ToString();
+        }
+        else if (send.IsFaulted)
+        {
+            // 观察异常并把类型 / 消息写进 extra，避免未观察任务异常被静默吞掉。
+            var ex = send.Exception?.GetBaseException();
+            outcome = $"fault:{ex?.GetType().Name}:{ex?.Message}";
+        }
+        else if (send.IsCanceled)
+        {
+            outcome = "canceled";
+        }
+        else
+        {
+            // 行数已达标但任务仍未完成：挂 continuation 观察异常，避免未观察任务异常被静默吞掉。
+            _ = send.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            outcome = "pending";
+        }
+        outcome = outcome.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (outcome.Length > 160) outcome = outcome[..160];
+        return $"{outcome}:rows={rows}:waitMs={clock.ElapsedMilliseconds}";
     }
 
     /// <summary>
@@ -318,6 +375,33 @@ public partial class MainWindow
             DispatcherPriority.Input);
         await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Render);
         return clock.Elapsed.TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// 性能场景收尾的内存读数：跨轮次对比用，单位 MB。
+    /// 口径：privMB 是验收口径；heapMB 为 GC.GetTotalMemory(false)（未强制 GC）；
+    /// gcFragMB 是 GC 碎片；liveHeapMB 为全部场景结束后 GC.GetTotalMemory(true)（强制 GC 后存活堆）。
+    /// </summary>
+    private const string MemoryProbeCaliberLine =
+        "memory.caliber privMB=验收口径 heapMB=未强制GC gcFragMB=GC碎片 liveHeapMB=强制GC后存活堆";
+
+    private static string FormatMemoryProbeLine(bool forceLiveHeap = false)
+    {
+        using var process = Process.GetCurrentProcess();
+        var wsMb = process.WorkingSet64 / 1048576.0;
+        var privMb = process.PrivateMemorySize64 / 1048576.0;
+        var heapMb = GC.GetTotalMemory(false) / 1048576.0;
+        var info = GC.GetGCMemoryInfo();
+        var lohBytes = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].SizeAfterBytes : 0;
+        var lohMb = lohBytes / 1048576.0;
+        var fragMb = info.FragmentedBytes / 1048576.0;
+        var liveField = forceLiveHeap
+            ? string.Create(CultureInfo.InvariantCulture,
+                $" liveHeapMB={(GC.GetTotalMemory(true) / 1048576.0):0.0}")
+            : "";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"memory.wsMB={wsMb:0.0} privMB={privMb:0.0} heapMB={heapMb:0.0} " +
+            $"lohMB={lohMb:0.0} gcFragMB={fragMb:0.0}{liveField} threads={process.Threads.Count}");
     }
 
     private static double Pct(List<double> sorted, double q)

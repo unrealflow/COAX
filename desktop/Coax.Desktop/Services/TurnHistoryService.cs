@@ -42,6 +42,30 @@ public sealed class TurnHistoryService : IDisposable
 {
     private const int GitTimeoutMs = 120_000;
 
+    /// <summary>发送时基线捕获上限（ms）：超时降级 Skipped，避免发送链路被 git 子进程长时间挡住。</summary>
+    private const int BaselineTimeoutMs = 1_200;
+
+    /// <summary>单步超过该值写日志（ms）。</summary>
+    private const int SlowStepMs = 200;
+
+    /// <summary>基线超时 / 失败后的冷却时长（ms）：冷却期内直接跳过基线，避免每次发送都等满超时。</summary>
+    private const int BaselineCooldownMs = 60_000;
+
+    /// <summary>回合结束后的延迟清理上限（ms），避免清理长时间独占 _gate。</summary>
+    private const int CleanupTimeoutMs = 1_200;
+
+    /// <summary>回合结束拍快照等待 _gate 的上限（ms），超时降级 Skipped。</summary>
+    private const int EndTurnGateTimeoutMs = 1_200;
+
+    /// <summary>回合结束拍快照后段（取得 _gate 后）统一预算（ms）：5s 覆盖慢仓 status / add；测试可覆盖。</summary>
+    private const int EndTurnWorkTimeoutMs = 5_000;
+
+    /// <summary>冷却 / 失败日志节流间隔（ms）：首次之后每 30s 最多一行。</summary>
+    private const int CooldownLogIntervalMs = 30_000;
+
+    /// <summary>延后清理失败后的退避（ms）：下次回合结束再重试。</summary>
+    private const int DeferredCleanupRetryMs = 5_000;
+
     /// <summary>单文件上限：超过它的文件不进影子仓库。</summary>
     public const long MaxTextBytes = 5L * 1024 * 1024;
 
@@ -58,8 +82,22 @@ public sealed class TurnHistoryService : IDisposable
     private readonly string _metaDir;
     private readonly string _statePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _deferredCleanupLock = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+    private int _disposed;
     private Timer? _cleanupTimer;
     private bool _started;
+    private int _deferredCleanupStarted;
+    private long _deferredCleanupRetryAt;
+    private long _cooldownSkipLogAt;
+    private long _cooldownFailLogAt;
+    private bool _repoVerified;
+    private int _cleanupRuns;
+    private int _deferredCleanupAttempts;
+    private Task? _deferredCleanupTask;
+    private long _baselineCooldownUntil;
+    private int _cooldownRetryNotice;
+    private int _gitDelayOnceMs;
     private bool? _gitWorkspace;
     private RealRepo? _realRepo;
     private bool _realRepoResolved;
@@ -91,34 +129,99 @@ public sealed class TurnHistoryService : IDisposable
     /// <summary>暂停记录：暂停后回合结束不扫描工作区，已有记录仍可查看与恢复。</summary>
     public bool Paused { get; set; }
 
-    /// <summary>启动时做一次清理，之后每 6 小时一次；失败只写日志。非 Git 工作区不建目录。</summary>
+    /// <summary>测试缝：覆盖基线超时上限（ms）。</summary>
+    internal int? BaselineTimeoutOverrideMs { get; set; }
+
+    /// <summary>测试缝：覆盖基线失败后的冷却时长（ms）。</summary>
+    internal int? BaselineCooldownOverrideMs { get; set; }
+
+    /// <summary>测试缝：下一次 git 子进程前注入延时（ms，一次有效）。</summary>
+    internal int GitDelayOnceMs
+    {
+        get => Volatile.Read(ref _gitDelayOnceMs);
+        set => Volatile.Write(ref _gitDelayOnceMs, value);
+    }
+
+    /// <summary>测试缝：覆盖回合结束快照后段预算（ms）。</summary>
+    internal int? EndTurnWorkTimeoutOverrideMs { get; set; }
+
+    /// <summary>测试缝：覆盖清理超时上限（ms）。</summary>
+    internal int? CleanupTimeoutOverrideMs { get; set; }
+
+    /// <summary>测试缝：覆盖延后清理失败后的退避时长（ms）。</summary>
+    internal int? DeferredCleanupRetryOverrideMs { get; set; }
+
+    /// <summary>测试缝：覆盖冷却日志节流间隔（ms）。</summary>
+    internal int? CooldownLogIntervalOverrideMs { get; set; }
+
+    /// <summary>测试缝：拦截 git 子进程；返回 null 时走真实进程。</summary>
+    internal Func<string[], CancellationToken, Task<GitRun?>>? GitRunnerOverride { get; set; }
+
+    /// <summary>测试缝：覆盖 git 子进程超时上限（ms）。</summary>
+    internal int? GitTimeoutOverrideMs { get; set; }
+
+    /// <summary>测试缝：真实仓库根探测是否已成功缓存。</summary>
+    internal bool RealRepoResolvedForTest => _realRepoResolved;
+
+    /// <summary>测试缝：影子仓库是否已通过校验并缓存。</summary>
+    internal bool RepoVerifiedForTest => _repoVerified;
+
+    /// <summary>测试缝：直接触发延后清理入口，验证原子性。</summary>
+    internal void TriggerDeferredCleanupForTest() => TriggerDeferredCleanup();
+
+    /// <summary>测试缝：跑一次真实子进程路径（不经过 GitRunnerOverride）。</summary>
+    internal Task<GitRun> RunGitProcessForTestAsync(ProcessStartInfo info, CancellationToken ct) =>
+        RunGitProcessAsync(info, ct);
+
+    /// <summary>测试缝：跑一次字节输出子进程路径。</summary>
+    internal Task<byte[]?> RunGitBytesProcessForTestAsync(ProcessStartInfo info, CancellationToken ct) =>
+        RunGitBytesProcessAsync(info, ct);
+
+    /// <summary>测试缝：基线是否处于冷却期。</summary>
+    internal bool InBaselineCooldownForTest =>
+        Environment.TickCount64 < Volatile.Read(ref _baselineCooldownUntil);
+
+    /// <summary>测试缝：延后清理被触发的次数。</summary>
+    internal int DeferredCleanupAttemptsForTest => Volatile.Read(ref _deferredCleanupAttempts);
+
+    /// <summary>测试缝：延后清理任务（等待完成用）。</summary>
+    internal Task? DeferredCleanupTaskForTest => Volatile.Read(ref _deferredCleanupTask);
+
+    /// <summary>测试缝：清理执行次数。</summary>
+    internal int CleanupRunsForTest => Volatile.Read(ref _cleanupRuns);
+
+    /// <summary>测试缝：固定时间戳（用于同秒 ref 冲突测试）。</summary>
+    internal DateTime? FixedUtcNowForTest { get; set; }
+
+    /// <summary>
+    /// 启动后每 6 小时清理一次；失败只写日志。非 Git 工作区不建目录。
+    /// 首次清理延后到首次回合结束之后（见 TriggerDeferredCleanup）；未调用 Start 时两种清理都不启用。
+    /// </summary>
     public void Start()
     {
         if (_started) return;
         _started = true;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                // Cleanup 内部先做 Git 工作区判定，非 Git 时不创建影子仓库。
-                await CleanupAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _log($"回合快照初始化失败：{ex.Message}");
-            }
-        });
         _cleanupTimer = new Timer(_ => _ = Task.Run(async () =>
         {
-            try { await CleanupAsync().ConfigureAwait(false); }
+            try { await CleanupAsync(_disposeCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* 退出取消 */ }
             catch (Exception ex) { _log($"回合快照清理失败：{ex.Message}"); }
         }), null, TimeSpan.FromHours(6), TimeSpan.FromHours(6));
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cleanupTimer?.Dispose();
         _cleanupTimer = null;
+        _started = false;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { /* 已释放 */ }
+        var task = Volatile.Read(ref _deferredCleanupTask);
+        if (task is not null)
+        {
+            try { task.Wait(TimeSpan.FromSeconds(2)); }
+            catch (Exception) { /* 退出期有限等待，超时留给进程回收 */ }
+        }
     }
 
     /// <summary>
@@ -128,63 +231,218 @@ public sealed class TurnHistoryService : IDisposable
     public async Task<TurnBaseline> CaptureBaselineAsync(string message, string turnId, string model,
         CancellationToken ct = default)
     {
-        if (Paused) return TurnBaseline.Skipped(turnId, "回合快照已暂停");
-        if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false))
-            return TurnBaseline.Skipped(turnId, "非 Git 工作区");
+        var timeoutMs = BaselineTimeoutOverrideMs ?? BaselineTimeoutMs;
+        var cooldownMs = BaselineCooldownOverrideMs ?? BaselineCooldownMs;
+        var logIntervalMs = CooldownLogIntervalOverrideMs ?? CooldownLogIntervalMs;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeoutMs);
+        var token = deadline.Token;
+        var totalClock = Stopwatch.StartNew();
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        bool CooldownLogDue(bool failure)
+        {
+            bool Due(ref long lastAt)
+            {
+                var now = Environment.TickCount64;
+                while (true)
+                {
+                    var prev = Volatile.Read(ref lastAt);
+                    if (prev > 0 && now - prev < logIntervalMs) return false;
+                    if (Interlocked.CompareExchange(ref lastAt, now, prev) == prev) return true;
+                }
+            }
+            return failure ? Due(ref _cooldownFailLogAt) : Due(ref _cooldownSkipLogAt);
+        }
+
+        TurnBaseline Fail(string note, string? timeoutDetail = null)
+        {
+            Volatile.Write(ref _baselineCooldownUntil, Environment.TickCount64 + cooldownMs);
+            Volatile.Write(ref _cooldownRetryNotice, 1);
+            // 超时与失败合并一行；冷却日志节流到首次 / 每 30s 一行，避免每次发送刷屏。
+            if (CooldownLogDue(true))
+            {
+                var detail = timeoutDetail is null ? "" : timeoutDetail + "；";
+                _log($"回合基线失败，冷却 {cooldownMs}ms：{detail}{note}");
+            }
+            return TurnBaseline.Skipped(turnId, note);
+        }
+
+        TurnBaseline TimedOut(string step)
+        {
+            var detail = $"超时（>{timeoutMs}ms，步骤 {step}，已用 {totalClock.ElapsedMilliseconds}ms）";
+            return Fail($"基线超时（>{timeoutMs}ms）", detail);
+        }
+
+        void ReportSlow(string step, long ms)
+        {
+            if (ms > SlowStepMs) _log($"回合基线慢步骤：{step} {ms}ms");
+        }
+
+        bool TimeoutHit() => deadline.IsCancellationRequested && !ct.IsCancellationRequested;
+
         try
         {
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
-            var state = ReadState();
-            var snap = await BuildSnapshotAsync(state, ct).ConfigureAwait(false);
-            if (!snap.Ok) return TurnBaseline.Skipped(turnId, snap.Note);
-
-            var next = state with { Skipped = snap.Skipped };
-            var tree = snap.Tree;
-            var meta = new SnapshotMeta(snap.GitHead, snap.Statuses,
-                snap.Skipped.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList());
-
-            // tree 与 Git HEAD 都没变且上一提交仍存在：复用上一轮提交，避免每轮都产生同内容的空提交。
-            var reuse = string.Equals(tree, state.LastTree, StringComparison.Ordinal) &&
-                        state.LastCommit.Length > 0 &&
-                        await CommitExistsAsync(state.LastCommit, ct).ConfigureAwait(false) &&
-                        string.Equals(ReadMeta(state.LastCommit).GitHead, snap.GitHead, StringComparison.Ordinal);
-            string commit;
-            if (reuse)
+            if (Paused) return TurnBaseline.Skipped(turnId, "回合快照已暂停");
+            var cooldownUntil = Volatile.Read(ref _baselineCooldownUntil);
+            if (cooldownUntil > 0)
             {
-                commit = state.LastCommit;
+                var now = Environment.TickCount64;
+                if (now < cooldownUntil)
+                {
+                    if (CooldownLogDue(false))
+                        _log($"回合基线冷却中（剩余 {cooldownUntil - now}ms），跳过本轮基线");
+                    return TurnBaseline.Skipped(turnId, "cooldown");
+                }
+                if (Interlocked.Exchange(ref _cooldownRetryNotice, 0) == 1)
+                    _log("回合基线冷却结束，重试一次");
             }
-            else
+            bool isRepo;
+            try
             {
-                var text = CommitMessage(message, turnId, model, "base", "");
-                var run = await GitAsync(ct, "commit-tree", tree, "-m", text).ConfigureAwait(false);
-                commit = run.Out.Trim();
-                if (run.Code != 0 || commit.Length == 0)
-                    return TurnBaseline.Skipped(turnId, "commit-tree 失败：" + FirstLine(run.Err));
-                WriteMeta(commit, meta);
+                isRepo = await IsGitWorkspaceAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (TimeoutHit())
+            {
+                return TimedOut("status-probe");
+            }
+            if (!isRepo)
+            {
+                if (TimeoutHit()) return TimedOut("status-probe");
+                return TurnBaseline.Skipped(turnId, "非 Git 工作区");
             }
 
-            var seq = state.Sequence + 1;
-            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
-            var reference = $"refs/turns/{stamp}-{seq:D4}-base";
-            var update = await GitAsync(ct, "update-ref", reference, commit).ConfigureAwait(false);
-            if (update.Code != 0)
-                return TurnBaseline.Skipped(turnId, "update-ref 失败：" + FirstLine(update.Err));
+            var gateClock = Stopwatch.StartNew();
+            try
+            {
+                await _gate.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (TimeoutHit())
+            {
+                // 队列拥塞与 git 失败分开：写日志但不进冷却，避免一次排队把基线停 60s。
+                _log($"回合基线跳过：等待快照队列超时（>{timeoutMs}ms，已用 {totalClock.ElapsedMilliseconds}ms）");
+                return TurnBaseline.Skipped(turnId, $"基线等待快照队列超时（>{timeoutMs}ms）");
+            }
+            ReportSlow("gate", gateClock.ElapsedMilliseconds);
+            try
+            {
+                if (!await EnsureRepositoryAsync(token).ConfigureAwait(false))
+                    return Fail("影子仓库不可用");
+                var state = ReadState();
+                var snap = await BuildSnapshotAsync(state, token, ReportSlow).ConfigureAwait(false);
+                if (TimeoutHit()) return TimedOut("snapshot");
+                if (!snap.Ok) return Fail(snap.Note);
 
-            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
-            WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
-            if (snap.SkippedNow > 0) _log($"回合快照跳过 {snap.SkippedNow} 个二进制 / 超大文件");
-            return new TurnBaseline(true, turnId, commit, reference, stamp, seq, tree, "");
+                var next = state with { Skipped = snap.Skipped };
+                var tree = snap.Tree;
+                var meta = new SnapshotMeta(snap.GitHead, snap.Statuses,
+                    snap.Skipped.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList());
+
+                // tree 与 Git HEAD 都没变且上一提交仍存在：复用上一轮提交，避免每轮都产生同内容的空提交。
+                var reuse = false;
+                if (string.Equals(tree, state.LastTree, StringComparison.Ordinal) && state.LastCommit.Length > 0)
+                {
+                    var existsClock = Stopwatch.StartNew();
+                    reuse = await CommitExistsAsync(state.LastCommit, token).ConfigureAwait(false) &&
+                            string.Equals(ReadMeta(state.LastCommit).GitHead, snap.GitHead, StringComparison.Ordinal);
+                    ReportSlow("commit-exists", existsClock.ElapsedMilliseconds);
+                }
+                string commit;
+                if (reuse)
+                {
+                    commit = state.LastCommit;
+                }
+                else
+                {
+                    var commitClock = Stopwatch.StartNew();
+                    var text = CommitMessage(message, turnId, model, "base", "");
+                    var run = await GitAsync(token, "commit-tree", tree, "-m", text).ConfigureAwait(false);
+                    commit = run.Out.Trim();
+                    ReportSlow("commit-tree", commitClock.ElapsedMilliseconds);
+                    if (TimeoutHit()) return TimedOut("commit-tree");
+                    if (run.Code != 0 || run.OutputIncomplete || commit.Length == 0)
+                        return Fail((run.OutputIncomplete ? "commit-tree 输出不完整：" : "commit-tree 失败：") +
+                                    FirstLine(run.Err));
+                    WriteMeta(commit, meta);
+                }
+
+                var seq = state.Sequence + 1;
+                var stamp = (FixedUtcNowForTest ?? DateTime.UtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+                var reference = $"refs/turns/{stamp}-{seq:D4}-base";
+                var updateClock = Stopwatch.StartNew();
+                var update = await GitAsync(token, "update-ref", reference, commit).ConfigureAwait(false);
+                if (TimeoutHit()) return TimedOut("update-ref");
+                if (update.Code != 0 || update.OutputIncomplete)
+                {
+                    ReportSlow("update-ref", updateClock.ElapsedMilliseconds);
+                    return Fail((update.OutputIncomplete ? "update-ref 输出不完整：" : "update-ref 失败：") +
+                                FirstLine(update.Err));
+                }
+
+                var headUpdate = await GitAsync(token, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
+                ReportSlow("update-ref", updateClock.ElapsedMilliseconds);
+                if (TimeoutHit()) return TimedOut("update-ref");
+                if (headUpdate.Code != 0 || headUpdate.OutputIncomplete)
+                    return Fail((headUpdate.OutputIncomplete ? "update-ref HEAD 输出不完整：" : "update-ref HEAD 失败：") +
+                                FirstLine(headUpdate.Err));
+                WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
+                if (snap.SkippedNow > 0) _log($"回合快照跳过 {snap.SkippedNow} 个二进制 / 超大文件");
+                return new TurnBaseline(true, turnId, commit, reference, stamp, seq, tree, "");
+            }
+            catch (OperationCanceledException) when (TimeoutHit())
+            {
+                return TimedOut("capture");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // 外部取消不吞成冷却：向上传播。
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (TimeoutHit()) return TimedOut("exception");
+                return Fail(ex.Message);
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (TimeoutHit())
         {
-            return TurnBaseline.Skipped(turnId, ex.Message);
+            return TimedOut("start");
         }
-        finally
+    }
+
+    /// <summary>
+    /// 首次回合结束后再跑一次启动清理，避开启动窗口与发送链路争抢 _gate。
+    /// 需要先调用 <see cref="Start"/>；未调用时不启动延后清理（与 6 小时定时清理同一开关）。
+    /// </summary>
+    private void TriggerDeferredCleanup()
+    {
+        if (!_started || Volatile.Read(ref _disposed) != 0) return;
+        lock (_deferredCleanupLock)
         {
-            _gate.Release();
+            // 退避检查与抢占放在同一把锁里：避免读到旧退避后抢在失败复位前启动。
+            if (Volatile.Read(ref _deferredCleanupStarted) != 0) return;
+            if (Environment.TickCount64 < Volatile.Read(ref _deferredCleanupRetryAt)) return;
+            Volatile.Write(ref _deferredCleanupStarted, 1);
         }
+        Volatile.Write(ref _deferredCleanupTask, Task.Run(async () =>
+        {
+            Interlocked.Increment(ref _deferredCleanupAttempts);
+            var ok = false;
+            try { ok = await CleanupAsync(_disposeCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; /* 退出取消：不复位重试 */ }
+            catch (Exception ex) { _log($"回合快照清理失败：{ex.Message}"); }
+            if (ok) return;
+            // 失败 / 超时复位并退避：下一次回合结束再重试；成功才永久置位。
+            var retryMs = DeferredCleanupRetryOverrideMs ?? DeferredCleanupRetryMs;
+            lock (_deferredCleanupLock)
+            {
+                Volatile.Write(ref _deferredCleanupRetryAt, Environment.TickCount64 + retryMs);
+                Volatile.Write(ref _deferredCleanupStarted, 0);
+            }
+        }));
     }
 
     /// <summary>
@@ -194,36 +452,101 @@ public sealed class TurnHistoryService : IDisposable
     public async Task<TurnSnapshotResult> EndTurnAsync(string message, string turnId, string model,
         TurnBaseline? baseline, Func<bool>? stillCurrent = null, CancellationToken ct = default)
     {
-        if (Paused) return TurnSnapshotResult.Skipped("回合快照已暂停");
-        if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false))
-            return TurnSnapshotResult.Skipped("非 Git 工作区");
+        try
+        {
+            return await EndTurnCoreAsync(message, turnId, model, baseline, stillCurrent, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // 任何出口（Paused / 探测超时 / 抢 gate 失败 / 主流程）都触发一次延后清理。
+            TriggerDeferredCleanup();
+        }
+    }
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+    private async Task<TurnSnapshotResult> EndTurnCoreAsync(string message, string turnId, string model,
+        TurnBaseline? baseline, Func<bool>? stillCurrent, CancellationToken ct)
+    {
+        if (Paused) return TurnSnapshotResult.Skipped("回合快照已暂停");
+        using var probeDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probeDeadline.CancelAfter(EndTurnGateTimeoutMs);
+        bool isRepo;
+        try
+        {
+            isRepo = await IsGitWorkspaceAsync(probeDeadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _log($"回合结束快照超时（>{EndTurnGateTimeoutMs}ms，步骤 status-probe）");
+            return TurnSnapshotResult.Skipped($"回合结束超时（>{EndTurnGateTimeoutMs}ms，探测 Git 工作区）");
+        }
+        if (!isRepo)
+        {
+            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+            if (probeDeadline.IsCancellationRequested)
+            {
+                _log($"回合结束快照超时（>{EndTurnGateTimeoutMs}ms，步骤 status-probe）");
+                return TurnSnapshotResult.Skipped($"回合结束超时（>{EndTurnGateTimeoutMs}ms，探测 Git 工作区）");
+            }
+            return TurnSnapshotResult.Skipped("非 Git 工作区");
+        }
+
+        using var gateDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        gateDeadline.CancelAfter(EndTurnGateTimeoutMs);
+        try
+        {
+            await _gate.WaitAsync(gateDeadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 队列拥塞超时与 git 自身慢分开处理：这里不进基线冷却。
+            _log($"回合结束快照超时（等待快照队列 >{EndTurnGateTimeoutMs}ms）");
+            return TurnSnapshotResult.Skipped("回合结束超时（等待快照队列）");
+        }
+
+        var workTimeoutMs = EndTurnWorkTimeoutOverrideMs ?? EndTurnWorkTimeoutMs;
+        using var workDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        workDeadline.CancelAfter(workTimeoutMs);
+        var token = workDeadline.Token;
+        var workClock = Stopwatch.StartNew();
+        bool TimedOut() => workDeadline.IsCancellationRequested && !ct.IsCancellationRequested;
+        TurnSnapshotResult SkippedTimeout(string step)
+        {
+            _log($"回合结束快照超时（>{workTimeoutMs}ms，步骤 {step}，已用 {workClock.ElapsedMilliseconds}ms）");
+            return TurnSnapshotResult.Skipped($"回合结束超时（>{workTimeoutMs}ms）");
+        }
         try
         {
             if (stillCurrent is not null && !stillCurrent())
                 return TurnSnapshotResult.Skipped("下一回合已开始");
 
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
+            if (!await EnsureRepositoryAsync(token).ConfigureAwait(false))
+            {
+                if (TimedOut()) return SkippedTimeout("ensure-repo");
+                return TurnSnapshotResult.Skipped("影子仓库不可用");
+            }
+            if (TimedOut()) return SkippedTimeout("ensure-repo");
             var state = ReadState();
             var baseCommit = baseline?.BaseCommit ?? "";
             var fallback = false;
             if (baseCommit.Length == 0 && state.LastCommit.Length > 0 &&
-                await CommitExistsAsync(state.LastCommit, ct).ConfigureAwait(false))
+                await CommitExistsAsync(state.LastCommit, token).ConfigureAwait(false))
             {
                 baseCommit = state.LastCommit;
                 fallback = true;
             }
+            if (TimedOut()) return SkippedTimeout("base-check");
 
-            var snap = await BuildSnapshotAsync(state, ct).ConfigureAwait(false);
+            var snap = await BuildSnapshotAsync(state, token).ConfigureAwait(false);
+            if (TimedOut()) return SkippedTimeout("snapshot");
             if (!snap.Ok) return TurnSnapshotResult.Skipped(snap.Note);
             var next = state with { Skipped = snap.Skipped };
             var tree = snap.Tree;
 
-            var seq = baseline?.Sequence ?? state.Sequence + 1;
-            var stamp = baseline?.Stamp;
+            // 只有真正拍到的基线才沿用它的序号；跳过 / 超时的基线序号是 0，必须按当前状态递增，避免回退或 -0000-end。
+            var seq = baseline is { Recorded: true } ? baseline.Sequence : state.Sequence + 1;
+            var stamp = baseline is { Recorded: true } ? baseline.Stamp : "";
             if (string.IsNullOrEmpty(stamp))
-                stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+                stamp = (FixedUtcNowForTest ?? DateTime.UtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
             var reference = $"refs/turns/{stamp}-{seq:D4}-end";
 
             var changed = baseCommit.Length == 0 ||
@@ -238,19 +561,27 @@ public sealed class TurnHistoryService : IDisposable
             else
             {
                 var text = CommitMessage(message, turnId, model, "end", baseCommit);
-                var run = await GitAsync(ct, "commit-tree", tree, "-m", text).ConfigureAwait(false);
+                var run = await GitAsync(token, "commit-tree", tree, "-m", text).ConfigureAwait(false);
+                if (TimedOut()) return SkippedTimeout("commit-tree");
                 commit = run.Out.Trim();
-                if (run.Code != 0 || commit.Length == 0)
-                    return TurnSnapshotResult.Skipped("commit-tree 失败：" + FirstLine(run.Err));
+                if (run.Code != 0 || run.OutputIncomplete || commit.Length == 0)
+                    return TurnSnapshotResult.Skipped((run.OutputIncomplete ? "commit-tree 输出不完整：" : "commit-tree 失败：") +
+                                                      FirstLine(run.Err));
                 WriteMeta(commit, new SnapshotMeta(snap.GitHead, snap.Statuses,
                     snap.Skipped.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList()));
                 note = text;
             }
 
-            var update = await GitAsync(ct, "update-ref", reference, commit).ConfigureAwait(false);
-            if (update.Code != 0)
-                return TurnSnapshotResult.Skipped("update-ref 失败：" + FirstLine(update.Err));
-            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
+            var update = await GitAsync(token, "update-ref", reference, commit).ConfigureAwait(false);
+            if (TimedOut()) return SkippedTimeout("update-ref");
+            if (update.Code != 0 || update.OutputIncomplete)
+                return TurnSnapshotResult.Skipped((update.OutputIncomplete ? "update-ref 输出不完整：" : "update-ref 失败：") +
+                                                  FirstLine(update.Err));
+            var headUpdate = await GitAsync(token, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
+            if (TimedOut()) return SkippedTimeout("update-ref");
+            if (headUpdate.Code != 0 || headUpdate.OutputIncomplete)
+                return TurnSnapshotResult.Skipped((headUpdate.OutputIncomplete ? "update-ref HEAD 输出不完整：" : "update-ref HEAD 失败：") +
+                                                  FirstLine(headUpdate.Err));
 
             WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
             if (snap.SkippedNow > 0) _log($"回合快照跳过 {snap.SkippedNow} 个二进制 / 超大文件");
@@ -260,8 +591,17 @@ public sealed class TurnHistoryService : IDisposable
                 BaselineFallback = fallback,
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (TimedOut())
+        {
+            return SkippedTimeout("exception");
+        }
         catch (Exception ex)
         {
+            if (TimedOut()) return SkippedTimeout("exception");
             return TurnSnapshotResult.Skipped(ex.Message);
         }
         finally
@@ -280,11 +620,11 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
+            if (!await EnsureRepositoryAsync(ct).ConfigureAwait(false)) return [];
             var run = await GitAsync(ct, "for-each-ref", "--sort=-refname",
                 "--format=%(refname)%09%(objectname)%09%(creatordate:iso8601)%09%(subject)", "refs/turns")
                 .ConfigureAwait(false);
-            if (run.Code != 0) return [];
+            if (run.Code != 0 || run.OutputIncomplete) return [];
 
             var groups = new Dictionary<string, TurnGroup>(StringComparer.Ordinal);
             foreach (var line in run.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -335,11 +675,11 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
+            if (!await EnsureRepositoryAsync(ct).ConfigureAwait(false)) return "影子仓库不可用";
             var run = string.IsNullOrEmpty(from)
                 ? await GitAsync(ct, "diff-tree", "--root", "-p", "--stat", "--patch", to).ConfigureAwait(false)
                 : await GitAsync(ct, "diff", "--stat", "--patch", from, to).ConfigureAwait(false);
-            return run.Code == 0 ? run.Out : "diff 失败：" + FirstLine(run.Err);
+            return run.Code == 0 && !run.OutputIncomplete ? run.Out : "diff 失败：" + FirstLine(run.Err);
         }
         finally
         {
@@ -513,7 +853,7 @@ public sealed class TurnHistoryService : IDisposable
                 var diskHash = await GitAsync(ct, "hash-object", "--no-filters", "--", relativePath)
                     .ConfigureAwait(false);
                 var currHash = await RevParseAsync($"{currCommit}:{relativePath}", ct).ConfigureAwait(false);
-                if (diskHash.Code != 0 || currHash is null ||
+                if (diskHash.Code != 0 || diskHash.OutputIncomplete || currHash is null ||
                     !string.Equals(diskHash.Out.Trim(), currHash, StringComparison.Ordinal))
                     return (false, "文件在回合快照之后被修改，拒绝覆盖");
             }
@@ -529,7 +869,7 @@ public sealed class TurnHistoryService : IDisposable
                 if (!diskExists) return (false, "文件在回合快照之后被删除，拒绝凭旧内容重建");
                 var clean = await RealGitAsync(ct, "--no-optional-locks", "diff", "--quiet",
                     currMeta.GitHead, "--", ToRepoPath(repo, relativePath)).ConfigureAwait(false);
-                if (clean.Code != 0) return (false, "文件在回合快照之后被修改，拒绝覆盖");
+                if (clean.Code != 0 || clean.OutputIncomplete) return (false, "文件在回合快照之后被修改，拒绝覆盖");
             }
             else
             {
@@ -566,19 +906,20 @@ public sealed class TurnHistoryService : IDisposable
     {
         if (commit.Length == 0) return false;
         var run = await GitAsync(ct, "cat-file", "-e", commit + "^{commit}").ConfigureAwait(false);
-        return run.Code == 0;
+        return run.Code == 0 && !run.OutputIncomplete;
     }
 
     private async Task<bool> BlobExistsAsync(string commit, string path, CancellationToken ct)
     {
         var run = await GitAsync(ct, "cat-file", "-e", $"{commit}:{path}").ConfigureAwait(false);
-        return run.Code == 0;
+        return run.Code == 0 && !run.OutputIncomplete;
     }
 
     private async Task<string?> BlobTextAsync(string commit, string path, CancellationToken ct)
     {
         var size = await GitAsync(ct, "cat-file", "-s", $"{commit}:{path}").ConfigureAwait(false);
-        if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes) return null;
+        if (size.Code != 0 || size.OutputIncomplete || !long.TryParse(size.Out.Trim(), out var bytes) ||
+            bytes > MaxTextBytes) return null;
         var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
         return blob is null ? null : DecodeText(blob);
     }
@@ -586,7 +927,7 @@ public sealed class TurnHistoryService : IDisposable
     private async Task<string?> RevParseAsync(string spec, CancellationToken ct)
     {
         var run = await GitAsync(ct, "rev-parse", "--verify", "--quiet", spec).ConfigureAwait(false);
-        return run.Code == 0 ? run.Out.Trim() : null;
+        return run.Code == 0 && !run.OutputIncomplete ? run.Out.Trim() : null;
     }
 
     /// <summary>解析 <c>git diff --numstat -z</c>：<c>added\tremoved\tpath\0</c>。</summary>
@@ -617,7 +958,7 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
+            if (!await EnsureRepositoryAsync(ct).ConfigureAwait(false)) return (false, "影子仓库不可用");
             var state = ReadState();
             var conflict = await FindRestoreConflictAsync(state, ct).ConfigureAwait(false);
             if (conflict is not null) return (false, "磁盘内容已不是最近一轮快照，拒绝覆盖：" + conflict);
@@ -680,7 +1021,7 @@ public sealed class TurnHistoryService : IDisposable
             }
 
             var readTree = await GitAsync(ct, "read-tree", commit).ConfigureAwait(false);
-            if (readTree.Code != 0)
+            if (readTree.Code != 0 || readTree.OutputIncomplete)
                 return (false, "对齐索引失败：" + FirstLine(readTree.Err));
             await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
             var targetTree = await GitAsync(ct, "rev-parse", $"{commit}^{{tree}}").ConfigureAwait(false);
@@ -717,7 +1058,7 @@ public sealed class TurnHistoryService : IDisposable
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (commit.Length == 0) return set;
         var run = await GitAsync(ct, "ls-tree", "-r", "-z", "--name-only", commit).ConfigureAwait(false);
-        if (run.Code != 0) return set;
+        if (run.Code != 0 || run.OutputIncomplete) return set;
         foreach (var path in run.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries)) set.Add(path);
         return set;
     }
@@ -742,7 +1083,7 @@ public sealed class TurnHistoryService : IDisposable
             if (!File.Exists(full)) return path;
             var diskHash = await GitAsync(ct, "hash-object", "--no-filters", "--", path).ConfigureAwait(false);
             var blobHash = await RevParseAsync($"{state.LastCommit}:{path}", ct).ConfigureAwait(false);
-            if (diskHash.Code != 0 || blobHash is null ||
+            if (diskHash.Code != 0 || diskHash.OutputIncomplete || blobHash is null ||
                 !string.Equals(diskHash.Out.Trim(), blobHash, StringComparison.Ordinal))
                 return path;
         }
@@ -757,7 +1098,7 @@ public sealed class TurnHistoryService : IDisposable
 
         var statusRun = await RealGitAsync(ct, "--no-optional-locks", "status", "--porcelain=v1", "-z",
             "--no-renames", "--untracked-files=all").ConfigureAwait(false);
-        if (statusRun.Code != 0) return "核对工作区失败：" + FirstLine(statusRun.Err);
+        if (statusRun.Code != 0 || statusRun.OutputIncomplete) return "核对工作区失败：" + FirstLine(statusRun.Err);
         foreach (var (_, repoPath) in ParseStatus(statusRun.Out))
         {
             var path = TranslateFromRepo(repo, repoPath);
@@ -773,50 +1114,125 @@ public sealed class TurnHistoryService : IDisposable
         return null;
     }
 
-    /// <summary>删除超过保留期的 ref，再清 reflog、孤立的快照元数据与不可达对象。</summary>
-    public async Task CleanupAsync(CancellationToken ct = default)
+    /// <summary>删除超过保留期的 ref，再清 reflog、孤立的快照元数据与不可达对象；超时上限避免独占 _gate。</summary>
+    /// <returns>清理完整跑完返回 true；超时 / 中途失败返回 false（延后清理据此复位重试）。</returns>
+    public async Task<bool> CleanupAsync(CancellationToken ct = default)
     {
-        if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false)) return;
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        var cleanupTimeoutMs = CleanupTimeoutOverrideMs ?? CleanupTimeoutMs;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(cleanupTimeoutMs);
+        var token = deadline.Token;
+        var clock = Stopwatch.StartNew();
+        Interlocked.Increment(ref _cleanupRuns);
+        void ReportTimeout(string step) =>
+            _log($"回合快照清理超时（>{cleanupTimeoutMs}ms，步骤 {step}，已用 {clock.ElapsedMilliseconds}ms）");
+        bool TimedOut() => deadline.IsCancellationRequested && !ct.IsCancellationRequested;
+
         try
         {
-            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
-            var list = await GitAsync(ct, "for-each-ref", "--format=%(refname)", "refs/turns")
-                .ConfigureAwait(false);
-            if (list.Code != 0) return;
-            var cutoff = DateTime.UtcNow.AddHours(-RetentionHours);
-            foreach (var reference in list.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            bool isRepo;
+            try
             {
-                var name = reference.Trim();
-                if (!TryParseStamp(name, out var stamp) || stamp >= cutoff) continue;
-                var delete = await GitAsync(ct, "update-ref", "-d", name).ConfigureAwait(false);
-                if (delete.Code == 0) _log($"回合快照过期删除：{name}");
+                isRepo = await IsGitWorkspaceAsync(token).ConfigureAwait(false);
             }
-            await ParkHeadAsync(ct).ConfigureAwait(false);
-            await GitAsync(ct, "reflog", "expire", "--expire=now", "--all").ConfigureAwait(false);
-            await GitAsync(ct, "gc", "--prune=now", "--quiet").ConfigureAwait(false);
-            await PruneMetaAsync(ct).ConfigureAwait(false);
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                ReportTimeout("status-probe");
+                return false;
+            }
+            if (!isRepo)
+            {
+                if (TimedOut()) { ReportTimeout("status-probe"); return false; }
+                if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                return true;
+            }
+            try
+            {
+                await _gate.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                ReportTimeout("gate");
+                return false;
+            }
+            try
+            {
+                if (!await EnsureRepositoryAsync(token).ConfigureAwait(false))
+                {
+                    if (TimedOut()) ReportTimeout("ensure-repo");
+                    return false;
+                }
+                if (TimedOut()) { ReportTimeout("ensure-repo"); return false; }
+                var list = await GitAsync(token, "for-each-ref", "--format=%(refname)", "refs/turns")
+                    .ConfigureAwait(false);
+                if (TimedOut()) { ReportTimeout("for-each-ref"); return false; }
+                if (list.Code != 0 || list.OutputIncomplete) return false;
+                var cutoff = DateTime.UtcNow.AddHours(-RetentionHours);
+                foreach (var reference in list.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (TimedOut()) { ReportTimeout("delete-ref"); return false; }
+                    var name = reference.Trim();
+                    if (!TryParseStamp(name, out var stamp) || stamp >= cutoff) continue;
+                    var delete = await GitAsync(token, "update-ref", "-d", name).ConfigureAwait(false);
+                    if (delete.Code == 0) _log($"回合快照过期删除：{name}");
+                    if (TimedOut()) { ReportTimeout("delete-ref"); return false; }
+                }
+                if (TimedOut()) { ReportTimeout("park-head"); return false; }
+                if (!await ParkHeadAsync(token).ConfigureAwait(false))
+                {
+                    if (TimedOut()) ReportTimeout("park-head");
+                    return false;
+                }
+                if (TimedOut()) { ReportTimeout("park-head"); return false; }
+                var reflog = await GitAsync(token, "reflog", "expire", "--expire=now", "--all")
+                    .ConfigureAwait(false);
+                if (TimedOut()) { ReportTimeout("reflog"); return false; }
+                if (reflog.Code != 0 || reflog.OutputIncomplete) return false;
+                var gc = await GitAsync(token, "gc", "--prune=now", "--quiet").ConfigureAwait(false);
+                if (TimedOut()) { ReportTimeout("gc"); return false; }
+                if (gc.Code != 0 || gc.OutputIncomplete) return false;
+                if (!await PruneMetaAsync(token).ConfigureAwait(false))
+                {
+                    if (TimedOut()) ReportTimeout("prune-meta");
+                    if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                    return false;
+                }
+                return true;
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
-        finally
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            _gate.Release();
+            ReportTimeout("exception");
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log($"回合快照清理失败：{ex.Message}");
+            return false;
         }
     }
 
-    /// <summary>删掉不再被任何回合 ref / state 引用的快照元数据文件。</summary>
-    private async Task PruneMetaAsync(CancellationToken ct)
+    /// <summary>删掉不再被任何回合 ref / state 引用的快照元数据文件；ref 清单不完整时不删。</summary>
+    private async Task<bool> PruneMetaAsync(CancellationToken ct)
     {
         try
         {
-            if (!Directory.Exists(_metaDir)) return;
+            if (!Directory.Exists(_metaDir)) return true;
             var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var refs = await GitAsync(ct, "for-each-ref", "--format=%(objectname)", "refs/turns")
                 .ConfigureAwait(false);
-            if (refs.Code == 0)
-            {
-                foreach (var line in refs.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                    keep.Add(line.Trim());
-            }
+            // ref 清单失败 / 超时 / 截断 / 取消时直接返回：不完整的 keep 会误删仍被引用的 meta/*.json。
+            if (refs.Code != 0 || refs.OutputIncomplete || ct.IsCancellationRequested) return false;
+            foreach (var line in refs.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                keep.Add(line.Trim());
             var state = ReadState();
             if (state.LastCommit.Length > 0) keep.Add(state.LastCommit);
             foreach (var file in Directory.EnumerateFiles(_metaDir, "*.json"))
@@ -825,10 +1241,16 @@ public sealed class TurnHistoryService : IDisposable
                 if (keep.Contains(name)) continue;
                 try { File.Delete(file); } catch (Exception) { /* 占用 / 并发删除 */ }
             }
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             _log($"回合快照元数据清理失败：{ex.Message}");
+            return false;
         }
     }
 
@@ -843,7 +1265,7 @@ public sealed class TurnHistoryService : IDisposable
             {
                 var list = await GitAsync(ct, "for-each-ref", "--format=%(refname)", "refs/turns")
                     .ConfigureAwait(false);
-                if (list.Code == 0)
+                if (list.Code == 0 && !list.OutputIncomplete)
                 {
                     foreach (var reference in list.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                         await GitAsync(ct, "update-ref", "-d", reference.Trim()).ConfigureAwait(false);
@@ -865,21 +1287,162 @@ public sealed class TurnHistoryService : IDisposable
     private async Task<bool> IsGitWorkspaceAsync(CancellationToken ct)
     {
         if (_gitWorkspace is { } cached) return cached;
-        var run = await RunProcessAsync(["rev-parse", "--is-inside-work-tree"], withIndex: false, ct)
-            .ConfigureAwait(false);
-        _gitWorkspace = run.Code == 0 && string.Equals(run.Out.Trim(), "true", StringComparison.Ordinal);
-        return _gitWorkspace.Value;
+        GitRun run;
+        try
+        {
+            run = await RunProcessAsync(["rev-parse", "--is-inside-work-tree"], withIndex: false, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消 / 超时都不缓存判定，交给调用方按自己的 deadline 处理。
+            if (!ct.IsCancellationRequested) return false;
+            throw;
+        }
+        if (ct.IsCancellationRequested) return false;
+        // 超时 / 截断 / 未知结果不缓存：下次还能重新探测。
+        if (run.OutputIncomplete) return false;
+        if (run.Code == 0)
+        {
+            var text = run.Out.Trim();
+            if (string.Equals(text, "true", StringComparison.Ordinal))
+            {
+                _gitWorkspace = true;
+                return true;
+            }
+            if (string.Equals(text, "false", StringComparison.Ordinal))
+            {
+                _gitWorkspace = false;
+                return false;
+            }
+            return false;
+        }
+        // 只有 git 明确报非仓库错误才缓存 false；启动失败等非零结果留给下次重试。
+        if (IsExplicitNotGitRepository(run))
+        {
+            _gitWorkspace = false;
+            return false;
+        }
+        return false;
+    }
+
+    private static bool IsExplicitNotGitRepository(GitRun run)
+    {
+        if (run.Code == 0 || run.OutputIncomplete) return false;
+        return run.Err.Contains("not a git repository", StringComparison.OrdinalIgnoreCase) ||
+               run.Out.Contains("not a git repository", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>只有明确仓库结构损坏 / 非仓库特征才判 Corrupt；权限、ownership、config、OOM 等环境类归 Indeterminate。</summary>
+    private static bool IsExplicitGitFatal(GitRun run)
+    {
+        if (run.Code == 0 || run.OutputIncomplete) return false;
+        var text = run.Err + "\n" + run.Out;
+        // 环境类 fatal 先排除：不删除 shadow.git，留给下次重试。
+        if (text.Contains("dubious ownership", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("permission denied", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("unable to read config", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("could not read config", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("bad config", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("config file", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("out of memory", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("malloc", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("cannot allocate", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return text.Contains("not a git repository", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("invalid gitfile format", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("bad object", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("fatal: bad", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// 确保影子仓库可用。影子仓库只记录「真实 git status 报告有变更」的文本文件，
     /// 干净仓库里影子索引为空（没有任何文件跟踪）。
     /// </summary>
-    private async Task EnsureRepositoryAsync(CancellationToken ct)
+    private async Task<bool> EnsureRepositoryAsync(CancellationToken ct)
     {
-        if (!Directory.Exists(_gitDir))
-            await CreateBareRepositoryAsync(ct).ConfigureAwait(false);
-        Directory.CreateDirectory(_metaDir);
+        if (_repoVerified && Directory.Exists(_gitDir))
+        {
+            Directory.CreateDirectory(_metaDir);
+            return true;
+        }
+        try
+        {
+            var valid = false;
+            if (Directory.Exists(_gitDir))
+            {
+                var validity = await IsValidBareRepositoryAsync(ct).ConfigureAwait(false);
+                if (validity == RepoValidity.Indeterminate)
+                {
+                    _log("影子仓库校验结果不确定，本次跳过");
+                    return false;
+                }
+                if (validity == RepoValidity.Valid)
+                {
+                    valid = true;
+                }
+                else
+                {
+                    // 只有 git 明确报错才认定为损坏并删除重建；删除失败返回 false，不置 verified。
+                    DeleteShadowGitDir();
+                }
+            }
+            if (!valid)
+            {
+                if (!Directory.Exists(_gitDir))
+                    await CreateBareRepositoryAsync(ct).ConfigureAwait(false);
+                // 重建后必须再次校验通过才算成功，避免半成品被缓存成 verified。
+                if (await IsValidBareRepositoryAsync(ct).ConfigureAwait(false) != RepoValidity.Valid)
+                {
+                    _log("影子仓库重建校验失败");
+                    return false;
+                }
+            }
+            _repoVerified = true;
+            Directory.CreateDirectory(_metaDir);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log($"影子仓库重置失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private enum RepoValidity
+    {
+        Valid,
+        Corrupt,
+        Indeterminate,
+    }
+
+    /// <summary>校验影子仓库：超时 / 截断 / 启动失败属不确定结果，不得判损坏；只有明确 fatal 才判损坏。</summary>
+    private async Task<RepoValidity> IsValidBareRepositoryAsync(CancellationToken ct)
+    {
+        GitRun run;
+        try
+        {
+            run = await RunProcessAsync(["--git-dir=" + _gitDir, "rev-parse", "--git-dir"],
+                withIndex: false, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return RepoValidity.Indeterminate;
+        }
+        if (run.OutputIncomplete) return RepoValidity.Indeterminate;
+        if (run.Code == 0)
+            return run.Out.Trim().Length > 0 ? RepoValidity.Valid : RepoValidity.Indeterminate;
+        if (IsExplicitNotGitRepository(run) || IsExplicitGitFatal(run))
+            return RepoValidity.Corrupt;
+        return RepoValidity.Indeterminate;
     }
 
     private async Task CreateBareRepositoryAsync(CancellationToken ct)
@@ -887,37 +1450,90 @@ public sealed class TurnHistoryService : IDisposable
         Directory.CreateDirectory(_root);
         Directory.CreateDirectory(_metaDir);
         var init = await RunProcessAsync(["init", "--bare", "--quiet", _gitDir], withIndex: false,
-            ct: CancellationToken.None).ConfigureAwait(false);
-        if (init.Code != 0) throw new InvalidOperationException("init 失败：" + FirstLine(init.Err));
+            ct: ct).ConfigureAwait(false);
+        if (init.Code != 0 || init.OutputIncomplete)
+            throw new InvalidOperationException("init 失败：" + FirstLine(init.Err));
         Directory.CreateDirectory(Path.Combine(_gitDir, "info"));
         await File.WriteAllTextAsync(Path.Combine(_gitDir, "info", "exclude"), DefaultExcludes)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 删掉损坏 / 半成品的影子仓库目录：解析 junction / symlink 后确认仍在影子根之下再删；
+    /// 守卫失败或删除失败都抛出，不吞异常后继续。
+    /// </summary>
+    private void DeleteShadowGitDir()
+    {
+        var full = ResolveRealPath(_gitDir);
+        var root = ResolveRealPath(_root);
+        if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase) ||
+            !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("影子仓库重置被拒绝（目标不在受管根下）：" + full);
+        if (!Directory.Exists(full)) return;
+        foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(file, FileAttributes.Normal);
+            }
+            catch (Exception)
+            {
+                // 单个文件清理失败交给下面 Directory.Delete 报错。
+            }
+        }
+        Directory.Delete(full, recursive: true);
+    }
+
+    /// <summary>解析路径上每一级 junction / symlink 的真实目标，供删除守卫比较。</summary>
+    private static string ResolveRealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? "";
+        var rest = full[root.Length..];
+        var current = root;
+        foreach (var part in rest.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            for (var depth = 0; depth < 8; depth++)
+            {
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) == 0) break;
+                var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                if (target is null)
+                    throw new IOException("无法解析链接目标：" + current);
+                current = Path.GetFullPath(target.FullName);
+            }
+        }
+        return current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
     /// <summary>解析真实仓库顶层目录与 cwd 相对顶层的路径前缀（子目录工作区）；只读 rev-parse。</summary>
     private async Task<RealRepo?> GetRealRepoAsync(CancellationToken ct)
     {
         if (_realRepoResolved) return _realRepo;
-        RealRepo? repo = null;
         var probe = await RealGitAsync(ct, "rev-parse", "--show-toplevel").ConfigureAwait(false);
-        if (probe.Code == 0)
+        // 只有成功、top 非空且 cwd 在 top 之下（相等或子目录）才缓存；其它情况本次返回 null 后可重试。
+        if (probe.Code != 0 || probe.OutputIncomplete) return null;
+        var top = probe.Out.Trim();
+        if (top.Length == 0) return null;
+        var topFull = NormalizePath(top);
+        var cwdFull = NormalizePath(_cwd);
+        RealRepo repo;
+        if (string.Equals(topFull, cwdFull, StringComparison.OrdinalIgnoreCase))
         {
-            var top = probe.Out.Trim();
-            if (top.Length > 0)
-            {
-                var topFull = NormalizePath(top);
-                var cwdFull = NormalizePath(_cwd);
-                if (string.Equals(topFull, cwdFull, StringComparison.OrdinalIgnoreCase))
-                {
-                    repo = new RealRepo(topFull, "");
-                }
-                else
-                {
-                    var rel = Path.GetRelativePath(topFull, cwdFull).Replace('\\', '/');
-                    if (rel.Length > 0 && rel != "." && !rel.StartsWith("..", StringComparison.Ordinal))
-                        repo = new RealRepo(topFull, rel.TrimEnd('/') + "/");
-                }
-            }
+            repo = new RealRepo(topFull, "");
+        }
+        else
+        {
+            string rel;
+            try { rel = Path.GetRelativePath(topFull, cwdFull).Replace('\\', '/'); }
+            catch (Exception) { return null; }
+            if (rel.Length == 0 || rel == "." || rel.StartsWith("..", StringComparison.Ordinal) ||
+                Path.IsPathRooted(rel))
+                return null;
+            repo = new RealRepo(topFull, rel.TrimEnd('/') + "/");
         }
         _realRepo = repo;
         _realRepoResolved = true;
@@ -944,16 +1560,19 @@ public sealed class TurnHistoryService : IDisposable
     /// 只挑文本文件重建影子索引（read-tree --empty 清空后 add -f）→ write-tree。
     /// 干净仓库得到空树，影子仓库不跟踪任何文件。
     /// </summary>
-    private async Task<SnapshotData> BuildSnapshotAsync(TurnState state, CancellationToken ct)
+    private async Task<SnapshotData> BuildSnapshotAsync(TurnState state, CancellationToken ct,
+        Action<string, long>? reportSlow = null)
     {
+        var statusClock = Stopwatch.StartNew();
         var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
         if (repo is null)
             return SnapFailed("无法定位 Git 仓库根目录");
 
         var statusRun = await RealGitAsync(ct, "--no-optional-locks", "status", "--porcelain=v1", "-z",
             "--no-renames", "--untracked-files=all").ConfigureAwait(false);
-        if (statusRun.Code != 0)
-            return SnapFailed("status 失败：" + FirstLine(statusRun.Err));
+        if (statusRun.Code != 0 || statusRun.OutputIncomplete)
+            return SnapFailed((statusRun.OutputIncomplete ? "status 输出不完整：" : "status 失败：") +
+                              FirstLine(statusRun.Err));
 
         var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<(string Code, string Path)>();
@@ -966,7 +1585,9 @@ public sealed class TurnHistoryService : IDisposable
         }
 
         var headRun = await RealGitAsync(ct, "rev-parse", "--verify", "--quiet", "HEAD").ConfigureAwait(false);
+        if (headRun.OutputIncomplete) return SnapFailed("HEAD 读取不完整");
         var gitHead = headRun.Code == 0 ? headRun.Out.Trim() : "";
+        reportSlow?.Invoke("status", statusClock.ElapsedMilliseconds);
 
         var skipped = new Dictionary<string, SkippedFile>(state.Skipped, StringComparer.OrdinalIgnoreCase);
         var skippedNow = 0;
@@ -1005,17 +1626,31 @@ public sealed class TurnHistoryService : IDisposable
         }
 
         // 重建影子索引：只含本轮改动清单里的文本文件；干净时索引为空。
+        var addClock = Stopwatch.StartNew();
         var reset = await GitAsync(ct, "read-tree", "--empty").ConfigureAwait(false);
-        if (reset.Code != 0) return SnapFailed("清空影子索引失败：" + FirstLine(reset.Err));
+        if (reset.Code != 0 || reset.OutputIncomplete)
+        {
+            reportSlow?.Invoke("add", addClock.ElapsedMilliseconds);
+            return SnapFailed((reset.OutputIncomplete ? "清空影子索引输出不完整：" : "清空影子索引失败：") +
+                              FirstLine(reset.Err));
+        }
         foreach (var chunk in Chunk(add, AddBatchSize))
         {
             var run = await GitAsync(ct, ["add", "-f", "--", .. chunk]).ConfigureAwait(false);
-            if (run.Code != 0) return SnapFailed("add 失败：" + FirstLine(run.Err));
+            if (run.Code != 0 || run.OutputIncomplete)
+            {
+                reportSlow?.Invoke("add", addClock.ElapsedMilliseconds);
+                return SnapFailed((run.OutputIncomplete ? "add 输出不完整：" : "add 失败：") + FirstLine(run.Err));
+            }
         }
+        reportSlow?.Invoke("add", addClock.ElapsedMilliseconds);
+        var writeClock = Stopwatch.StartNew();
         var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
         var tree = writeTree.Out.Trim();
-        if (writeTree.Code != 0 || tree.Length == 0)
-            return SnapFailed("write-tree 失败：" + FirstLine(writeTree.Err));
+        reportSlow?.Invoke("write-tree", writeClock.ElapsedMilliseconds);
+        if (writeTree.Code != 0 || writeTree.OutputIncomplete || tree.Length == 0)
+            return SnapFailed((writeTree.OutputIncomplete ? "write-tree 输出不完整：" : "write-tree 失败：") +
+                              FirstLine(writeTree.Err));
 
         return new SnapshotData(true, "", tree, gitHead, statuses, add, skipped, skippedNow);
     }
@@ -1134,17 +1769,21 @@ public sealed class TurnHistoryService : IDisposable
     }
 
     /// <summary>把 HEAD 移到剩余最新一条记录；一条不剩时回到 unborn 分支，旧提交才能被 gc 回收。</summary>
-    private async Task ParkHeadAsync(CancellationToken ct)
+    private async Task<bool> ParkHeadAsync(CancellationToken ct)
     {
         var remaining = await GitAsync(ct, "for-each-ref", "--sort=-refname",
             "--format=%(objectname)", "refs/turns").ConfigureAwait(false);
+        if (remaining.Code != 0 || remaining.OutputIncomplete) return false;
         var latest = remaining.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(x => x.Trim())
             .FirstOrDefault(x => x.Length > 0);
         if (latest is not null)
-            await GitAsync(ct, "update-ref", "--no-deref", "HEAD", latest).ConfigureAwait(false);
-        else
-            await GitAsync(ct, "symbolic-ref", "HEAD", "refs/heads/coax-empty").ConfigureAwait(false);
+        {
+            var run = await GitAsync(ct, "update-ref", "--no-deref", "HEAD", latest).ConfigureAwait(false);
+            return run.Code == 0 && !run.OutputIncomplete;
+        }
+        var sym = await GitAsync(ct, "symbolic-ref", "HEAD", "refs/heads/coax-empty").ConfigureAwait(false);
+        return sym.Code == 0 && !sym.OutputIncomplete;
     }
 
     private void DeleteRoot()
@@ -1265,46 +1904,148 @@ public sealed class TurnHistoryService : IDisposable
     private Task<GitRun> GitAsync(CancellationToken ct, params string[] args) =>
         RunProcessAsync([.. GitGlobalArgs(true), .. args], withIndex: true, ct: ct);
 
-    private async Task<byte[]?> GitBytesAsync(CancellationToken ct, params string[] args)
+    private Task<byte[]?> GitBytesAsync(CancellationToken ct, params string[] args) =>
+        RunGitBytesProcessAsync(CreateInfo([.. GitGlobalArgs(false), .. args], withIndex: false), ct);
+
+    /// <summary>测试缝：一次性 git 延时（放在 try 外，取消直接向上传播以便验证超时降级）。</summary>
+    private Task DelayGitOnceAsync(CancellationToken ct)
     {
-        var info = CreateInfo([.. GitGlobalArgs(false), .. args], withIndex: false);
-        using var process = new Process { StartInfo = info };
-        if (!process.Start()) return null;
-        await using var stdout = new MemoryStream();
-        var copy = process.StandardOutput.BaseStream.CopyToAsync(stdout, ct);
-        var err = process.StandardError.ReadToEndAsync(ct);
-        await Task.WhenAll(copy, err, process.WaitForExitAsync(ct)).ConfigureAwait(false);
-        if (process.ExitCode != 0) return null;
-        return stdout.ToArray();
+        var delayMs = Interlocked.Exchange(ref _gitDelayOnceMs, 0);
+        return delayMs > 0 ? Task.Delay(delayMs, ct) : Task.CompletedTask;
     }
 
     private async Task<GitRun> RunProcessAsync(string[] args, bool withIndex, CancellationToken ct)
     {
-        var info = CreateInfo(args, withIndex);
+        await DelayGitOnceAsync(ct).ConfigureAwait(false);
+        if (GitRunnerOverride is { } hook)
+        {
+            var hooked = await hook(args, ct).ConfigureAwait(false);
+            if (hooked is { } run) return run;
+        }
+        return await RunGitProcessAsync(CreateInfo(args, withIndex), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>跑 git 子进程：外部取消抛出；git 自身超时杀进程树并有限等待退出，返回 TimedOut 结果。</summary>
+    private async Task<GitRun> RunGitProcessAsync(ProcessStartInfo info, CancellationToken ct)
+    {
+        using var process = new Process { StartInfo = info };
         try
         {
-            using var process = new Process { StartInfo = info };
             if (!process.Start()) return new GitRun(-1, "", "进程未启动");
-            var stdout = process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = process.StandardError.ReadToEndAsync(ct);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(GitTimeoutMs);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
-                return new GitRun(-1, "", "git 超时");
-            }
-            return new GitRun(process.ExitCode, await stdout.ConfigureAwait(false),
-                await stderr.ConfigureAwait(false));
         }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             return new GitRun(-1, "", ex.Message);
         }
+        // 读输出不挂取消 token：超时后统一杀进程并有限等待，避免泄漏管道 / 未观察任务异常。
+        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(GitTimeoutOverrideMs ?? GitTimeoutMs);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            KillProcessTree(process);
+            _ = await ReadOrEmptyAsync(stdout).ConfigureAwait(false);
+            _ = await ReadOrEmptyAsync(stderr).ConfigureAwait(false);
+            // 外部取消向上抛；git 自身超时返回 TimedOut（调用方不得当成真实结果缓存）。
+            ct.ThrowIfCancellationRequested();
+            return new GitRun(-1, "", "git 超时", TimedOut: true);
+        }
+        // 正常退出也限时读完：超 500ms 或读异常置截断标志，不把空串当真实输出。
+        var (outText, outIncomplete) = await ReadOrEmptyAsync(stdout).ConfigureAwait(false);
+        var (errText, errIncomplete) = await ReadOrEmptyAsync(stderr).ConfigureAwait(false);
+        return new GitRun(process.ExitCode, outText, errText,
+            StdoutTruncated: outIncomplete, StderrTruncated: errIncomplete);
+    }
+
+    private static void KillProcessTree(Process process)
+    {
+        try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
+        try { process.WaitForExit(500); } catch (Exception) { /* 已退出 */ }
+    }
+
+    private static async Task<(string Text, bool Incomplete)> ReadOrEmptyAsync(Task<string> read)
+    {
+        try
+        {
+            var text = await read.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            return (text, false);
+        }
+        catch (Exception)
+        {
+            ObserveOrDiscard(read);
+            return ("", true);
+        }
+    }
+
+    private static async Task DrainTaskAsync(Task task)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            ObserveOrDiscard(task);
+        }
+    }
+
+    private static void ObserveOrDiscard(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private async Task<byte[]?> RunGitBytesProcessAsync(ProcessStartInfo info, CancellationToken ct)
+    {
+        using var process = new Process { StartInfo = info };
+        try
+        {
+            if (!process.Start()) return null;
+        }
+        catch (Exception)
+        {
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            return null;
+        }
+        await using var stdout = new MemoryStream();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(GitTimeoutOverrideMs ?? GitTimeoutMs);
+        // copy / err / 退出等待共用同一 deadline：子进程退出后若孙进程仍占 stdout 管道，超时杀树而不是永久挂起。
+        var copy = process.StandardOutput.BaseStream.CopyToAsync(stdout, timeout.Token);
+        var err = process.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            await Task.WhenAll(copy, err, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            KillProcessTree(process);
+            await DrainTaskAsync(copy).ConfigureAwait(false);
+            _ = await ReadOrEmptyAsync(err).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            KillProcessTree(process);
+            await DrainTaskAsync(copy).ConfigureAwait(false);
+            _ = await ReadOrEmptyAsync(err).ConfigureAwait(false);
+            return null;
+        }
+        if (process.ExitCode != 0) return null;
+        return stdout.ToArray();
     }
 
     private ProcessStartInfo CreateInfo(string[] args, bool withIndex)
@@ -1335,55 +2076,17 @@ public sealed class TurnHistoryService : IDisposable
 
     private async Task<GitRun> RealGitAsync(CancellationToken ct, params string[] args)
     {
-        var info = CreateRealInfo(args);
-        try
+        await DelayGitOnceAsync(ct).ConfigureAwait(false);
+        if (GitRunnerOverride is { } hook)
         {
-            using var process = new Process { StartInfo = info };
-            if (!process.Start()) return new GitRun(-1, "", "进程未启动");
-            var stdout = process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = process.StandardError.ReadToEndAsync(ct);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(GitTimeoutMs);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
-                return new GitRun(-1, "", "git 超时");
-            }
-            return new GitRun(process.ExitCode, await stdout.ConfigureAwait(false),
-                await stderr.ConfigureAwait(false));
+            var hooked = await hook(args, ct).ConfigureAwait(false);
+            if (hooked is { } run) return run;
         }
-        catch (Exception ex)
-        {
-            return new GitRun(-1, "", ex.Message);
-        }
+        return await RunGitProcessAsync(CreateRealInfo(args), ct).ConfigureAwait(false);
     }
 
-    private async Task<byte[]?> RealGitBytesAsync(CancellationToken ct, params string[] args)
-    {
-        var info = CreateRealInfo(args);
-        using var process = new Process { StartInfo = info };
-        if (!process.Start()) return null;
-        await using var stdout = new MemoryStream();
-        var copy = process.StandardOutput.BaseStream.CopyToAsync(stdout, ct);
-        var err = process.StandardError.ReadToEndAsync(ct);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(GitTimeoutMs);
-        try
-        {
-            await Task.WhenAll(copy, err, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
-            return null;
-        }
-        if (process.ExitCode != 0) return null;
-        return stdout.ToArray();
-    }
+    private Task<byte[]?> RealGitBytesAsync(CancellationToken ct, params string[] args) =>
+        RunGitBytesProcessAsync(CreateRealInfo(args), ct);
 
     private ProcessStartInfo CreateRealInfo(string[] args)
     {
@@ -1407,7 +2110,7 @@ public sealed class TurnHistoryService : IDisposable
         if (gitHead.Length == 0) return false;
         var run = await RealGitAsync(ct, "cat-file", "-e", $"{gitHead}:{ToRepoPath(repo, path)}")
             .ConfigureAwait(false);
-        return run.Code == 0;
+        return run.Code == 0 && !run.OutputIncomplete;
     }
 
     private async Task<byte[]?> RealBlobBytesAsync(string gitHead, RealRepo repo, string path, CancellationToken ct)
@@ -1415,7 +2118,8 @@ public sealed class TurnHistoryService : IDisposable
         if (gitHead.Length == 0) return null;
         var spec = $"{gitHead}:{ToRepoPath(repo, path)}";
         var size = await RealGitAsync(ct, "cat-file", "-s", spec).ConfigureAwait(false);
-        if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes) return null;
+        if (size.Code != 0 || size.OutputIncomplete || !long.TryParse(size.Out.Trim(), out var bytes) ||
+            bytes > MaxTextBytes) return null;
         return await RealGitBytesAsync(ct, "cat-file", "blob", spec).ConfigureAwait(false);
     }
 
@@ -1517,7 +2221,12 @@ public sealed class TurnHistoryService : IDisposable
 
     private readonly record struct SkippedFile(long Size, long Mtime);
 
-    private readonly record struct GitRun(int Code, string Out, string Err);
+    internal readonly record struct GitRun(int Code, string Out, string Err, bool TimedOut = false,
+        bool StdoutTruncated = false, bool StderrTruncated = false)
+    {
+        /// <summary>超时或任一输出读取不完整：结果不得当作真实内容使用或缓存。</summary>
+        public bool OutputIncomplete => TimedOut || StdoutTruncated || StderrTruncated;
+    }
 
     /// <summary>扩展名预筛：已知二进制不读盘；未知扩展名再按 NUL 嗅探兜底。</summary>
     private static readonly HashSet<string> BinaryExtensions = new(StringComparer.OrdinalIgnoreCase)

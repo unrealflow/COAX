@@ -3,6 +3,8 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
@@ -234,11 +236,59 @@ public sealed class B4aC13Tests
             Assert.Equal(b2 + 1, CountEventSubscribers(second.Rows, "CollectionChanged"));
             vm.RegisterSuperRuntime(second);
             Assert.Equal(b2 + 1, CountEventSubscribers(second.Rows, "CollectionChanged"));
+            // 关窗收尾：Super 运行时的行订阅与四回调一并清掉。
+            vm.StopSuperagentMonitor();
+            Assert.Equal(0, CountEventSubscribers(second.Rows, "CollectionChanged"));
+            Assert.Null(second.ForgetUnreadPending);
+            Assert.Null(second.ForgetUnreadPendingRow);
+            Assert.Null(second.FlushPendingRowAppends);
+            Assert.Null(second.DiscardPendingRowAppends);
         }
         finally
         {
             vm?.DetachSharedEvents();
             try { Directory.Delete(dir, true); } catch { /* 临时目录 */ }
+        }
+    }
+
+    [Fact]
+    public async Task ActivateSession_Repeated_Current_Keeps_Streaming_Row_Unread_Pending()
+    {
+        var dir = TempDir("coax-vm-reactivate-");
+        MainWindowViewModel? vm = null;
+        GrokSession? session = null;
+        try
+        {
+            vm = new MainWindowViewModel(cwd: dir, ui: new SynchronousUiDispatcher(), scheduler: new ManualUiScheduler());
+            session = new GrokSession(new GrokSessionOptions { Cwd = dir });
+            var runtime = new SessionRuntime(new SynchronousUiDispatcher())
+            {
+                LocalId = "session-1",
+                Session = session,
+            };
+            vm.RegisterRuntime(vm.State, runtime);
+            Assert.Same(runtime, vm.ActiveSessionRuntime);
+
+            // 贴底登记的流式行进入未读待补计；上翻后重复激活当前会话不得清掉它。
+            var row = new AssistantRow("先来一段");
+            runtime.Rows.Add(row);
+            Assert.Equal(1, vm.Stream.UnreadPendingCountForTest);
+            vm.Stream.ReportAtBottom(false);
+            vm.ActivateSession(runtime);
+            Assert.Equal(1, vm.Stream.UnreadPendingCountForTest);
+
+            row.AppendStreaming("续写");
+            vm.NoteStreamedText(row);
+            Assert.Equal(1, vm.Stream.UnreadCount);
+        }
+        finally
+        {
+            if (session is not null)
+            {
+                try { await session.DisposeAsync(); } catch (Exception) { /* 已停 */ }
+            }
+            vm?.DetachSharedEvents();
+            try { Directory.Delete(dir, true); } catch (Exception) { /* 临时目录 */ }
         }
     }
 

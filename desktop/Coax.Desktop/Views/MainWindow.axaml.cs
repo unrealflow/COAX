@@ -166,12 +166,16 @@ public partial class MainWindow : Window
         AvaloniaWindowService.Shared.Attach(this);
         // UI 远程操作面：宿主桥属于每工作区 Runtime，窗口自注册；关闭时摘掉。
         UiActionRouter.Attach(this, () => _vm?.State.Cwd ?? Environment.CurrentDirectory);
+        ShellTheme.Shared.ThemeApplied += OnThemeApplied;
         Closed += (_, _) =>
         {
+            ShellTheme.Shared.ThemeApplied -= OnThemeApplied;
             _memoryReadoutTimer.Stop();
             _anchorTimer?.Stop();
             _memSoakTimer?.Stop();
             StopContextPanelTimer();
+            StopSettingsDeferredTimer();
+            DetachSettingsDeferredHooked();
             AvaloniaClipboardService.Shared.RootProvider = null;
             AvaloniaWindowService.Shared.Detach(this);
             UiActionRouter.Detach(this);
@@ -373,6 +377,8 @@ public partial class MainWindow : Window
             if (_firstFrameMarked) return;
             _firstFrameMarked = true;
             StartTrace.Mark("first.frame");
+            // 首帧后一次性预热设置卡同款控件模板（Background 拍，失败不影响窗口）。
+            ScheduleSettingsWarmup();
             if (UiSkeleton) StartTrace.Mark("frame.skeleton");
             // 诊断模式（COAX_LAYOUT_TRACE）下报一次中缝的屏幕坐标：外部脚本据此做真鼠标拖动。
             if (LayoutTracePath is not null &&

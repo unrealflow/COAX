@@ -169,7 +169,74 @@ public sealed record CoaxPalette(
     public double Luminance => (0.2126 * Text.R + 0.7152 * Text.G + 0.0722 * Text.B) / 255.0;
 
     /// <summary>整窗资源：写到 <c>Application.Resources</c>，窗口下所有子树共用。</summary>
-    public void Apply(Application app) => Apply(app.Resources);
+    public void Apply(Application app)
+    {
+        // 先写进无 owner 的临时字典，再统一比较并批量提交，避免上百个键逐个触发全树重解析。
+        var tmp = new ResourceDictionary();
+        Apply(tmp);
+        var res = app.Resources;
+        var changed = new List<(object Key, object? Value)>();
+        foreach (var (key, value) in tmp)
+        {
+            if (res.TryGetResource(key, null, out var current) && PaletteValueEquals(current, value))
+                continue;
+            changed.Add((key, value));
+        }
+
+        if (changed.Count == 0) return;
+
+        // SetItems 合并写入整批键，只触发 1 次 ResourcesChanged，避免逐键全树重解析。
+        if (app.Resources is ResourceDictionary dict)
+        {
+            dict.SetItems(changed.Select(item => new KeyValuePair<object, object?>(item.Key, item.Value)));
+        }
+        else
+        {
+            foreach (var (key, value) in changed) res[key] = value;
+        }
+    }
+
+    private static bool PaletteValueEquals(object? current, object? value)
+    {
+        if (ReferenceEquals(current, value)) return true;
+        if (current is null || value is null) return false;
+
+        if (current is SolidColorBrush currentBrush && value is SolidColorBrush valueBrush)
+            return currentBrush.Color == valueBrush.Color &&
+                   currentBrush.Opacity.Equals(valueBrush.Opacity);
+        if (current is LinearGradientBrush currentLinear && value is LinearGradientBrush valueLinear)
+        {
+            return currentLinear.StartPoint == valueLinear.StartPoint &&
+                   currentLinear.EndPoint == valueLinear.EndPoint &&
+                   currentLinear.SpreadMethod == valueLinear.SpreadMethod &&
+                   currentLinear.Opacity.Equals(valueLinear.Opacity) &&
+                   GradientStopsEqual(currentLinear.GradientStops, valueLinear.GradientStops);
+        }
+        if (current is RadialGradientBrush currentRadial && value is RadialGradientBrush valueRadial)
+        {
+            return currentRadial.Center == valueRadial.Center &&
+                   currentRadial.GradientOrigin == valueRadial.GradientOrigin &&
+                   currentRadial.RadiusX.Equals(valueRadial.RadiusX) &&
+                   currentRadial.RadiusY.Equals(valueRadial.RadiusY) &&
+                   currentRadial.SpreadMethod == valueRadial.SpreadMethod &&
+                   currentRadial.Opacity.Equals(valueRadial.Opacity) &&
+                   GradientStopsEqual(currentRadial.GradientStops, valueRadial.GradientStops);
+        }
+        return current.Equals(value);
+    }
+
+    private static bool GradientStopsEqual(GradientStops? a, GradientStops? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var left = a[i];
+            var right = b[i];
+            if (left.Color != right.Color || !left.Offset.Equals(right.Offset)) return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// 写到指定资源字典。工作台子树挂自己的字典（对应 nx 的 <c>theme.workersUiTheme</c>：
@@ -492,11 +559,12 @@ public sealed record CoaxPalette(
             $"0 0 0 1 #{accent45.A:X2}{accent45.R:X2}{accent45.G:X2}{accent45.B:X2}");
         // nx `.composer-shell:focus-within{box-shadow:0 0 0 3px color-mix(accent 14%,transparent),
         // 0 1px 2px #00000038, 0 6px 20px #00000047, 0 16px 40px #0000002e}`。
-        // 外投影收成能落在页边距里的三档（2 / 8 / 18），远层保留但只贡献边缘的过渡。
+        // 每层 Blur>0 的 BoxShadow 在 Skia/GPU 上都会生成离屏层与模糊 pass（实测 4 层≈6-8 个 scratch RT）；
+        // 因此外投影合并为 2 层（2 / 18），焦点环与 1px 描边保留为非模糊层。
         var accent14 = Alpha(Accent, 0.14);
         res["CoaxComposerFocusShadow"] = BoxShadows.Parse(
             $"0 0 0 3 #{accent14.A:X2}{accent14.R:X2}{accent14.G:X2}{accent14.B:X2}, " +
-            "0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000");
+            "0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 6 18 0 #3D000000");
         // nx `… #send:not(:disabled){box-shadow:0 0 0 1px accent 40%}` / `:hover` 62%。
         var accent40 = Alpha(Accent, 0.40);
         var accent62 = Alpha(Accent, 0.62);
@@ -517,8 +585,10 @@ public sealed record CoaxPalette(
         res["CoaxShadowCard"] = BoxShadows.Parse("0 1 2 #00000022, 0 4 16 #00000014");
         res["CoaxShadowCardAlt"] = BoxShadows.Parse("0 1 2 #0000001f, 0 4 16 #00000014");
         res["CoaxShadowBtn"] = BoxShadows.Parse("0 1 3 #00000040");
+        // 每层 Blur>0 的 BoxShadow 在 Skia/GPU 上都会生成离屏层与模糊 pass（实测 4 层≈6-8 个 scratch RT）；
+        // 4 层外投影合并为 2 层（2 / 18），保留近层收紧与远层扩散的层次。
         res["CoaxShadowComposer"] = BoxShadows.Parse(
-            "inset 0 1 0 0 #14FFFFFF, 0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 2 10 0 #47000000, 0 6 16 0 #33000000, 0 12 28 0 #26000000");
+            "inset 0 1 0 0 #14FFFFFF, 0 0 0 1 #59000000, 0 1 2 0 #5C000000, 0 6 18 0 #3D000000");
         res["CoaxShadowPopPlain"] = BoxShadows.Parse("0 4 12 #0000002e, 0 16 40 #0000003d");
         res["CoaxShadowToast"] = BoxShadows.Parse("0 4 16 #00000047");
         res["CoaxShadowToastSm"] = BoxShadows.Parse("0 4 14 #00000047");

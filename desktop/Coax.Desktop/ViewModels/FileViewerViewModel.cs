@@ -135,7 +135,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     private readonly IUiDispatcher _ui;
     private readonly IClipboardService _clipboard;
     // 各语言关键字（按需扩充）。
-    private static readonly HashSet<string> CsKeywords = new()
+    private static readonly HashSet<string> CsKeywords = new(StringComparer.Ordinal)
     {
         "public","private","protected","internal","static","class","struct","interface","enum",
         "void","int","string","bool","var","new","return","if","else","for","foreach","while",
@@ -144,7 +144,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         "get","set","try","catch","finally","throw","delegate","event","ref","out","in","where",
         "is","as","typeof","nameof","default","record","init","required","lock","yield","params",
     };
-    private static readonly HashSet<string> TsKeywords = new()
+    private static readonly HashSet<string> TsKeywords = new(StringComparer.Ordinal)
     {
         "interface","type","enum","const","let","var","function","return","if","else","for",
         "while","switch","case","break","continue","import","export","from","default","extends",
@@ -152,17 +152,17 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         "try","catch","finally","throw","typeof","instanceof","yield","in","of","readonly",
         "public","private","protected","static","abstract","override","get","set","namespace",
     };
-    private static readonly HashSet<string> JsonKeywords = new()
+    private static readonly HashSet<string> JsonKeywords = new(StringComparer.Ordinal)
     {
         "true", "false", "null",
     };
-    private static readonly HashSet<string> PythonKeywords = new()
+    private static readonly HashSet<string> PythonKeywords = new(StringComparer.Ordinal)
     {
         "def","class","return","import","from","if","elif","else","for","while","try","except",
         "finally","with","as","lambda","not","and","or","is","in","None","True","False","pass",
         "async","await","yield","global","nonlocal","raise","assert","del","continue","break",
     };
-    private static readonly HashSet<string> ShellKeywords = new()
+    private static readonly HashSet<string> ShellKeywords = new(StringComparer.Ordinal)
     {
         "if","then","else","fi","for","while","do","done","function","return","local","export",
         "case","esac","in","select","until","time",
@@ -1030,13 +1030,57 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     private static readonly Regex RxNumber = new("\\b\\d[\\d_]*(?:\\.\\d+)?[fFdDmMuUlL]?\\b", RegexOptions.Compiled);
     private static readonly Regex RxIdentifier = new("[A-Za-z_$][A-Za-z0-9_$]*", RegexOptions.Compiled);
 
-    /// <summary>轻量逐行高亮：正则命中（注释/字符串/数字/关键字）按区间合并，其余为 Plain。</summary>
-    public static IReadOnlyList<CodeToken> Scan(string line, string lang)
-    {
-        if (lang == PlainLang)
-            return line.Length == 0 ? [] : [new CodeToken(line, TokenKind.Plain)];
+    private readonly record struct ScanHit(int Start, int End, TokenKind Kind, int Order);
 
-        var hits = new List<(int Start, int End, TokenKind Kind)>();
+    [ThreadStatic] private static List<ScanHit>? _scanHits;
+    [ThreadStatic] private static List<CodeToken>? _scanTokens;
+
+    private static readonly Comparison<ScanHit> ScanHitComparison = static (a, b) =>
+    {
+        var start = a.Start.CompareTo(b.Start);
+        if (start != 0) return start;
+        var length = (b.End - b.Start).CompareTo(a.End - a.Start);
+        return length != 0 ? length : a.Order.CompareTo(b.Order);
+    };
+
+    private static void AddScanMatches(List<ScanHit> hits, ref int order, Regex rx, ReadOnlySpan<char> line,
+        TokenKind kind)
+    {
+        foreach (var match in rx.EnumerateMatches(line))
+            hits.Add(new ScanHit(match.Index, match.Index + match.Length, kind, order++));
+    }
+
+    /// <summary>可复用缓冲的逐行高亮：清空 <paramref name="tokens"/> 后写入本行片段。</summary>
+    public static void ScanInto(ReadOnlySpan<char> line, string lang, List<CodeToken> tokens)
+    {
+        tokens.Clear();
+        if (lang == PlainLang)
+        {
+            if (line.Length > 0) tokens.Add(new CodeToken(line.ToString(), TokenKind.Plain));
+            return;
+        }
+        if (line.Length == 0) return;
+
+        var hits = _scanHits ??= new List<ScanHit>();
+        hits.Clear();
+        var order = 0;
+        if (lang == "xml")
+        {
+            AddScanMatches(hits, ref order, RxXmlComment, line, TokenKind.Comment);
+            AddScanMatches(hits, ref order, RxQuoted, line, TokenKind.String);
+        }
+        else if (lang == "py" || lang == "sh")
+        {
+            AddScanMatches(hits, ref order, RxHashComment, line, TokenKind.Comment);
+            AddScanMatches(hits, ref order, RxQuoted, line, TokenKind.String);
+        }
+        else
+        {
+            AddScanMatches(hits, ref order, RxSlashComment, line, TokenKind.Comment);
+            AddScanMatches(hits, ref order, RxQuoted, line, TokenKind.String);
+        }
+        AddScanMatches(hits, ref order, RxNumber, line, TokenKind.Number);
+
         var keywords = lang switch
         {
             "cs" => CsKeywords,
@@ -1046,60 +1090,42 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             "sh" => ShellKeywords,
             _ => null,
         };
-        var patterns = new List<(Regex Regex, TokenKind Kind)>();
-
-        if (lang == "xml")
-        {
-            patterns.Add((RxXmlComment, TokenKind.Comment));
-            patterns.Add((RxQuoted, TokenKind.String));
-        }
-        else if (lang == "py" || lang == "sh")
-        {
-            patterns.Add((RxHashComment, TokenKind.Comment));
-            patterns.Add((RxQuoted, TokenKind.String));
-        }
-        else
-        {
-            patterns.Add((RxSlashComment, TokenKind.Comment));
-            patterns.Add((RxQuoted, TokenKind.String));
-        }
-        patterns.Add((RxNumber, TokenKind.Number));
-
-        foreach (var (rx, kind) in patterns)
-        {
-            foreach (Match m in rx.Matches(line)) hits.Add((m.Index, m.Index + m.Length, kind));
-        }
-
         if (keywords is not null)
         {
-            foreach (Match m in RxIdentifier.Matches(line))
+            var lookup = keywords.GetAlternateLookup<ReadOnlySpan<char>>();
+            foreach (var match in RxIdentifier.EnumerateMatches(line))
             {
-                if (keywords.Contains(m.Value)) hits.Add((m.Index, m.Index + m.Length, TokenKind.Keyword));
+                if (lookup.Contains(line.Slice(match.Index, match.Length)))
+                    hits.Add(new ScanHit(match.Index, match.Index + match.Length, TokenKind.Keyword, order++));
             }
         }
 
-        if (hits.Count == 0) return line.Length == 0 ? [] : [new CodeToken(line, TokenKind.Plain)];
-
-        var ordered = hits.OrderBy(h => h.Start).ThenByDescending(h => h.End - h.Start).ToList();
-        var picked = new List<(int, int, TokenKind)>();
-        var lastEnd = 0;
-        foreach (var (s, e, k) in ordered)
+        if (hits.Count == 0)
         {
-            if (s < lastEnd) continue;
-            picked.Add((s, e, k));
-            lastEnd = e;
-            if (e == line.Length) break;
+            tokens.Add(new CodeToken(line.ToString(), TokenKind.Plain));
+            return;
         }
-
-        var tokens = new List<CodeToken>();
+        hits.Sort(ScanHitComparison);
         var cursor = 0;
-        foreach (var (s, e, k) in picked)
+        foreach (var hit in hits)
         {
-            if (s > cursor) tokens.Add(new CodeToken(line[cursor..s], TokenKind.Plain));
-            tokens.Add(new CodeToken(line[s..e], k));
-            cursor = e;
+            if (hit.Start < cursor) continue;
+            if (hit.Start > cursor)
+                tokens.Add(new CodeToken(line.Slice(cursor, hit.Start - cursor).ToString(), TokenKind.Plain));
+            tokens.Add(new CodeToken(line.Slice(hit.Start, hit.End - hit.Start).ToString(), hit.Kind));
+            cursor = hit.End;
+            if (cursor == line.Length) break;
         }
-        if (cursor < line.Length) tokens.Add(new CodeToken(line[cursor..], TokenKind.Plain));
-        return tokens;
+        if (cursor < line.Length)
+            tokens.Add(new CodeToken(line.Slice(cursor).ToString(), TokenKind.Plain));
+    }
+
+    /// <summary>轻量逐行高亮：正则命中（注释/字符串/数字/关键字）按区间合并，其余为 Plain。</summary>
+    public static IReadOnlyList<CodeToken> Scan(string line, string lang)
+    {
+        var tokens = _scanTokens ??= new List<CodeToken>();
+        ScanInto(line.AsSpan(), lang, tokens);
+        // 调用方会保存返回列表：复制一份，线程缓冲留给下一次扫描。
+        return tokens.ToArray();
     }
 }

@@ -59,6 +59,23 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     private readonly List<TranscriptRow> _displaySnapshotRows = [];
     private readonly List<int> _displaySnapshotSignatures = [];
 
+    /// <summary>同一 UI 拍内连续尾追加的合并缓冲；仅累积 active 会话的 Add 行。</summary>
+    private readonly List<TranscriptRow> _pendingAppends = [];
+    /// <summary>跨线程（非 UI 摘除运行时）同步 pending 缓冲的锁。</summary>
+    private readonly object _pendingAppendSync = new();
+    private SessionRuntime? _pendingAppendRuntime;
+    private bool _appendFlushQueued;
+    /// <summary>当前合并批开始前 Rows 的行数（窗口起点按批内最后一个 UserRow 的到达位置算）。</summary>
+    private int _pendingAppendBaseCount;
+
+    /// <summary>
+    /// 已 Add 进显示窗口但未计未读的流式行（只有它们还会续写）：离底后首次续写补计一次。
+    /// 上限约束避免长期贴底只增不减；按行被计 / 吸收 / 移除 / 回底 / Reset / Rebuild 清理。
+    /// </summary>
+    private const int MaxUnreadPending = 256;
+    private readonly Dictionary<TranscriptRow, SessionRuntime> _unreadPending = new();
+    private readonly LinkedList<TranscriptRow> _unreadPendingOrder = new();
+
     /// <summary>探针读数：本次归一算出的变化区间与实际重扫区间（含相邻 run 扩展）。</summary>
     internal (int Lo, int Hi) LastTruncationDirty { get; private set; }
     internal (int Lo, int Hi) LastTruncationSpan { get; private set; }
@@ -70,6 +87,11 @@ public sealed partial class SessionStreamViewModel : ObservableObject
 
     /// <summary>U-18 测试缝：追加路径在尾部 run 上做局部规范化时使用的起点。</summary>
     internal int LastNormalizeStartForTest { get; private set; }
+
+    /// <summary>stream-append 合并测试缝：实际执行的非空批次数与最近一批行数。</summary>
+    internal int AppendFlushesForTest { get; private set; }
+
+    internal int LastAppendBatchSizeForTest { get; private set; }
 
     /// <summary>B3-D2 测试缝：翻页插入失败注入与诊断计数（失败次数 / 失败前已被裁掉的不可恢复行数）。</summary>
     internal Action<int>? BeforeRevealInsertForTest { get; set; }
@@ -192,10 +214,13 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <see cref="SessionRuntime.HistoryProtectedTurns"/> 个用户行及其之后整段不被裁掉
     /// （ChatACP <c>tailWindowRecs</c> 的 anchor 规则：取 anchor 与尾部预算里更靠前的一个）。
     /// </summary>
-    private static int ComputeWindowStart(SessionRuntime runtime)
+    private static int ComputeWindowStart(SessionRuntime runtime) => ComputeWindowStart(runtime, runtime.Rows.Count);
+
+    /// <summary>按指定长度计算起点：合并批里传批内最后一个 UserRow 到达时的行数，与逐行路径等价。</summary>
+    private static int ComputeWindowStart(SessionRuntime runtime, int len)
     {
         var rows = runtime.Rows;
-        var len = rows.Count;
+        len = Math.Clamp(len, 0, rows.Count);
         var budget = Math.Max(0, HistoryKeep);
         if (len <= budget) return 0;
 
@@ -240,15 +265,24 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         AtBottom = atBottom;
     }
 
-    /// <summary>正在流式增长的那一行。离开底部后每条新行只计一次未读，
-    /// 后续分片继续往同一行追加时不再重复计数（ChatACP 按「条消息」计）。</summary>
-    private TranscriptRow? _unreadStreamRow;
-
+    /// <summary>
+    /// 流式文本通知：离底时补计 Add 在底、尚未计过未读的同一行（只计一次）；
+    /// 合并缓冲里的行由 flush 的 Add 路径统一计，不在这里抢先计。
+    /// </summary>
     internal void NoteStreamedText(TranscriptRow? row)
     {
         if (row is null || AtBottom) return;
-        if (ReferenceEquals(_unreadStreamRow, row)) return;
-        _unreadStreamRow = row;
+        if (row.UnreadCounted || row.IsAbsorbed) return;
+        if (!_host.ShowThinking && row is ThoughtRow) return;
+        lock (_pendingAppendSync)
+        {
+            if (_pendingAppends.Contains(row)) return;
+        }
+        if (!_unreadPending.TryGetValue(row, out var owner)) return;
+        if (!ReferenceEquals(owner, _host.ActiveSession)) return;
+        _unreadPending.Remove(row);
+        _unreadPendingOrder.Remove(row);
+        row.UnreadCounted = true;
         UnreadCount++;
     }
 
@@ -257,7 +291,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (value)
         {
             UnreadCount = 0;
-            _unreadStreamRow = null;
+            ClearUnreadPending();
         }
         OnPropertyChanged(nameof(ShowJumpBottom));
     }
@@ -287,7 +321,11 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         var active = ReferenceEquals(runtime, _host.ActiveSession);
 
         // 「显示更早」整页插回 + 重建窗口：逐行 Add 的追加 / 未读 / 追底路径全部让开。
-        if (runtime.SuppressRowEvents) return;
+        if (runtime.SuppressRowEvents)
+        {
+            FlushPendingAppends();
+            return;
+        }
 
         // 到达序号在进入全量集合时分配：折叠归一以此为准，窗口重建沿用原序号。
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
@@ -302,8 +340,42 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (runtime.Replaying
             && e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add)
         {
+            FlushPendingAppends();
             return;
         }
+
+        // 连续尾追加（active 会话）在同一 UI 拍合并，由下一拍 Send 回调批量落显示窗口。
+        if (active
+            && e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
+            && e.NewItems is { } activeAdded
+            && !(e.NewStartingIndex >= 0 && e.NewStartingIndex + activeAdded.Count < runtime.Rows.Count))
+        {
+            if (IsRuntimeUnregistered(runtime)) return;
+            var flushOther = false;
+            lock (_pendingAppendSync)
+                flushOther = _pendingAppendRuntime is { } pending && !ReferenceEquals(pending, runtime);
+            if (flushOther) FlushPendingAppends();
+
+            var queued = false;
+            lock (_pendingAppendSync)
+            {
+                if (_pendingAppends.Count == 0)
+                    _pendingAppendBaseCount = Math.Max(0, runtime.Rows.Count - activeAdded.Count);
+                _pendingAppendRuntime = runtime;
+                foreach (var item in activeAdded)
+                    if (item is TranscriptRow row) _pendingAppends.Add(row);
+                if (!_appendFlushQueued)
+                {
+                    _appendFlushQueued = true;
+                    queued = true;
+                }
+            }
+            if (queued) _host.Ui.Post(FlushPendingAppends, UiDispatchPriority.Send);
+            return;
+        }
+
+        // 其它变更（Remove / Reset / 中段插入 / 后台会话尾追加）先落完已合并的尾追加。
+        FlushPendingAppends();
 
         switch (e.Action)
         {
@@ -319,10 +391,13 @@ public sealed partial class SessionStreamViewModel : ObservableObject
                     if (active && AtBottom) _host.RequestNewTail();
                     break;
                 }
-                foreach (var item in added.OfType<TranscriptRow>()) AppendDisplayRow(runtime, item);
+                var addedRows = new List<TranscriptRow>(added.Count);
+                foreach (var item in added)
+                    if (item is TranscriptRow row) addedRows.Add(row);
+                var addedVisible = AppendDisplayRows(runtime, addedRows);
                 // 窗口头冻结（ChatACP 的 2026-09-08 方案）：流式新增不重算窗口，只在用户输入时按
                 // 「尾部 400 行 + 倒数第 3 个用户回合起」重算；窗口起点稳定，行 key 不平移。
-                var userInput = added.OfType<UserRow>().Any();
+                var userInput = addedRows.Any(item => item is UserRow);
                 if (userInput)
                 {
                     var start = ComputeWindowStart(runtime);
@@ -339,27 +414,32 @@ public sealed partial class SessionStreamViewModel : ObservableObject
                 }
                 // 新尾行：按 ChatACP 的 12 帧门槛追底（流式分片走 FollowRequested 的 2 帧路径）。
                 if (active) _host.RequestNewTail();
-                if (active && !AtBottom)
-                {
-                    UnreadCount += added.Count;
-                    _unreadStreamRow = added.OfType<TranscriptRow>().LastOrDefault();
-                }
+                if (active && !AtBottom && addedVisible > 0) UnreadCount += addedVisible;
                 break;
             case System.Collections.Specialized.NotifyCollectionChangedAction.Remove
                 when e.OldItems is { } removed:
                 foreach (var item in removed.OfType<TranscriptRow>())
                 {
+                    ForgetUnreadPending(item);
                     RemoveDisplayRow(runtime, item);
                     // 行被上限裁掉时同步摘掉轨迹条目：轨迹快照不该把已释放的工具行（含段正文）留住。
                     if (active) _host.DropTrajectoryEntry(item);
                 }
                 break;
             case System.Collections.Specialized.NotifyCollectionChangedAction.Reset:
-                DisposeDisplayRows(display);
+                ReleaseDisplayRows(display);
                 display.Clear();
                 runtime.RowWindowStart = 0;
                 runtime.RowWindowPinned = false;
-                if (active) UnreadCount = 0;
+                if (active)
+                {
+                    UnreadCount = 0;
+                    ClearUnreadPending();
+                }
+                else
+                {
+                    ForgetUnreadPendingFor(runtime);
+                }
                 break;
         }
 
@@ -375,26 +455,328 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// 折叠单位是「工具 run + 其间已完成的思考」，组收起只留组头，
     /// 连续可折叠行超过 10 条时再收进一个通用截断组（Grok 的 truncation run）。
     /// </summary>
-    private void AppendDisplayRow(SessionRuntime runtime, TranscriptRow row)
+    private void AppendDisplayRow(SessionRuntime runtime, TranscriptRow row) =>
+        AppendDisplayRows(runtime, [row]);
+
+    /// <summary>
+    /// 批量追加显示行：先过滤被吸收 / 隐藏思考，再一次性 AddRange；
+    /// 尾部局部归一只扫一次尾部 run，末行不在尾部时回退整窗规范化。
+    /// </summary>
+    private int AppendDisplayRows(SessionRuntime runtime, IReadOnlyList<TranscriptRow> rows)
     {
-        if (row.IsAbsorbed) return;
-        if (!_host.ShowThinking && row is ThoughtRow) return;
         var display = runtime.DisplayRows;
-        AddDisplayRowCore(display, row);
-        if (display.Count == 0 || !ReferenceEquals(display[^1], row))
+        var visible = new List<TranscriptRow>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (row.IsAbsorbed) continue;
+            if (!_host.ShowThinking && row is ThoughtRow) continue;
+            visible.Add(row);
+        }
+        if (visible.Count == 0) return 0;
+
+        display.AddRange(visible);
+        if (display.Count == 0 || !ReferenceEquals(display[^1], visible[^1]))
         {
             // 新行不在显示窗口尾部：复用既有整窗路径，保持与整窗规范化完全一致。
             AppendFullNormalize(display, runtime);
-            return;
+            return CountNewVisibleRows(visible);
         }
 
         // 追加只可能改变尾部 run：从尾部向前找到第一个断行（及相邻的思考 / 收起态批行），
-        // 只在这一段上重走归一并只重扫受影响的截断 run。
+        // 只在这一段上重走归一并只重扫受影响的截断 run；整批 flush 只算一次局部规范化。
         var start = FindTailNormalizeStart(display);
         LocalNormalizationsForTest++;
         LastNormalizeStartForTest = start;
         NormalizeDisplayRuns(display, runtime, start);
         CollapseTruncation(display, start, display.Count);
+        return CountNewVisibleRows(visible);
+    }
+
+    /// <summary>本次追加留下的新可见行数：被相邻思考吸收的行并入已有思考，不另计一条。</summary>
+    private static int CountNewVisibleRows(IReadOnlyList<TranscriptRow> visible)
+    {
+        var counted = 0;
+        for (var i = 0; i < visible.Count; i++)
+            if (!visible[i].IsAbsorbed) counted++;
+        return counted;
+    }
+
+    /// <summary>
+    /// 把同一拍内合并的尾追加一次性落进显示窗口：批量 AddRange、一次尾部局部归一、
+    /// 一次追底 / 未读 / 快照与横幅刷新。切换会话、重建与释放入口都会先调用它。
+    /// </summary>
+    internal void FlushPendingAppends()
+    {
+        if (!_host.Ui.CheckAccess())
+        {
+            var shouldPost = false;
+            lock (_pendingAppendSync)
+            {
+                if (_pendingAppends.Count == 0 || _pendingAppendRuntime is null)
+                {
+                    _pendingAppendRuntime = null;
+                    _pendingAppendBaseCount = 0;
+                    _pendingAppends.Clear();
+                    _appendFlushQueued = false;
+                    return;
+                }
+                if (!_appendFlushQueued)
+                {
+                    _appendFlushQueued = true;
+                    shouldPost = true;
+                }
+            }
+            if (shouldPost) _host.Ui.Post(FlushPendingAppends, UiDispatchPriority.Send);
+            return;
+        }
+
+        SessionRuntime? runtime;
+        TranscriptRow[] rows;
+        int baseCount;
+        lock (_pendingAppendSync)
+        {
+            if (_pendingAppends.Count == 0 || _pendingAppendRuntime is null)
+            {
+                // 空批也清掉残留的 pending 运行时与队列标记。
+                _pendingAppendRuntime = null;
+                _pendingAppendBaseCount = 0;
+                _pendingAppends.Clear();
+                _appendFlushQueued = false;
+                return;
+            }
+            // 摘行 / 移出工作区可能在锁外并发发生：锁内先复查，已失效就整批丢弃。
+            if (IsRuntimeUnregistered(_pendingAppendRuntime))
+            {
+                _pendingAppendRuntime = null;
+                _pendingAppendBaseCount = 0;
+                _pendingAppends.Clear();
+                _appendFlushQueued = false;
+                return;
+            }
+            _appendFlushQueued = false;
+            runtime = _pendingAppendRuntime;
+            _pendingAppendRuntime = null;
+            baseCount = _pendingAppendBaseCount;
+            _pendingAppendBaseCount = 0;
+            rows = _pendingAppends.ToArray();
+            _pendingAppends.Clear();
+        }
+
+        var active = ReferenceEquals(runtime, _host.ActiveSession);
+        var lastUserIndex = -1;
+        for (var i = 0; i < rows.Length; i++)
+            if (rows[i] is UserRow) lastUserIndex = i;
+
+        var appended = 0;
+        // 摘行复查与显示写入收进运行时同步门：与 DetachRows / 工作区移除交错时绝不写已摘除 runtime。
+        var wrote = runtime.TryWriteRows(
+            () => !IsRuntimeUnregistered(runtime),
+            () =>
+            {
+                AppendFlushesForTest++;
+                LastAppendBatchSizeForTest = rows.Length;
+                // 合并 flush 发生在集合事件之外：归一期间延后被吸收思考的同步摘除，避免重入显示窗口。
+                var previousSuspend = runtime.SuspendAbsorbedRemoval;
+                runtime.SuspendAbsorbedRemoval = true;
+                try
+                {
+                    appended = AppendDisplayRows(runtime, rows);
+                    if (lastUserIndex >= 0)
+                    {
+                        // 窗口起点按批内最后一个 UserRow 到达时的行数算，批内后续行不计入。
+                        var start = ComputeWindowStart(runtime, baseCount + lastUserIndex + 1);
+                        if (runtime.RowWindowPinned && runtime.RowWindowStart >= 0)
+                            start = Math.Min(start, runtime.RowWindowStart);
+                        if (start != runtime.RowWindowStart)
+                        {
+                            runtime.RowWindowStart = start;
+                            RebuildDisplay(runtime);
+                        }
+                    }
+                }
+                finally
+                {
+                    runtime.SuspendAbsorbedRemoval = previousSuspend;
+                }
+
+                // 挂起结束后统一摘除归一期间被吸收的思考行（集合事件内由集合派发末尾兜底）。
+                runtime.FlushAbsorbedRemovals();
+            });
+        if (!wrote) return;
+
+        if (active) NoteAddedRowsForUnread(runtime, rows);
+        if (active) _host.RequestNewTail();
+        if (active && !AtBottom && appended > 0) UnreadCount += appended;
+
+        RefreshDisplaySnapshot(runtime);
+        if (!active) return;
+        NotifyEarlierChanged();
+        OnPropertyChanged(nameof(IsTranscriptEmpty));
+    }
+
+    /// <summary>运行时已摘行或已移出所属工作区：延迟 flush 不得再写入它。</summary>
+    private static bool IsRuntimeUnregistered(SessionRuntime runtime) =>
+        runtime.RowsDetached || (runtime.Workspace is { } owner && !owner.Sessions.Contains(runtime));
+
+    private bool IsUnreadVisible(TranscriptRow row) =>
+        !row.IsAbsorbed && (_host.ShowThinking || row is not ThoughtRow);
+
+    internal int UnreadPendingCountForTest => _unreadPending.Count;
+
+    private void TrackUnreadPending(TranscriptRow row, SessionRuntime runtime)
+    {
+        if (row.IsAbsorbed || row is not IStreamingRow) return;
+        if (!_unreadPending.TryAdd(row, runtime)) return;
+        _unreadPendingOrder.AddLast(row);
+        if (_unreadPendingOrder.Count <= MaxUnreadPending) return;
+        var oldest = _unreadPendingOrder.First!.Value;
+        _unreadPendingOrder.RemoveFirst();
+        _unreadPending.Remove(oldest);
+        // 淘汰后标记已计：该行续写不再被当作待补计行，永久跳过。
+        oldest.UnreadCounted = true;
+    }
+
+    private void ForgetUnreadPending(TranscriptRow row)
+    {
+        if (!_unreadPending.Remove(row)) return;
+        _unreadPendingOrder.Remove(row);
+    }
+
+    /// <summary>思考行被吸收时同步移除未读待补计条目（非 UI 线程投递回 UI）。</summary>
+    internal void ForgetUnreadPendingRow(TranscriptRow row)
+    {
+        if (!_host.Ui.CheckAccess())
+        {
+            try
+            {
+                _host.Ui.Post(() => ForgetUnreadPending(row));
+            }
+            catch (Exception)
+            {
+                // 调度器不可用（窗口关闭）：降级直接清，且不让异常从 DetachRows 冒出。
+                ForgetUnreadPending(row);
+            }
+            return;
+        }
+        ForgetUnreadPending(row);
+    }
+
+    /// <summary>会话切换 / 释放 / 摘行时按 owner 清掉未读待补计条目（非 UI 线程投递回 UI）。</summary>
+    internal void ForgetUnreadPendingFor(SessionRuntime runtime)
+    {
+        if (!_host.Ui.CheckAccess())
+        {
+            try
+            {
+                _host.Ui.Post(() =>
+                {
+                    // 目标运行时已重新成为当前会话：晚到的清理不再动它的待补计条目。
+                    if (ReferenceEquals(_host.ActiveSession, runtime)) return;
+                    ForgetUnreadPendingForCore(runtime);
+                });
+            }
+            catch (Exception)
+            {
+                ForgetUnreadPendingForCore(runtime);
+            }
+            return;
+        }
+        ForgetUnreadPendingForCore(runtime);
+    }
+
+    private void ForgetUnreadPendingForCore(SessionRuntime runtime)
+    {
+        if (_unreadPending.Count == 0) return;
+        List<TranscriptRow>? stale = null;
+        foreach (var pair in _unreadPending)
+            if (ReferenceEquals(pair.Value, runtime)) (stale ??= []).Add(pair.Key);
+        if (stale is null) return;
+        foreach (var row in stale)
+        {
+            _unreadPending.Remove(row);
+            _unreadPendingOrder.Remove(row);
+        }
+    }
+
+    /// <summary>会话切换后只保留当前 owner 的待补计条目，其余一并清掉。</summary>
+    internal void ForgetUnreadPendingExcept(SessionRuntime? active)
+    {
+        if (!_host.Ui.CheckAccess())
+        {
+            try
+            {
+                _host.Ui.Post(() =>
+                {
+                    // 目标已不是当前会话（期间又切走）：不按旧目标误清别的会话的待补计条目。
+                    if (!ReferenceEquals(_host.ActiveSession, active)) return;
+                    ForgetUnreadPendingExceptCore(active);
+                });
+            }
+            catch (Exception)
+            {
+                ForgetUnreadPendingExceptCore(active);
+            }
+            return;
+        }
+        ForgetUnreadPendingExceptCore(active);
+    }
+
+    private void ForgetUnreadPendingExceptCore(SessionRuntime? active)
+    {
+        if (_unreadPending.Count == 0) return;
+        List<TranscriptRow>? stale = null;
+        foreach (var pair in _unreadPending)
+            if (!ReferenceEquals(pair.Value, active)) (stale ??= []).Add(pair.Key);
+        if (stale is null) return;
+        foreach (var row in stale)
+        {
+            _unreadPending.Remove(row);
+            _unreadPendingOrder.Remove(row);
+        }
+    }
+
+    private void ClearUnreadPending()
+    {
+        _unreadPending.Clear();
+        _unreadPendingOrder.Clear();
+    }
+
+    /// <summary>Add 批次落显示后记未读：离底按可见行计并标已计；贴底只登记「已 Add 未计」待续写补计。</summary>
+    private void NoteAddedRowsForUnread(SessionRuntime runtime, IReadOnlyList<TranscriptRow> rows)
+    {
+        if (AtBottom)
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (!IsUnreadVisible(row))
+                {
+                    ForgetUnreadPending(row);
+                    continue;
+                }
+                TrackUnreadPending(row, runtime);
+            }
+            return;
+        }
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            ForgetUnreadPending(row);
+            if (IsUnreadVisible(row)) row.UnreadCounted = true;
+        }
+    }
+
+    /// <summary>丢弃属于指定运行时的合并尾追加（会话释放 / 终结前可跨线程同步调用）。</summary>
+    internal void DiscardPendingAppends(SessionRuntime runtime)
+    {
+        lock (_pendingAppendSync)
+        {
+            if (!ReferenceEquals(_pendingAppendRuntime, runtime)) return;
+            _pendingAppendRuntime = null;
+            _pendingAppendBaseCount = 0;
+            _pendingAppends.Clear();
+            _appendFlushQueued = false;
+        }
     }
 
     private void AppendFullNormalize(IList<TranscriptRow> display, SessionRuntime? runtime)
@@ -847,8 +1229,11 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         }
     }
 
-    /// <summary>清空渲染窗口前统一释放批行：Reset / 重建直接丢集合，漏掉 Dispose 会留下事件订阅。</summary>
-    private static void DisposeDisplayRows(IEnumerable<TranscriptRow> rows)
+    /// <summary>
+    /// 清空渲染窗口前统一释放批行与截断组（Reset / 重建 / 会话释放共用）：
+    /// 直接丢集合会漏掉 Dispose / Detach，留下订阅与成员引用。
+    /// </summary>
+    internal static void ReleaseDisplayRows(IEnumerable<TranscriptRow> rows)
     {
         foreach (var row in rows) ReleaseDisplayRow(row, permanent: true);
     }
@@ -906,6 +1291,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>按当前窗口起点重建渲染窗口（回放收尾时重算首屏窗口，折叠 / 字号变化时沿用起点）。</summary>
     public void RebuildDisplayWindow(SessionRuntime runtime)
     {
+        FlushPendingAppends();
         RebuildDisplay(runtime);
         // 索引未覆盖读页游标时横幅只报下界：后台建好后刷新一次（每个会话源只挂一次）。
         if (runtime.Transcript is { } log && !log.IsIndexed(runtime.TranscriptCursor) &&
@@ -961,6 +1347,9 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// </summary>
     internal void RebuildDisplay(SessionRuntime runtime)
     {
+        FlushPendingAppends();
+        if (ReferenceEquals(runtime, _host.ActiveSession)) ClearUnreadPending();
+        else ForgetUnreadPendingFor(runtime);
         var start = runtime.RowWindowStart;
         if (start < 0)
         {
@@ -1011,6 +1400,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// </summary>
     internal async Task<bool> LoadEarlierForAsync(SessionRuntime runtime)
     {
+        FlushPendingAppends();
         if (runtime.Replaying) return false;
         var requireActive = ReferenceEquals(runtime, _host.ActiveSession);
         var display = runtime.DisplayRows;
@@ -1354,6 +1744,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     [RelayCommand]
     private void ToggleAllThinking()
     {
+        FlushPendingAppends();
         if (_host.ActiveSession is not { } runtime) return;
         var thinking = runtime.Rows.OfType<ThoughtRow>().ToList();
 
@@ -1383,6 +1774,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>Shift+E：Grok 的 ToggleExpandAll（所有可折叠行一起展开 / 收起）。</summary>
     public void SetAllFolds(bool expand)
     {
+        FlushPendingAppends();
         if (_host.ActiveSession is not { Replaying: false } runtime) return;
         var mode = expand ? FoldMode.Expanded : FoldMode.Collapsed;
         // Grok 的 expand_all / collapse_all 都清 expanded_groups：整会话切换后组从折叠态重新开始。
@@ -1399,6 +1791,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>折叠状态变化后重整会话流：工具与已完成思考归并到同一条组头。</summary>
     public void NormalizeDisplayRuns()
     {
+        FlushPendingAppends();
         if (_host.ActiveSession is not { Replaying: false } runtime) return;
         var display = runtime.DisplayRows;
         NormalizeDisplayRuns(display, runtime);
@@ -1426,6 +1819,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     /// <summary>休眠释放会话流后丢掉归一快照对行对象的引用：否则正文被快照拖住，托管堆不下降。</summary>
     public void ForgetDisplaySnapshot(SessionRuntime runtime)
     {
+        ForgetUnreadPendingFor(runtime);
         if (!ReferenceEquals(runtime, _displaySnapshotRuntime)) return;
         _displaySnapshotRuntime = null;
         _displaySnapshotRows.Clear();

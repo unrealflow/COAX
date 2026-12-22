@@ -147,7 +147,7 @@ public sealed class B4bDesignTokenTests
             Read("desktop", "Coax.Desktop", "Views", "MainWindow.FlyoutLayout.cs"));
         Assert.Contains("MotionPolicy.Changed += OnMotionPolicyChanged;", lifecycle);
         Assert.Contains("MotionPolicy.Changed -= OnMotionPolicyChanged;", lifecycle);
-        Assert.Contains("AccessibilityNames.Apply(this);", lifecycle);
+        Assert.Contains("AccessibilityNames.ApplyNames(this);", lifecycle);
         Assert.Contains("AccessibilityNames.Apply(this)", Read("desktop", "Coax.Desktop", "Views", "FileViewerPanel.axaml.cs"));
         Assert.Contains("AccessibilityNames.Apply(ResultsList)", Read("desktop", "Coax.Desktop", "Views", "QuickOpenView.axaml.cs"));
     }

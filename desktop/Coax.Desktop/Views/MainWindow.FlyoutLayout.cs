@@ -37,18 +37,25 @@ public partial class MainWindow : Window
     private void InflateOverlays()
     {
         if (_vm is null) return;
-        if (this.FindControl<ContentControl>("OverlayHost") is not { } host || host.Content is not null) return;
+        var clock = Stopwatch.StartNew();
+        if (this.FindControl<ContentControl>("OverlayHost") is not { } host || host.Content is not null)
+        {
+            RecordSettingsOpenInflate(0, 0, clock.Elapsed.TotalMilliseconds);
+            return;
+        }
         // 这一拍要实例化整条覆盖层（命令面板 / 设置 / 历史 / 主题菜单）。它落在揭幕之后，
         // 单段耗时一旦长起来就是「刚能操作时卡一下」的来源，所以分段记进 trace。
-        var clock = Stopwatch.StartNew();
         host.Content = _vm;
         var inflated = clock.Elapsed.TotalMilliseconds;
         // 浮层定位挂在它们自己的 IsVisible 上，实例化后才找得到这些控件。
         HookFlyouts();
-        // G7：图标钮的可读名从 ToolTip 补齐（浮层里的按钮也在这一拍一起补）。
-        AccessibilityNames.Apply(this);
+        var hooked = clock.Elapsed.TotalMilliseconds;
+        // G7：浮层里的按钮名延到本帧渲染之后补，首开不再同步扫整棵树。
+        ScheduleAccessibilityNames();
 
-        StartTrace.Mark($"overlays.loaded inflate={inflated:0.0} total={clock.Elapsed.TotalMilliseconds:0.0}");
+        var total = clock.Elapsed.TotalMilliseconds;
+        StartTrace.Mark($"overlays.loaded inflate={inflated:0.0} total={total:0.0}");
+        RecordSettingsOpenInflate(inflated, hooked - inflated, total);
     }
 
 
@@ -249,6 +256,7 @@ public partial class MainWindow : Window
             || _vm.LeaderPanelOpen)
             PlaceFlyouts();
         if (_vm.ContextPanelOpen) PlaceContextPanel();
+        OnSettingsDeferredLayoutUpdated();
     }
 
     private TranscriptVirtualizingPanel? _transcriptPanel;
@@ -709,12 +717,25 @@ public partial class MainWindow : Window
     // 换主题时把新的工作台主题包挂到面板上（nx 改 `theme.workersUiTheme` 后 Workers 面板整体换色）。
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // 字体 / 主题版本变化后设置卡高度缓存失效，未挂卡占位按新度量重算。
+        if (e.PropertyName is nameof(MainWindowViewModel.UiFont)
+            or nameof(MainWindowViewModel.ChatFontSize)
+            or nameof(MainWindowViewModel.InputFontSize)
+            or nameof(MainWindowViewModel.ChromeFontSize)
+            or nameof(MainWindowViewModel.MonoFontSize)
+            or nameof(MainWindowViewModel.ThoughtFontSize))
+            InvalidateSettingsDeferredHeights();
+
         // X-10：切会话后 DisplayRows 换实例，重新挂行集合的名称补全订阅。
         if (e.PropertyName is nameof(MainWindowViewModel.DisplayRows))
         {
             HookDisplayRows();
             return;
         }
+
+        // 设置打开路径分段计时（仅诊断，不改行为）：先复位，再让 InflateOverlays / band 等写值。
+        if (e.PropertyName is nameof(MainWindowViewModel.SettingsOpen))
+            BeginSettingsOpenProbe();
 
         // 覆盖层整带按需装载：任一浮层 / 锚定弹层要打开时先实例化模板，再走下面的定位与布局。
         // 启动不再预装这 660 行隐藏 XAML，真实会话回放的常驻与峰值都少一段。
@@ -733,6 +754,12 @@ public partial class MainWindow : Window
         {
             InflateOverlays();
         }
+        if (e.PropertyName is nameof(MainWindowViewModel.SettingsOpen))
+            OnSettingsDeferredOpenChanged();
+        else if (e.PropertyName is nameof(MainWindowViewModel.SettingsFilter))
+            OnSettingsDeferredFilterChanged();
+        else if (e.PropertyName is nameof(MainWindowViewModel.DiagnosticsExpanded))
+            OnSettingsDeferredDiagnosticsChanged();
 
         // 两枚锚定浮层的定位见 `HookFlyouts`（挂在浮层自己的 IsVisible 上）。这里只作兜底：
         // 两个标志都开着时再翻一次 VM 属性（例如切换标签页重建可视树），兜底会补齐 Margin。
@@ -1528,7 +1555,10 @@ public partial class MainWindow : Window
         if (_scroll is null) return;
         // 离场会话的 AtBottom 已被 ActivateSession 换成目标会话的，偏移也只能在这里补存。
         if (_scrollOwner is { } leaving && !ReferenceEquals(leaving, runtime))
+        {
             leaving.ScrollOffset = _scroll.Offset.Y;
+            _vm?.Stream.ForgetUnreadPendingFor(leaving);
+        }
         _scrollOwner = runtime;
         _transcriptSelection?.Clear();
         // 换会话先隐藏上一条会话的粘性提示头，滚动恢复后再按新视口重算。

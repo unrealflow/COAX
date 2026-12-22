@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
@@ -38,6 +39,28 @@ public sealed class SessionRuntimeTrimTests
 
         public Task<T> InvokeAsync<T>(Func<Task<T>> action, UiDispatchPriority priority = UiDispatchPriority.Normal)
             => action();
+    }
+
+    /// <summary>调度器不可用：非 UI + InvokeAsync 抛异常，模拟窗口关闭后的收尾。</summary>
+    private sealed class FailingUiDispatcher : IUiDispatcher
+    {
+        public bool CheckAccess() => false;
+
+        public void Post(Action action, UiDispatchPriority priority = UiDispatchPriority.Normal)
+        {
+        }
+
+        public Task InvokeAsync(Action action, UiDispatchPriority priority = UiDispatchPriority.Normal) =>
+            Task.FromException(new InvalidOperationException("ui closed"));
+
+        public Task InvokeAsync(Func<Task> action, UiDispatchPriority priority = UiDispatchPriority.Normal) =>
+            Task.FromException(new InvalidOperationException("ui closed"));
+
+        public Task<T> InvokeAsync<T>(Func<T> action, UiDispatchPriority priority = UiDispatchPriority.Normal) =>
+            Task.FromException<T>(new InvalidOperationException("ui closed"));
+
+        public Task<T> InvokeAsync<T>(Func<Task<T>> action, UiDispatchPriority priority = UiDispatchPriority.Normal) =>
+            Task.FromException<T>(new InvalidOperationException("ui closed"));
     }
 
     private static SessionRuntime CreateRuntime(long standaloneBudget = 0)
@@ -84,6 +107,46 @@ public sealed class SessionRuntimeTrimTests
         Assert.All(events, action => Assert.Equal(NotifyCollectionChangedAction.Remove, action));
         Assert.DoesNotContain(NotifyCollectionChangedAction.Reset, events);
         Assert.Equal("row-0400", ((AssistantRow)runtime.Rows[0]).Text);
+    }
+
+    [Fact]
+    public void AddRows_Batch_Single_Add_Notification()
+    {
+        var runtime = CreateRuntime();
+        var events = new List<NotifyCollectionChangedEventArgs>();
+        runtime.Rows.CollectionChanged += (_, e) => events.Add(e);
+
+        runtime.AddRows(
+        [
+            new AssistantRow("批量 a"),
+            new AssistantRow("批量 b"),
+            new AssistantRow("批量 c"),
+        ]);
+
+        Assert.Equal(3, runtime.Rows.Count);
+        var e = Assert.Single(events);
+        Assert.Equal(NotifyCollectionChangedAction.Add, e.Action);
+        Assert.Equal(0, e.NewStartingIndex);
+        Assert.NotNull(e.NewItems);
+        Assert.Equal(3, e.NewItems!.Count);
+        Assert.Equal(runtime.Rows.Sum(r => (long)r.EstimatedChars), runtime.RowChars);
+    }
+
+    [Fact]
+    public void AddRows_Ends_Streaming_Previous_And_Intermediate_Rows()
+    {
+        var runtime = CreateRuntime();
+        var first = new AssistantRow("前缀");
+        first.AppendStreaming("后续");
+        var second = new AssistantRow("范围前");
+        second.AppendStreaming("半句");
+        runtime.Rows.Add(first);
+
+        // 新范围插在流式行之后：前一行结束流式；范围内流式行被后一行结束时也要落盘。
+        runtime.AddRows([second, new AssistantRow("尾部")]);
+
+        Assert.Equal("前缀后续", first.Text);
+        Assert.Equal("范围前半句", second.Text);
     }
 
     [Fact]
@@ -195,5 +258,154 @@ public sealed class SessionRuntimeTrimTests
         ample.EnforceRowBudget(force: true);
         Assert.Equal(1600, ample.Rows.Count);
         Assert.Equal(0, ample.TrimToBytesPassesForTest);
+    }
+
+    [Fact]
+    public void TrimToCore_FlushesPendingBeforeTrimming()
+    {
+        var runtime = CreateRuntime();
+        AddAssistantRows(runtime, 1700);
+        var events = new List<string>();
+        runtime.FlushPendingRowAppends = () => events.Add("flush");
+        runtime.Rows.CollectionChanged += (_, e) =>
+        {
+            if (e.Action == NotifyCollectionChangedAction.Remove) events.Add("remove");
+        };
+
+        runtime.EnforceRowBudget(force: true);
+
+        Assert.Equal(1600, runtime.Rows.Count);
+        Assert.NotEmpty(events);
+        Assert.Equal("flush", events[0]);
+    }
+
+    [Fact]
+    public void ReleaseRowsForDispose_ClearsRowsAndDisplay()
+    {
+        var runtime = CreateRuntime();
+        AddAssistantRows(runtime, 10);
+        runtime.DisplayRows.Add(runtime.Rows[0]);
+        runtime.DetachRows();
+
+        runtime.ReleaseRowsForDispose();
+
+        Assert.Empty(runtime.Rows);
+        Assert.Empty(runtime.DisplayRows);
+        Assert.Equal(0, runtime.RowChars);
+        Assert.Equal(0, runtime.RowWindowStart);
+        Assert.False(runtime.RowWindowPinned);
+    }
+
+    [Fact]
+    public void ReleaseRowsForDispose_ClearsCallbacks_AndReleasesDisplayRows()
+    {
+        var runtime = CreateRuntime();
+        var discardCalls = 0;
+        var flushCalls = 0;
+        runtime.DiscardPendingRowAppends = () => discardCalls++;
+        runtime.FlushPendingRowAppends = () => flushCalls++;
+        AddAssistantRows(runtime, 2);
+        var truncation = new TruncationRow();
+        truncation.Items.Add(new ToolRow("call-1", "edit", "edit", "编辑 a.cs"));
+        runtime.DisplayRows.Add(truncation);
+        runtime.DisplayRows.Add(new AssistantRow("display"));
+
+        // 不先 DetachRows：直接释放也要清回调，并走显示行释放口（截断组 Detach 清成员）。
+        runtime.ReleaseRowsForDispose();
+
+        Assert.Equal(1, discardCalls);
+        Assert.Equal(0, flushCalls);
+        Assert.Null(runtime.FlushPendingRowAppends);
+        Assert.Null(runtime.DiscardPendingRowAppends);
+        Assert.Empty(runtime.DisplayRows);
+        Assert.Empty(truncation.Items);
+        Assert.Empty(truncation.Lines);
+    }
+
+    [Fact]
+    public void ReleaseTranscriptForReclaim_ClearsCallbacks_Like_Dispose()
+    {
+        var runtime = CreateRuntime();
+        var discardCalls = 0;
+        var flushCalls = 0;
+        var forgetCalls = 0;
+        var forgetRowCalls = 0;
+        runtime.DiscardPendingRowAppends = () => discardCalls++;
+        runtime.FlushPendingRowAppends = () => flushCalls++;
+        runtime.ForgetUnreadPending = () => forgetCalls++;
+        runtime.ForgetUnreadPendingRow = _ => forgetRowCalls++;
+        AddAssistantRows(runtime, 2);
+
+        runtime.ReleaseTranscriptForReclaim();
+
+        Assert.Equal(1, discardCalls);
+        Assert.Equal(0, flushCalls);
+        Assert.Equal(1, forgetCalls);
+        Assert.Equal(0, forgetRowCalls);
+        Assert.Null(runtime.FlushPendingRowAppends);
+        Assert.Null(runtime.DiscardPendingRowAppends);
+        Assert.Null(runtime.ForgetUnreadPending);
+        Assert.Null(runtime.ForgetUnreadPendingRow);
+        Assert.Empty(runtime.Rows);
+
+        var disposeForget = 0;
+        var disposeRuntime = CreateRuntime();
+        disposeRuntime.ForgetUnreadPending = () => disposeForget++;
+        AddAssistantRows(disposeRuntime, 1);
+        disposeRuntime.ReleaseRowsForDispose();
+        Assert.Equal(1, disposeForget);
+    }
+
+    [Fact]
+    public async Task DetachRowsAndResetTranscriptAsync_OffUi_FallsBack_When_Dispatcher_Unavailable()
+    {
+        var runtime = new SessionRuntime(new FailingUiDispatcher())
+        {
+            LocalId = "failing-ui",
+            Session = null!,
+        };
+        AddAssistantRows(runtime, 3);
+        var forgetCalls = 0;
+        runtime.ForgetUnreadPending = () => forgetCalls++;
+        runtime.TranscriptCursor = 42;
+
+        await runtime.DetachRowsAndResetTranscriptAsync();
+
+        Assert.True(runtime.RowsDetached);
+        Assert.Equal(3, runtime.Rows.Count);
+        Assert.Equal(0, runtime.TranscriptCursor);
+        Assert.Equal(1, forgetCalls);
+        Assert.Null(runtime.ForgetUnreadPending);
+        Assert.Null(runtime.ForgetUnreadPendingRow);
+    }
+
+    [Fact]
+    public void DropAbsorbedThought_Invokes_Forget_And_Detach_Clears_Pending()
+    {
+        var runtime = CreateRuntime();
+        var owner = new ThoughtRow("主", timed: false);
+        var absorbed = new ThoughtRow("被吸收", timed: false);
+        runtime.Rows.Add(owner);
+        runtime.Rows.Add(absorbed);
+        var forgotten = new List<TranscriptRow>();
+        runtime.ForgetUnreadPendingRow = forgotten.Add;
+        runtime.SuspendAbsorbedRemoval = true;
+        runtime.DropAbsorbedThought(absorbed, owner);
+        Assert.Contains(absorbed, forgotten);
+        Assert.Contains(absorbed, runtime.Rows);
+
+        // 摘行清掉待摘除队列并置空四个回调；之后即使恢复挂起标记也不会再动行集合，同步门拒绝写入。
+        runtime.FlushPendingRowAppends = () => { };
+        runtime.DiscardPendingRowAppends = () => { };
+        runtime.ForgetUnreadPending = () => { };
+        runtime.DetachRows();
+        Assert.Null(runtime.FlushPendingRowAppends);
+        Assert.Null(runtime.DiscardPendingRowAppends);
+        Assert.Null(runtime.ForgetUnreadPending);
+        Assert.Null(runtime.ForgetUnreadPendingRow);
+        runtime.SuspendAbsorbedRemoval = false;
+        runtime.FlushAbsorbedRemovals();
+        Assert.Contains(absorbed, runtime.Rows);
+        Assert.False(runtime.TryWriteRows(() => true, () => throw new InvalidOperationException("不应写入")));
     }
 }

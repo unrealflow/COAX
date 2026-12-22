@@ -36,8 +36,16 @@ public static class AccessibilityNames
         return true;
     }
 
-    /// <summary>把树里所有可见、无名的交互控件补上名字，返回（补了几条，仍缺名的按钮）。</summary>
+    /// <summary>完整入口：补可读名后同步分配 AutomationId（探针与显式调用用）。</summary>
     public static (int Named, IReadOnlyList<string> Missing) Apply(Visual root)
+    {
+        var result = ApplyNames(root);
+        Coverage(root);
+        return result;
+    }
+
+    /// <summary>把树里所有可见、无名的交互控件补上名字，返回（补了几条，仍缺名的按钮）。</summary>
+    public static (int Named, IReadOnlyList<string> Missing) ApplyNames(Visual root)
     {
         var named = 0;
         var missing = new List<string>();
@@ -74,8 +82,6 @@ public static class AccessibilityNames
             // 只画图标又没 tooltip 的按钮：读屏会当成无名按钮，列出来供补文案。
             if (control is Button) missing.Add(Describe(control));
         }
-        // UI remote surface: every visible interactive control needs a stable AutomationId.
-        Coverage(root);
         return (named, missing);
     }
 

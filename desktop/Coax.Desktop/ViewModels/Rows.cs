@@ -72,6 +72,9 @@ public abstract partial class TranscriptRow : ObservableObject
     /// </summary>
     public bool IsAbsorbed { get; set; }
 
+    /// <summary>本行是否已计入未读（Add 计入或续写补计）：已计行后续续写不再重复计。</summary>
+    internal bool UnreadCounted { get; set; }
+
     /// <summary>行被会话流丢弃时释放部署在行上的图片（G4：此前没有释放路径）。</summary>
     public virtual void Dispose()
     {

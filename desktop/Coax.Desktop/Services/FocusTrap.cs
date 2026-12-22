@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -32,6 +34,20 @@ public static class FocusTrap
 
     private static readonly ConditionalWeakTable<Control, Trap> Traps = new();
 
+    /// <summary>最近一次 Enter 同步段耗时（ms）：ApplyNames 与 post Coverage 的同步部分，仅诊断用。</summary>
+    internal static double LastEnterNamesMs { get; private set; }
+
+    internal static double LastEnterCoveragePostMs { get; private set; }
+
+    internal static long LastEnterTicks { get; private set; }
+
+    internal static void ResetEnterDiagnostics()
+    {
+        LastEnterNamesMs = 0;
+        LastEnterCoveragePostMs = 0;
+        LastEnterTicks = 0;
+    }
+
     private static void OnEnabledChanged(Control control, AvaloniaPropertyChangedEventArgs args)
     {
         if (args.NewValue is true)
@@ -57,6 +73,7 @@ public static class FocusTrap
         private readonly Control _root;
         private IInputElement? _previous;
         private bool _trapped;
+        private int _coverageQueued;
 
         public Trap(Control root)
         {
@@ -86,8 +103,22 @@ public static class FocusTrap
         {
             if (_trapped) return;
             _trapped = true;
-            // 浮层内容首帧才物化：每次进入时补一遍可读名。
-            AccessibilityNames.Apply(_root);
+            // 浮层内容首帧才物化：名称同步补，AutomationId 覆盖延到本帧渲染之后。
+            var clock = Stopwatch.StartNew();
+            AccessibilityNames.ApplyNames(_root);
+            LastEnterNamesMs = clock.Elapsed.TotalMilliseconds;
+            clock.Restart();
+            if (Interlocked.Exchange(ref _coverageQueued, 1) == 0)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    Volatile.Write(ref _coverageQueued, 0);
+                    AccessibilityNames.Coverage(_root);
+                }, DispatcherPriority.Background);
+            }
+            LastEnterCoveragePostMs = clock.Elapsed.TotalMilliseconds;
+            LastEnterTicks = Stopwatch.GetTimestamp();
+            StartTrace.Mark($"focus.trap.enter root={_root.Name ?? _root.GetType().Name} names={LastEnterNamesMs:0.0} cov={LastEnterCoveragePostMs:0.0}");
             var manager = TopLevel.GetTopLevel(_root)?.FocusManager;
             _previous = manager?.GetFocusedElement();
             // 浮层刚显示时子控件还没排好版：等一拍再送焦点。

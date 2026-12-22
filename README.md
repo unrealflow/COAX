@@ -43,6 +43,18 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 `build.ps1`；默认后台启动并打印 `STARTED pid=…`，加 `-Wait` 前台等待且退出码即应用退出码。
 `run.ps1 -Shot <dir> -ShotExit -Wait` 末行给出取证读数 `SHOT <dir>  png=…  err-bytes=…`（判据为 `exit=0` 与 `err-bytes=0`，png 张数仅打印；探针构建 2026-12-20 实测 `png=115`）。`-Shot` 会自动以探针构建（`-Probe`，未显式给 `-OutDir` 时产物落 `artifacts\probe\bin`）运行取证链路；`-NoBuild` 或显式 `-OutDir` 时所用产物须已是探针构建，否则以 `SHOT-NEEDS-PROBE` 退出码 2 快速失败（生产构建收到 `--shot*` 同样快速失败）。
 
+## 环境变量（渲染与取证）
+
+| 变量 | 取值 / 默认 | 含义 |
+|---|---|---|
+| `COAX_RENDER` | `angle`（默认，未设置 / 未知同此）、`gpu`、`vulkan`、`wgl`、`software` | 渲染后端。`angle` / `gpu` 用 ANGLE（`AngleEgl`）优先、失败按顺序回退 `Software`；`vulkan` / `wgl` 同理；`software` 仅用 Skia CPU 软件光栅（可选低内存模式：同构建实测约省 95 MB 专用提交、GPU 占用 0、线程数 173→37，但 `diff-5k` 探针两项滚动指标超阈值，不作为默认） |
+| `COAX_COMPOSE` | `redirection`、`dxgi`、`direct`，未设置 / 未知用 `WinUIComposition` 优先并回退 `RedirectionSurface` | 合成模式 |
+| `COAX_RENDERDOC_DIR` | 目录路径（默认未设置） | 设置后启用 RenderDoc 抓帧轮询：向该目录写 `trigger` 文件（空 / `1` / `trigger`、`multi N`、`start` / `end`、`discard`），协议与脚本见 `scripts/renderdoc/README.md` |
+| `COAX_PROBE_PERF` | `1` 开启（配合 `COAX_PROBE_FAST=0`） | 跑 `72-perf-scenes` PerfProbe 场景并输出耗时 / 分配 / GC 读数 |
+| `COAX_PROBE_FAST` | `1` 快探针档 | 跳过截图 / 布局树 / 样式转储，只跑采样与断言 |
+
+默认渲染后端的实测与决策记录见 `docs/design/done/2026-12-23-gpu-render-perf-optimization.md`。
+
 ## 构建与验证
 
 ```powershell

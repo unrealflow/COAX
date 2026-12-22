@@ -24,9 +24,16 @@ public sealed partial class ShellTheme : ObservableObject
     /// <summary>UI 调度边界（组合根可替换；默认 Avalonia 实现）。</summary>
     public static IUiDispatcher Ui { get; set; } = UiDefaults.Ui;
 
+    /// <summary>主题色板 / 壁纸落定后的同步回调（UI 线程）：设置高度缓存等旁路在这里失效。</summary>
+    public event Action? ThemeApplied;
+
     private ShellTheme() { }
 
     public ObservableCollection<string> ThemePacks { get; } = [];
+
+    /// <summary>主题应用版本：每次色板落定递增，供字体 / 高度缓存等旁路感知。</summary>
+    [ObservableProperty]
+    private int _applyVersion;
 
     [ObservableProperty]
     private string _themeTitle = "Coax";
@@ -137,7 +144,8 @@ public sealed partial class ShellTheme : ObservableObject
     private static readonly Dictionary<string, Bitmap> WallpaperCache = new(StringComparer.OrdinalIgnoreCase);
     // 键按最近使用排序：反复换主题时壁纸路径会越攒越多，进程级字典必须有界。
     private static readonly List<string> WallpaperOrder = [];
-    private const int WallpaperCacheLimit = 3;
+    private const int WallpaperCacheLimit = 2;
+    private readonly HashSet<Bitmap> _wallpaperRetired = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// 探针：把一张真实壁纸同时贴到会话区与主区（只在内存里生效，不写设置 / 主题包）。
@@ -164,6 +172,8 @@ public sealed partial class ShellTheme : ObservableObject
         WorkersWallpaperOpacity = WallpaperOpacity;
         ApplyChatWallpaper(null);
         ApplyWorkersWallpaper(null);
+        // 两侧都清空后再按当前无壁纸状态修剪一次缓存。
+        TrimWallpaperCache(keepPath: null);
     }
 
     /// <summary>
@@ -345,10 +355,63 @@ public sealed partial class ShellTheme : ObservableObject
             // 终端只出现在右栏：默认字色跟工作台主题包（第二主题）的前景，而不是窗口级那份。
             TerminalThemeDefaults.SetForeground(UiColor.FromColor(frame.WorkersPalette.Text));
             frame.Adopted = true;
+            ApplyVersion++;
+            RaiseThemeApplied();
             announce?.Invoke(frame.Log);
         }
-        if (defer) Ui.Post(Apply);
-        else Apply();
+        if (defer)
+        {
+            try
+            {
+                Ui.Post(Apply);
+            }
+            catch (Exception)
+            {
+                // 调度器不可用（关闭中）：同步尝试一次，避免主题应用被中断。
+                Apply();
+            }
+        }
+        else
+        {
+            Apply();
+        }
+    }
+
+    /// <summary>主题落定通知：非 UI 线程经 Ui.Post 投递；逐个订阅者隔离异常，不影响 announce。</summary>
+    private void RaiseThemeApplied()
+    {
+        var handlers = ThemeApplied;
+        if (handlers is null) return;
+        if (!Ui.CheckAccess())
+        {
+            try
+            {
+                Ui.Post(() => NotifyThemeSubscribers(handlers));
+                return;
+            }
+            catch (Exception)
+            {
+                // 调度器不可用：退回当前线程同步通知，仍然逐个隔离。
+            }
+        }
+        NotifyThemeSubscribers(handlers);
+    }
+
+    /// <summary>测试缝：逐个通知主题订阅者，单个异常不中断其余订阅者。</summary>
+    internal static void NotifyThemeSubscribers(Action? handlers)
+    {
+        if (handlers is null) return;
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action)handler)();
+            }
+            catch (Exception ex)
+            {
+                StartTrace.Mark($"theme.applied.subscriber.fail {ex.GetType().Name}");
+            }
+        }
     }
 
     private static IResourceDictionary BuildWorkersResources(CoaxPalette workersPalette)
@@ -455,6 +518,7 @@ public sealed partial class ShellTheme : ObservableObject
     // 解码结果按路径进进程级缓存：切工作区不新建主题对象，壁纸还是同一张图，不该再解一遍。
     private int _chatWallpaperGeneration;
     private int _workersWallpaperGeneration;
+    private string? _workersWallpaperPath;
 
     private void ApplyChatWallpaper(string? path)
     {
@@ -462,21 +526,29 @@ public sealed partial class ShellTheme : ObservableObject
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             Wallpaper = null;
+            UpdateChatWallpaperGeometry(_wallpaperViewport);
+            TrimWallpaperCache(keepPath: null);
             return;
         }
         if (CachedWallpaper(path) is { } cached)
         {
             Wallpaper = cached;
             UpdateChatWallpaperGeometry(_wallpaperViewport);
+            TrimWallpaperCache(keepPath: path);
             return;
         }
         _ = DecodeWallpaperAsync(path, bitmap =>
         {
-            // 缓存位图整进程共用，这里不 Dispose；换主题时旧位图仍有别的窗口在引用。
+            if (generation != _chatWallpaperGeneration)
+            {
+                // 过期解码结果不入缓存 / 不贴壁纸，但仍按当前壁纸修剪一次缓存。
+                TrimWallpaperCache(keepPath: WallpaperPath);
+                return;
+            }
             if (bitmap is not null) CacheWallpaper(path, bitmap);
-            if (generation != _chatWallpaperGeneration) return;
             Wallpaper = bitmap;
             UpdateChatWallpaperGeometry(_wallpaperViewport);
+            TrimWallpaperCache(keepPath: bitmap is null ? null : path);
             StartTrace.Mark("wallpaper.chat.decoded");
         });
     }
@@ -484,23 +556,33 @@ public sealed partial class ShellTheme : ObservableObject
     private void ApplyWorkersWallpaper(string? path)
     {
         var generation = ++_workersWallpaperGeneration;
+        _workersWallpaperPath = path;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             WorkersWallpaper = null;
+            UpdateMainWallpaperGeometry(_workersViewport);
+            TrimWallpaperCache(keepPath: null);
             return;
         }
         if (CachedWallpaper(path) is { } cached)
         {
             WorkersWallpaper = cached;
             UpdateMainWallpaperGeometry(_workersViewport);
+            TrimWallpaperCache(keepPath: path);
             return;
         }
         _ = DecodeWallpaperAsync(path, bitmap =>
         {
+            if (generation != _workersWallpaperGeneration)
+            {
+                // 过期解码结果不入缓存 / 不贴壁纸，但仍按当前壁纸修剪一次缓存。
+                TrimWallpaperCache(keepPath: _workersWallpaperPath);
+                return;
+            }
             if (bitmap is not null) CacheWallpaper(path, bitmap);
-            if (generation != _workersWallpaperGeneration) return;
             WorkersWallpaper = bitmap;
             UpdateMainWallpaperGeometry(_workersViewport);
+            TrimWallpaperCache(keepPath: bitmap is null ? null : path);
             StartTrace.Mark("wallpaper.workers.decoded");
         });
     }
@@ -514,20 +596,89 @@ public sealed partial class ShellTheme : ObservableObject
         return bitmap;
     }
 
-    /// <summary>
-    /// 写入缓存并淘汰最久未用的条目。淘汰只摘引用、不 Dispose：当前主题或另一层壁纸
-    /// 可能还在画这张位图，释放交给进程退出与 GC。
-    /// </summary>
-    private static void CacheWallpaper(string path, Bitmap bitmap)
+    /// <summary>写入缓存；同路径重复解码时替换旧位图并延后释放旧值。</summary>
+    private void CacheWallpaper(string path, Bitmap bitmap)
     {
+        if (WallpaperCache.TryGetValue(path, out var previous) && !ReferenceEquals(previous, bitmap))
+        {
+            WallpaperOrder.Remove(path);
+            WallpaperCache.Remove(path);
+            RetireWallpaper(previous);
+        }
         WallpaperCache[path] = bitmap;
         WallpaperOrder.Remove(path);
         WallpaperOrder.Add(path);
+        TrimWallpaperCache(keepPath: path);
+    }
+
+    /// <summary>
+    /// 淘汰最久未用且已离场的壁纸：当前两层正在用的与 <paramref name="keepPath"/> 保留，
+    /// 真被淘汰的位图延后一拍释放。
+    /// </summary>
+    private void TrimWallpaperCache(string? keepPath)
+    {
         while (WallpaperOrder.Count > WallpaperCacheLimit)
         {
-            var oldest = WallpaperOrder[0];
-            WallpaperOrder.RemoveAt(0);
-            WallpaperCache.Remove(oldest);
+            var evictIndex = -1;
+            for (var i = 0; i < WallpaperOrder.Count; i++)
+            {
+                var key = WallpaperOrder[i];
+                if (string.Equals(key, keepPath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!WallpaperCache.TryGetValue(key, out var bitmap))
+                {
+                    evictIndex = i;
+                    break;
+                }
+                if (ReferenceEquals(bitmap, Wallpaper) || ReferenceEquals(bitmap, WorkersWallpaper)) continue;
+                evictIndex = i;
+                break;
+            }
+            if (evictIndex < 0) return;
+            var oldest = WallpaperOrder[evictIndex];
+            WallpaperOrder.RemoveAt(evictIndex);
+            if (WallpaperCache.Remove(oldest, out var evicted))
+                RetireWallpaper(evicted);
+        }
+    }
+
+    /// <summary>
+    /// 延后一拍 Dispose：等属性绑定与当前帧替换完成后再释放，避免渲染线程仍采样旧位图；
+    /// 若位图又回到当前壁纸或缓存里则跳过释放。
+    /// </summary>
+    private void RetireWallpaper(Bitmap bitmap)
+    {
+        if (!_wallpaperRetired.Add(bitmap)) return;
+        void Release()
+        {
+            _wallpaperRetired.Remove(bitmap);
+            if (ReferenceEquals(bitmap, Wallpaper) || ReferenceEquals(bitmap, WorkersWallpaper)) return;
+            // 画刷源可能仍绑定在可视树上：取不到当前画刷 / Source 时按仍在引用处理。
+            if (BrushUsesBitmap(WallpaperBrush, bitmap) || BrushUsesBitmap(WorkersWallpaperBrush, bitmap)) return;
+            foreach (var cached in WallpaperCache.Values)
+                if (ReferenceEquals(cached, bitmap)) return;
+            // 无法确认渲染线程 / 绑定已完全脱离时宁可保留不释放，避免画面采样已 Dispose 的位图。
+            bitmap.Dispose();
+        }
+        try
+        {
+            Ui.Post(Release, UiDispatchPriority.Background);
+        }
+        catch (Exception)
+        {
+            // 调度器不可用（关闭中）：保留在延迟列表里不释放，避免中断主题应用。
+        }
+    }
+
+    private static bool BrushUsesBitmap(ImageBrush? brush, Bitmap bitmap)
+    {
+        try
+        {
+            return brush is not null && ReferenceEquals(brush.Source, bitmap);
+        }
+        catch (Exception)
+        {
+            // 画刷状态不可取得：按仍在引用处理，宁可保留不释放。
+            return true;
         }
     }
 

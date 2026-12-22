@@ -77,10 +77,9 @@ public sealed class SessionRuntime
     /// 400 行既覆盖首屏回顾，也让真实会话的私有提交留在 300 MB 以内。</summary>
     public const int MaxRows = Coax.Acp.SessionMemoryBudget.LiveRows;
 
-    /// <summary>切走时保留的行数：后台会话只留最近一段，切回来可继续浏览。
-    /// 与 <see cref="MaxRows"/> 同名同值：超过 400 行本来就会被预算裁掉，1200 只是误导性常量
-    /// （2026-12-03 复核结论，见 docs/design/done/2026-12-03-memory.md）。</summary>
-    public const int InactiveRows = MaxRows;
+    /// <summary>切走时保留的行数：与前台同为 400；受保护前缀（折叠底 / 已展开页）
+    /// 仍由 ProtectedStart 硬承诺，不随该值折回。</summary>
+    public const int InactiveRows = Coax.Acp.SessionMemoryBudget.InactiveRows;
 
     /// <summary>因上限被丢弃的行数（诊断 / 取证）。</summary>
     public int TrimmedRows { get; private set; }
@@ -331,39 +330,92 @@ public sealed class SessionRuntime
 
     /// <summary>
     /// 相邻思考在显示归一里合并后，把被吸收的一行从全量集合摘掉，保证「重建窗口 → 再归一」幂等。
-    /// 事件派发区间内延后到回调之后摘除（集合不允许重入修改），其它路径同步摘除。
+    /// 事件派发或批量归一挂起期间只登记到待摘除列表，事件结束 / flush 末尾统一摘除（不依赖 dispatcher 异步）。
     /// </summary>
     public void DropAbsorbedThought(ThoughtRow absorbed, ThoughtRow owner)
     {
         if (ReferenceEquals(this.ThoughtRow, absorbed)) this.ThoughtRow = owner;
         if (!Rows.Contains(absorbed)) return;
+        if (absorbed.IsAbsorbed) return;
         absorbed.IsAbsorbed = true;
-        // 事件的派发区间里不能改同一个集合（ObservableCollection 会抛重入异常）：
-        // 先挂标记、回调结束后再摘；其它路径直接同步摘除，全量集合立即成为唯一权威。
-        if (!_rows.IsRaisingEvents)
+        // 成功吸收即让会话流丢掉该行的未读待补计条目（调用方可能在归一 / 事件回调里）。
+        ForgetUnreadPendingRow?.Invoke(absorbed);
+        lock (_rowsWriteGate)
         {
-            Rows.Remove(absorbed);
-            return;
+            if (_rowsDetached) return;
+            // 事件的派发区间里不能改同一个集合（ObservableCollection 会抛重入异常）：
+            // 挂起期间先登记，事件结束或集合外由 FlushAbsorbedRemovals 统一摘除。
+            if (!_rows.IsRaisingEvents && !SuspendAbsorbedRemoval)
+            {
+                Rows.Remove(absorbed);
+                return;
+            }
+            lock (_pendingRemovalGate) _pendingAbsorbedRemovals.Add(absorbed);
         }
-        if (_absorbedScheduled) return;
-        _absorbedScheduled = true;
-        _ui.Post(RemoveAbsorbedRows,
-            UiDispatchPriority.Send);
     }
 
-    private bool _absorbedScheduled;
+    /// <summary>行写入与摘行的同步门：FlushPendingAppends 复查-写入与 DetachRows 串行化。</summary>
+    private readonly object _rowsWriteGate = new();
 
-    /// <summary>把已并入更早思考的行从全量集合摘掉（排在 CollectionChanged 回调之后执行）。</summary>
-    private void RemoveAbsorbedRows()
+    /// <summary>待摘除被吸收思考的队列锁（UI 归一与终结路径可能并发触达）。</summary>
+    private readonly object _pendingRemovalGate = new();
+
+    private readonly List<ThoughtRow> _pendingAbsorbedRemovals = [];
+
+    /// <summary>
+    /// 在摘行同步门内执行显示窗口写入：已摘行或条件不满足时不执行，检查与写入同一临界区。
+    /// 写回调内只做同步内存写入，不得同步等待其他线程或 InvokeAsync，否则会与摘行门互相等待。
+    /// </summary>
+    internal bool TryWriteRows(Func<bool> canWrite, Action write)
     {
-        _absorbedScheduled = false;
-        for (var i = Rows.Count - 1; i >= 0; i--)
-            if (Rows[i].IsAbsorbed) Rows.RemoveAt(i);
+        lock (_rowsWriteGate)
+        {
+            if (_rowsDetached || !canWrite()) return false;
+            write();
+            return true;
+        }
+    }
+
+    private void ClearPendingAbsorbedRemovals()
+    {
+        lock (_pendingRemovalGate) _pendingAbsorbedRemovals.Clear();
+    }
+
+    /// <summary>统一摘除已并入更早思考的待摘除行；集合事件派发或挂起期间保持排队。</summary>
+    internal void FlushAbsorbedRemovals()
+    {
+        if (_rows.IsRaisingEvents || SuspendAbsorbedRemoval) return;
+        lock (_rowsWriteGate)
+        {
+            if (_rowsDetached)
+            {
+                ClearPendingAbsorbedRemovals();
+                return;
+            }
+            while (!_rows.IsRaisingEvents && !SuspendAbsorbedRemoval)
+            {
+                ThoughtRow[] pending;
+                lock (_pendingRemovalGate)
+                {
+                    if (_pendingAbsorbedRemovals.Count == 0) return;
+                    pending = _pendingAbsorbedRemovals.ToArray();
+                    // 取快照只移除本次快照项：并发新登记的行留给下一轮，不被 Clear 吞掉。
+                    _pendingAbsorbedRemovals.RemoveRange(0, pending.Length);
+                }
+                for (var i = 0; i < pending.Length; i++)
+                {
+                    var absorbed = pending[i];
+                    if (absorbed.IsAbsorbed && Rows.Contains(absorbed)) Rows.Remove(absorbed);
+                }
+            }
+        }
     }
 
     /// <summary>裁剪：超过行 / 正文预算的行从头部直接丢弃（源文件仍在，可重新翻页）。</summary>
     private void TrimToCore(int keep, bool keepProtected = true)
     {
+        // 裁剪前先落完合并尾追加，避免 Remove 事件分支重新处理待落显示 / 待摘除的行。
+        FlushPendingRowAppends?.Invoke();
         var target = Math.Max(0, keep);
         // 折叠底与已展开页构成受保护前缀：行数 / 正文任一超限都只裁它之前的行。
         var floor = ProtectedStart;
@@ -469,13 +521,17 @@ public sealed class SessionRuntime
     /// <summary>全量会话流（分页窗口的数据源）。</summary>
     public ObservableCollection<TranscriptRow> Rows => _rows;
 
-    private readonly TranscriptRowCollection _rows = [];
+    /// <summary>批量追加尾部行：走一次 Add 通知，避免逐行触发 CollectionChanged 与预算扫描（仅供测试 / 回放夹具使用，生产追加走逐行 Add 以复用合并窗口）。</summary>
+    public void AddRows(IReadOnlyList<TranscriptRow> rows) => _rows.AddRange(rows);
+
+    private readonly TranscriptRowCollection _rows;
 
     private readonly Lazy<PendingUpdateQueue> _pendingUpdates;
 
     public SessionRuntime(IUiDispatcher? ui = null)
     {
         _ui = ui ?? UiDefaults.Ui;
+        _rows = new TranscriptRowCollection(FlushAbsorbedRemovals);
         _rows.CollectionChanged += OnRowsChanged;
         // 懒建 + 线程安全：读线程（入队）与 UI 线程（排空）可能同时首次触达，
         // 而溢出文件名要用构造后才赋值的 LocalId。
@@ -495,15 +551,73 @@ public sealed class SessionRuntime
     internal List<Action>? SessionUnhooks;
 
     /// <summary>自身对行集合的订阅是否已解绑（会话终结）。</summary>
-    internal bool RowsDetached { get; private set; }
+    internal bool RowsDetached => _rowsDetached;
+
+    private volatile bool _rowsDetached;
 
     /// <summary>会话终结：解绑自身对行集合的记账订阅。</summary>
     public void DetachRows()
     {
-        if (RowsDetached) return;
-        RowsDetached = true;
-        _rows.CollectionChanged -= OnRowsChanged;
+        Action? forgetUnread;
+        lock (_rowsWriteGate)
+        {
+            if (_rowsDetached) return;
+            // 先置摘除标记，让并发 flush 立即失效；再同步清掉尚未落显示的合并尾追加。
+            _rowsDetached = true;
+            DiscardPendingRowAppends?.Invoke();
+            ClearPendingAbsorbedRemovals();
+            _rows.CollectionChanged -= OnRowsChanged;
+            FlushPendingRowAppends = null;
+            DiscardPendingRowAppends = null;
+            forgetUnread = ForgetUnreadPending;
+            ForgetUnreadPending = null;
+            ForgetUnreadPendingRow = null;
+        }
+        forgetUnread?.Invoke();
     }
+
+    /// <summary>
+    /// 在 UI 线程摘行并重置档案（终结 / 替换收尾）；非 UI 线程排队等待，避免与 UI 写入并发。
+    /// UI 调度器已关闭 / 不可用时直接收尾，不让关窗、替换与删除链路挂起或把异常抛回调用方。
+    /// </summary>
+    internal async Task DetachRowsAndResetTranscriptAsync()
+    {
+        if (!_ui.CheckAccess())
+        {
+            try
+            {
+                await _ui.InvokeAsync(() =>
+                {
+                    DetachRows();
+                    ResetTranscript();
+                }).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception)
+            {
+                // 调度器不可用（窗口已关闭）：落到下方直接收尾。
+            }
+        }
+        DetachRows();
+        ResetTranscript();
+    }
+
+    /// <summary>裁剪会话流前由视图模型登记的合并尾追加 flush 回调。</summary>
+    internal Action? FlushPendingRowAppends { get; set; }
+
+    /// <summary>释放 / 终结会话流前丢弃合并尾追加的回调。</summary>
+    internal Action? DiscardPendingRowAppends { get; set; }
+
+    /// <summary>释放 / 摘行时通知会话流清掉本运行时的未读待补计条目（由窗口注册）。</summary>
+    internal Action? ForgetUnreadPending { get; set; }
+
+    /// <summary>思考行被吸收时通知会话流同步移除该行的未读待补计条目（由窗口注册）。</summary>
+    internal Action<TranscriptRow>? ForgetUnreadPendingRow { get; set; }
+
+    /// <summary>
+    /// 批量显示归一期间暂停同步摘除被吸收思考：延迟到下一拍，避免在归一途中重入集合变更。
+    /// </summary>
+    internal bool SuspendAbsorbedRemoval { get; set; }
 
     /// <summary>
     /// 超出上限时丢最旧的行。汇总一次（只排一次），并且不能在 CollectionChanged 事件里
@@ -515,6 +629,7 @@ public sealed class SessionRuntime
         {
             Interlocked.Exchange(ref _rowChars, 0);
             Interlocked.Exchange(ref _ownedOutputChars, 0);
+            ClearPendingAbsorbedRemovals();
             ResetRevealed();
             ResetRowSeq();
             ResetTranscript();
@@ -534,13 +649,17 @@ public sealed class SessionRuntime
                 Interlocked.Add(ref _rowChars, -row.EstimatedChars);
                 if (row is ToolRow removedTool) Interlocked.Add(ref _ownedOutputChars, -removedTool.OutputMemoryChars);
             }
-        // 新行插在流式行之后：前一行这一段正文到此结束，释放它的累积缓冲，
+        // 新行范围插在流式行之后：范围内每个位置的前一行这一段正文到此结束，释放它的累积缓冲，
         // 正文只留 Text 一份（M1）。迟到的分片会从 Text 懒重建缓冲。
         if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add
-            && e.NewStartingIndex > 0 && e.NewStartingIndex < Rows.Count)
+            && e.NewItems is { } streamingAdded && e.NewStartingIndex >= 0)
         {
-            var previous = Rows[e.NewStartingIndex - 1];
-            if (previous is IStreamingRow streaming) streaming.EndStreaming();
+            var start = e.NewStartingIndex;
+            var end = Math.Min(Rows.Count, start + streamingAdded.Count);
+            for (var i = Math.Max(start, 1); i < end; i++)
+            {
+                if (Rows[i - 1] is IStreamingRow streaming) streaming.EndStreaming();
+            }
         }
         // 工具全文在行创建后还会增长：集合事件只按增删增量记账。
         // 合计超预算时的落盘与全表校正走 EnforceRowBudget（强制版 / 每 32 片周期校正）。
@@ -841,6 +960,8 @@ public sealed class SessionRuntime
     /// </summary>
     public void TrimInactive(int keep = InactiveRows)
     {
+        // 切走前先落完合并尾追加（即使本次无需裁剪），避免 pending 留在后台会话。
+        FlushPendingRowAppends?.Invoke();
         var target = Math.Max(keep, Rows.Count - ProtectedStart);
         if (Rows.Count <= target) return;
         if (!_ui.CheckAccess())
@@ -896,18 +1017,65 @@ public sealed class SessionRuntime
         ReleaseTranscriptCore();
     }
 
+    /// <summary>
+    /// 运行时被丢弃（重启 / 替换）前清理行内存：丢弃待落显示追加、释放全部行与显示窗口。
+    /// </summary>
+    public void ReleaseRowsForDispose()
+    {
+        Action? forgetUnread;
+        lock (_rowsWriteGate)
+        {
+            DiscardPendingRowAppends?.Invoke();
+            FlushPendingRowAppends = null;
+            DiscardPendingRowAppends = null;
+            forgetUnread = ForgetUnreadPending;
+            ForgetUnreadPending = null;
+            ForgetUnreadPendingRow = null;
+            var released = Rows.Count;
+            TrimToCore(0, keepProtected: false);
+            SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
+            DisplayRows.Clear();
+            ToolRows.Clear();
+            ClearPendingAbsorbedRemovals();
+            RowWindowStart = 0;
+            RowWindowPinned = false;
+            ResetRevealed();
+            ResetRowSeq();
+            ResetCompactionSummary();
+            Interlocked.Exchange(ref _rowChars, 0);
+            Interlocked.Exchange(ref _ownedOutputChars, 0);
+            StartTrace.Mark($"transcript.dispose rows={released}");
+        }
+        forgetUnread?.Invoke();
+    }
+
     private void ReleaseTranscriptCore()
     {
-        TrimToCore(0, keepProtected: false);
-        DisplayRows.Clear();
-        RowWindowStart = 0;
-        // 唤醒时从源文件尾重读被释放的那一页：游标放到当前文件长度。
-        if (Transcript is { } log)
+        Action? forgetUnread;
+        lock (_rowsWriteGate)
         {
-            try { TranscriptCursor = log.Length; }
-            catch (Exception) { /* 源文件被删：保持原游标 */ }
+            // 释放会话流前丢弃尚未落显示的合并尾追加，延迟 flush 不得写入已释放对象。
+            DiscardPendingRowAppends?.Invoke();
+            // 与 ReleaseRowsForDispose 一致：释放后清空全部四个回调，避免延迟 flush / 迟到的未读清理碰到已释放对象。
+            FlushPendingRowAppends = null;
+            DiscardPendingRowAppends = null;
+            forgetUnread = ForgetUnreadPending;
+            ForgetUnreadPending = null;
+            ForgetUnreadPendingRow = null;
+            TrimToCore(0, keepProtected: false);
+            SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
+            DisplayRows.Clear();
+            ClearPendingAbsorbedRemovals();
+            RowWindowStart = 0;
+            // 唤醒时从源文件尾重读被释放的那一页：游标放到当前文件长度。
+            if (Transcript is { } log)
+            {
+                try { TranscriptCursor = log.Length; }
+                catch (Exception) { /* 源文件被删：保持原游标 */ }
+            }
+            StartTrace.Mark($"hibernate.release rows={HibernationReleasedRows} left={Rows.Count} chars={RowChars}");
         }
-        StartTrace.Mark($"hibernate.release rows={HibernationReleasedRows} left={Rows.Count} chars={RowChars}");
+        forgetUnread?.Invoke();
     }
 
     /// <summary>F7: mark the run as reloaded; the stream fetches a page from the source file.</summary>
@@ -985,7 +1153,7 @@ public sealed class SessionRuntime
     }
 
     /// <summary>渲染窗口：从 <see cref="RowWindowStart"/> 起显示到尾部（窗口头在用户输入时冻结）。</summary>
-    public ObservableCollection<TranscriptRow> DisplayRows { get; } = [];
+    public TranscriptDisplayCollection DisplayRows { get; } = new();
 
     /// <summary>回合代次：新回合开始时递增；快照在真正扫描前比对，避免把下一回合的改动记到上一轮。</summary>
     public int TurnStamp { get; set; }
@@ -1385,7 +1553,28 @@ public sealed class SessionRuntime
     /// </summary>
     private sealed class TranscriptRowCollection : ObservableCollection<TranscriptRow>
     {
+        private readonly Action _eventsCompleted;
+
+        public TranscriptRowCollection(Action eventsCompleted) => _eventsCompleted = eventsCompleted;
+
         public bool IsRaisingEvents { get; private set; }
+
+        /// <summary>
+        /// 批量追加尾部区间：只发一次带 NewItems 的 Add 通知与一次 Count / Item[] 变更。
+        /// 不能发 Reset：<see cref="OnRowsChanged"/> 的 Reset 分支会清空字符账并复位复活 / 行序号 / 转录 / 摘要。
+        /// </summary>
+        internal void AddRange(IReadOnlyList<TranscriptRow> rows)
+        {
+            if (rows.Count == 0) return;
+            CheckReentrancy();
+            var start = Items.Count;
+            for (var i = 0; i < rows.Count; i++) Items.Add(rows[i]);
+            OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+                System.Collections.Specialized.NotifyCollectionChangedAction.Add,
+                new List<TranscriptRow>(rows), start));
+        }
 
         /// <summary>
         /// 批量移除头部区间：只发一次带 OldItems 的 Remove 通知。
@@ -1415,8 +1604,30 @@ public sealed class SessionRuntime
             finally
             {
                 IsRaisingEvents = false;
+                // 事件派发结束（所有订阅者已返回）后再摘除归一期间累积的被吸收思考行。
+                _eventsCompleted();
             }
         }
+    }
+}
+
+/// <summary>
+/// 会话流渲染窗口集合：提供批量的尾部 AddRange（一次 Add 通知 + 一次 Count / Item[] 变更），
+/// 避免流式追加在显示窗口逐行触发 CollectionChanged。
+/// </summary>
+public sealed class TranscriptDisplayCollection : ObservableCollection<TranscriptRow>
+{
+    internal void AddRange(IReadOnlyList<TranscriptRow> rows)
+    {
+        if (rows.Count == 0) return;
+        CheckReentrancy();
+        var start = Items.Count;
+        for (var i = 0; i < rows.Count; i++) Items.Add(rows[i]);
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Add,
+            new List<TranscriptRow>(rows), start));
     }
 }
 

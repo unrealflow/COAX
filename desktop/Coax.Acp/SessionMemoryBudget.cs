@@ -14,7 +14,10 @@ public static class SessionMemoryBudget
     /// <summary>前台会话保留的行数：400 行覆盖首屏回顾，也让单会话对象图留在低位。</summary>
     public const int LiveRows = 400;
 
-    /// <summary>切到后台会话保留的行数（与前台同值：超过前台上限的行本来就会被裁掉）。</summary>
+    /// <summary>
+    /// 切到后台会话保留的行数：受保护前缀（折叠底 / 已展开页）使实际下限不低于 LiveRows，
+    /// 单设 200 行是死常量；与前台保持一致，避免误导。
+    /// </summary>
     public const int InactiveRows = LiveRows;
 
     /// <summary>前台会话正文总字符预算。</summary>

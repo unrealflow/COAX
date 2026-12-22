@@ -42,7 +42,7 @@ public partial class MainWindowViewModel
 
     internal Task ProbeNewSessionAsync() => CreateSessionAsync(null);
 
-    internal Task ProbeSendAsync(string text) => SendTextAsync(text);
+    internal Task<SendDispatchResult> ProbeSendAsync(string text) => SendTextWithResultAsync(text);
 
     internal Task ProbeReclaimIdleAsync() => EnforceSessionCapAsync(TimeSpan.Zero);
 

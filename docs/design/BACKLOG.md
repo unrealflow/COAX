@@ -149,7 +149,7 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 
 ## 2.16 内存峰值 ≤500 MB（2026-12-16；2026-12-18 归档）
 
-来源：`done/2026-12-16-memory-peak-500mb-todo.md`、`done/2026-12-17-style-frame-attribution-todo.md`。主目标已落地：整档重放（55.8 MB / 1,600 行 / 672 万字符）改动前基线 725 MB → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；补丁以本地 NuGet 包 `Avalonia 12.1.4.1` 接入 IL 与 AOT。基线现场（2802b4d，pid 110920）`privPeak=1097` MB；测试与取证全程 mock、零额度。
+来源：`done/2026-12-16-memory-peak-500mb-todo.md`、`done/2026-12-17-style-frame-attribution-todo.md`。主目标已落地：整档重放（55.8 MB / 1,600 行 / 672 万字符）改动前基线 725 MB → 软件光栅 299（IL）/ 268（AOT）、GPU 435 MB；补丁以本地 NuGet 包 `Avalonia 12.1.4.1` 接入 IL 与 AOT。基线现场（2802b4d，pid 110920）`privPeak=1097` MB；测试与取证全程 mock、零额度。2026-12-23 订正：同构建 `diff-5k` 实测软件光栅两项滚动门禁超阈值（DP1d / DP3），默认渲染后端保持 ANGLE（`AngleEgl` 优先，失败回退 `Software`），`COAX_RENDER=software` 为可选低内存模式（约省 95 MB priv、GPU 0），见 `done/2026-12-23-gpu-render-perf-optimization.md`。
 
 | 项 | 内容 | 状态 |
 |---|---|---|

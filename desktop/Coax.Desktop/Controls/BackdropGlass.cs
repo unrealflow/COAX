@@ -164,6 +164,8 @@ public sealed class BackdropGlass : Border
         _base.Background = BaseBrush;
         _art.Background = null;
         _wash.Background = null;
+        _frosting.Effect = null;
+        _appliedBlur = -1;
         _hasKey = false;
         FrostProbe = "off:" + why;
     }
@@ -184,12 +186,8 @@ public sealed class BackdropGlass : Border
         _art.Opacity = alpha;
         _wash.Opacity = alpha * 0.55;
 
-        var radius = abNoBlur ? 0 : Math.Clamp(BlurRadius, 0, 64);
-        if (Math.Abs(radius - _appliedBlur) > 0.01)
-        {
-            _appliedBlur = radius;
-            _frosting.Effect = radius > 0.01 ? new BlurEffect { Radius = radius } : null;
-        }
+        // 不可见时不挂 BlurEffect（等同 radius=0）；恢复可见后由 LayoutUpdated / 属性变更重新 Sync 挂回。
+        var radius = abNoBlur || !IsEffectivelyVisible ? 0 : Math.Clamp(BlurRadius, 0, 64);
 
         var layer = ResolveLayer();
         var master = MasterBrush;
@@ -226,6 +224,14 @@ public sealed class BackdropGlass : Border
         {
             Clear("no-origin");
             return;
+        }
+
+        // 无 art / 无壁纸 / layer 找不到时不要保留 BlurEffect，避免产生无意义的离屏层。
+        var effectRadius = radius > 0.01 ? radius : 0;
+        if (Math.Abs(effectRadius - _appliedBlur) > 0.01)
+        {
+            _appliedBlur = effectRadius;
+            _frosting.Effect = effectRadius > 0.01 ? new BlurEffect { Radius = effectRadius } : null;
         }
 
         // 壁纸层用 cover 铺满视口，所以「窗口坐标 → 源图相对坐标」是线性的。
