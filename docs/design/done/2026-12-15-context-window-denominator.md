@@ -79,3 +79,9 @@ ChatACP 的 `config.ts` 注释这一轮也改成了同一口径（「仅作为 a
   `[CW1] modelWindow=2,000,000 reported=2,000,000 effective=2,000,000`、`[CW4] ok=True`（兜底分支）；
   新 mock 正常路径 `reported=635,000 effective=635,000` 仍 `ok=True`；`probe.ps1 shot context-panel -Full` 8/8；
   `ContextWindow|ContextUsagePanel` 单测 9/9；`build.ps1 -Dev -Fast` 0 warning / 0 error。
+
+## 7. 2026-12-22 补丁：线名补下划线
+
+- 症状：真实 grok 1.0.116 每个新会话都打 `x.ai/session/info unavailable: x.ai/session/info: Method not found (permanent=True)`，随后 `_sessionInfoUnavailable` 永久置位，分母落到模型元数据。
+- 根因：ACP 扩展方法线上名带前导下划线（`_x.ai/session/info`）；`GrokProtocol.Vendor.SessionInfo` 少了 `_`，mock 也只实现了无下划线版本，所以探针未暴露。
+- 修复与证据：`SessionInfo` / `McpServersUpdateMethod` / `SessionCompact` 改下划线形式；真实 grok 1.0.116 线缆探测 `x.ai/session/info` 回 -32601、`_x.ai/session/info` 返回 `{context:{used:3014,total:400000}}`；mock `context-window` 探针 ok=True。详情见 `2026-12-22-vendor-log-classification-and-session-info-wire-prefix.md`。

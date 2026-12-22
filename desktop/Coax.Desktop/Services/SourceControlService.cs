@@ -37,6 +37,24 @@ public sealed record RepoSnapshot(
     string? Error,
     bool Truncated = false);
 
+/// <summary>
+/// 右栏状态栏 Git 按钮的快照：仓库名 / 分支 / 上游 ahead-behind / 暂存区与工作树脏标记。
+/// 由一次 <c>git status --porcelain=v2 --branch -z</c> 加一次 <c>rev-parse --show-toplevel</c> 读出。
+/// </summary>
+public sealed record GitStatusBarSnapshot(
+    bool IsRepo,
+    string RepoName,
+    string Branch,
+    int Ahead,
+    int Behind,
+    bool HasUpstream,
+    bool HasStaged,
+    bool HasUnstaged,
+    int PendingChanges)
+{
+    public static GitStatusBarSnapshot Empty { get; } = new(false, "", "", 0, 0, false, false, false, 0);
+}
+
 /// <summary>按需加载的一条 diff；<see cref="Note"/> 非空表示只给说明（二进制 / 超大 / 读盘失败）。</summary>
 public sealed record ScmDiff(ChangeEntry.DiffPayload? Payload, string? Note);
 
@@ -65,6 +83,89 @@ public static class SourceControlService
     {
         var branch = Run(root, ["rev-parse", "--abbrev-ref", "HEAD"], 4000)?.Trim();
         return string.IsNullOrWhiteSpace(branch) || branch == "HEAD" ? "detached HEAD" : branch;
+    }
+
+    /// <summary>
+    /// 状态栏用的轻量 Git 状态：仓库根名 + 分支 + 上游 ahead/behind + 暂存/未暂存脏标记。
+    /// 合并成两次 git 进程（toplevel + porcelain v2 --branch），不读文件内容、不算 diff。
+    /// </summary>
+    public static GitStatusBarSnapshot ReadStatusBar(string root, int timeoutMs = 6000)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return GitStatusBarSnapshot.Empty;
+        var toplevel = Run(root, ["rev-parse", "--show-toplevel"], 4000);
+        if (string.IsNullOrWhiteSpace(toplevel)) return GitStatusBarSnapshot.Empty;
+
+        var repoRoot = toplevel.Trim().TrimEnd('/', '\\');
+        var repoName = "";
+        try { repoName = Path.GetFileName(repoRoot); }
+        catch (ArgumentException) { /* 非法路径字符：回退下面 */ }
+        if (repoName.Length == 0)
+        {
+            try { repoName = Path.GetFileName(root.TrimEnd('/', '\\')); }
+            catch (ArgumentException) { repoName = root; }
+        }
+
+        var status = RunResult(root,
+            ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--no-renames"],
+            timeoutMs);
+        if (!status.Ok)
+            return new GitStatusBarSnapshot(true, repoName, "", 0, 0, false, false, false, 0);
+
+        var branch = "";
+        var ahead = 0;
+        var behind = 0;
+        var hasUpstream = false;
+        var hasStaged = false;
+        var hasUnstaged = false;
+        var pendingChanges = 0;
+        foreach (var record in status.Stdout.Split('\0'))
+        {
+            if (record.Length == 0) continue;
+            if (record.StartsWith("# branch.head ", StringComparison.Ordinal))
+            {
+                var head = record["# branch.head ".Length..].Trim();
+                branch = head == "(detached)" ? "detached HEAD" : head;
+            }
+            else if (record.StartsWith("# branch.upstream ", StringComparison.Ordinal))
+            {
+                hasUpstream = true;
+            }
+            else if (record.StartsWith("# branch.ab ", StringComparison.Ordinal))
+            {
+                foreach (var part in record["# branch.ab ".Length..]
+                             .Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (part.Length > 1 && part[0] == '+' && int.TryParse(part[1..], out var aheadCount))
+                        ahead = aheadCount;
+                    else if (part.Length > 1 && part[0] == '-' && int.TryParse(part[1..], out var behindCount))
+                        behind = behindCount;
+                }
+            }
+            else if (record.StartsWith("? ", StringComparison.Ordinal))
+            {
+                hasUnstaged = true;
+                pendingChanges++;
+            }
+            else if (record.StartsWith("u ", StringComparison.Ordinal) && record.Length >= 4)
+            {
+                hasUnstaged = true;
+                pendingChanges++;
+                if (record[2] != '.' && record[2] != ' ') hasStaged = true;
+            }
+            else if ((record.StartsWith("1 ", StringComparison.Ordinal)
+                      || record.StartsWith("2 ", StringComparison.Ordinal)) && record.Length >= 4)
+            {
+                // porcelain v2 记录：`1 XY ...` / `2 XY ...`；X = 索引状态、Y = 工作树状态，`.` 表示无变更。
+                var x = record[2];
+                var y = record[3];
+                if (x != '.' && x != ' ') hasStaged = true;
+                if (y != '.' && y != ' ') hasUnstaged = true;
+                pendingChanges++;
+            }
+        }
+        if (branch.Length == 0) branch = "detached HEAD";
+        return new GitStatusBarSnapshot(true, repoName, branch, ahead, behind, hasUpstream, hasStaged, hasUnstaged,
+            pendingChanges);
     }
 
     /// <summary>扫描入口：status（一条记录）+ numstat（一次调用）→ 立即可渲染的列表。</summary>

@@ -111,39 +111,4 @@ public sealed partial class MainWindowViewModel
     [ObservableProperty] private string _sidebarFilter = "";
 
     partial void OnSidebarFilterChanged(string value) => Sidebar.ApplyFilter(value);
-
-    partial void OnContextPanelOpenChanged(bool value)
-    {
-        if (!value) ContextPanelPinned = false;
-    }
-
-    // ── X-08：上下文用量面板固定 / 关闭 / 复制 ──
-
-    [ObservableProperty] private bool _contextPanelPinned;
-
-    [RelayCommand]
-    private void ToggleContextPanel()
-    {
-        if (ContextPanelPinned)
-        {
-            CloseContextPanel();
-            return;
-        }
-        ContextPanelPinned = true;
-        ContextPanelOpen = true;
-    }
-
-    [RelayCommand]
-    private void CloseContextPanel()
-    {
-        ContextPanelPinned = false;
-        ContextPanelOpen = false;
-    }
-
-    [RelayCommand]
-    private void CopyContextUsage()
-    {
-        var text = Composer.ContextPanel.BuildCopyText();
-        if (!string.IsNullOrEmpty(text)) CopyRequested?.Invoke(text);
-    }
 }

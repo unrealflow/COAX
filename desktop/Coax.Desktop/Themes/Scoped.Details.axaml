@@ -2343,5 +2343,48 @@
   <Style Selector=".noMotion Button.msgGoal">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
+
+  <!-- 右栏底部固定状态栏（对标 VS Code statusBar）：22px 高、深色条、紧凑图标按钮。 -->
+  <Style Selector="Border.statusBar">
+    <Setter Property="Height" Value="22" />
+    <Setter Property="Background" Value="{DynamicResource CoaxStatusBarBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxStatusBarLine}" />
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+    <Setter Property="Padding" Value="6,0" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+  <Style Selector="Button.statusBarBtn">
+    <Setter Property="Height" Value="20" />
+    <Setter Property="Padding" Value="4,0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxStatusBarFg}" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.statusBarBtn:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxStatusBarHover}" />
+  </Style>
+  <Style Selector="Button.statusBarBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CoaxStatusBarHover}" />
+  </Style>
+  <Style Selector="Button.statusBarBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
+  </Style>
+  <Style Selector="TextBlock.statusBarText">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxStatusBarFg}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Path.statusBarIcon">
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Height" Value="14" />
+    <Setter Property="Stretch" Value="Uniform" />
+    <Setter Property="Fill" Value="{DynamicResource CoaxStatusBarIcon}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
 </Styles>
 

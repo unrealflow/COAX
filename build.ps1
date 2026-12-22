@@ -3,6 +3,8 @@
 
 用法：
     pwsh -File build.ps1                      # 默认：发布合规包（自包含 win-x64、纯 IL、无 PDB、<200 MiB）+ 编出 MockAgent
+    pwsh -File build.ps1 -Stage               # 只发到中间目录 artifacts\win-x64-stage，供 run.ps1 复制到发布区
+    pwsh -File build.ps1 -StageDir <dir>      # 中间目录比源码新且比发布区新时只复制，不重发（run.ps1 自动传入）
     pwsh -File build.ps1 -SingleFile          # 单文件形态（1 个 exe；换包后首次启动多 ~3.5 s 解压）
     pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
@@ -45,10 +47,16 @@ param(
     [switch]$Compress,
     [switch]$Detailed,
     [switch]$Probe,
+    [switch]$Stage,
+    [string]$StageDir = '',
     [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
+function Remove-TrailingDirectorySeparator([string]$Value) {
+    if ([string]::IsNullOrEmpty($Value)) { return $Value }
+    return $Value.TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+}
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $repo 'desktop'
 $tfm = 'net10.0'
@@ -86,6 +94,17 @@ if ($OutDir) {
     }
     $outFull = [IO.Path]::GetFullPath($OutDir)
 }
+if ($Stage.IsPresent -and -not $packageMode) {
+    Write-Output 'STAGE-REQUIRES-PACKAGE  -Stage 只用于合规包发布（不能与 -Dev / -Fast 同用）'
+    exit 2
+}
+if ($StageDir -and -not $packageMode) {
+    Write-Output 'STAGEDIR-REQUIRES-PACKAGE  -StageDir 只用于合规包发布'
+    exit 2
+}
+# 合规包发布输出目录：-Stage 发到中间目录 artifacts\win-x64-stage，默认仍发 artifacts\win-x64。
+$publishOut = if ($Stage.IsPresent) { Join-Path $repo 'artifacts\win-x64-stage' }
+              else { Join-Path $repo 'artifacts\win-x64' }
 
 # ── 增量跳过 ──────────────────────────────────────────────────────────────
 # 源码与构建参数都没变、产物齐备时直接返回，省掉 dotnet build / publish 的几秒。
@@ -96,7 +115,7 @@ $variant = if ($devMode) {
     "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' }) + $(if ($Probe) { '-probe' } else { '' })
 }
 else {
-    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il'
+    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il' + $(if ($Stage.IsPresent) { '-stage' } else { '' })
 }
 if ($outFull) {
     # 影子目录各算一个变体：不同目录的产物集合互不满足，不能共用一份 stamp。
@@ -121,6 +140,7 @@ $rootNuGetConfig = Join-Path $repo 'NuGet.config'
 if (Test-Path -LiteralPath $rootNuGetConfig) { $sourceFiles += Get-Item -LiteralPath $rootNuGetConfig }
 if ($MyInvocation.MyCommand.Path) { $sourceFiles += Get-Item -LiteralPath $MyInvocation.MyCommand.Path }
 $sourceFiles = @($sourceFiles | Sort-Object FullName -Unique)
+$newestSource = $sourceFiles | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 
 $requiredOutputs = @()
 $devExePath = if ($outFull) { Join-Path $outFull 'Coax.Desktop.exe' }
@@ -132,8 +152,8 @@ if ($devMode) {
     if (-not $Fast -and -not $outFull) { $requiredOutputs += $mockExePath }
 }
 if ($packageMode) {
-    $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
-    $requiredOutputs += Join-Path $repo 'artifacts\win-x64\Coax.Desktop.dll'
+    $requiredOutputs += Join-Path $publishOut 'Coax.Desktop.exe'
+    $requiredOutputs += Join-Path $publishOut 'Coax.Desktop.dll'
     $requiredOutputs += Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
 }
 
@@ -164,14 +184,45 @@ $stampMatches = $false
 if ((-not $Force.IsPresent) -and (-not $Kill.IsPresent) -and (Test-Path -LiteralPath $stampPath)) {
     $stampMatches = ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $fingerprint)
 }
-# 发布形态标记也要一致：仅 IL 一个开发基线，AOT 走 desktop\build-aot.ps1。
-if ($packageMode -and $stampMatches) {
+# 发布形态标记也要一致：仅 IL 一个开发基线，AOT 走 desktop\build-aot.ps1。stage 目录不写该标记。
+if ($packageMode -and $stampMatches -and (-not $Stage.IsPresent)) {
     $wantForm = 'il'
     $formPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
     $haveForm = if (Test-Path -LiteralPath $formPath) { (Get-Content -LiteralPath $formPath -Raw).Trim() } else { '' }
     if ($haveForm -ne $wantForm) { $stampMatches = $false }
 }
-$skipBuild = $stampMatches -and ($missingOutputs.Count -eq 0)
+
+# 中间目录：agent 先发到 stage，run.ps1 只把最新产物复制到发布区（与 desktop\build-aot.ps1 同一套规则）。
+# stage 须产物齐备、比源码新；发布区缺失或比 stage 旧时复制，否则回落到正常发布。
+$copyFromStage = $false
+$stageSrc = ''
+if ($packageMode -and (-not $Stage.IsPresent) -and (-not [string]::IsNullOrWhiteSpace($StageDir))) {
+    $stageSrc = Remove-TrailingDirectorySeparator ([IO.Path]::GetFullPath($StageDir))
+    if (Test-Path -LiteralPath $stageSrc) {
+        if (-not [string]::Equals($stageSrc, (Remove-TrailingDirectorySeparator ([IO.Path]::GetFullPath($publishOut))), [StringComparison]::OrdinalIgnoreCase)) {
+            $stageExe = Join-Path $stageSrc 'Coax.Desktop.exe'
+            $stageDll = Join-Path $stageSrc 'Coax.Desktop.dll'
+            $stageRequired = @($stageExe, $stageDll)
+            $stageMissing = @($stageRequired | Where-Object { -not (Test-Path -LiteralPath $_) })
+            if ($stageMissing.Count -gt 0) {
+                Write-Output ("STAGE-INCOMPLETE {0} missing={1}" -f $stageSrc, ($stageMissing -join ','))
+            }
+            else {
+                $stageStamp = (Get-Item -LiteralPath $stageExe).LastWriteTimeUtc
+                $stageFresh = (-not $newestSource) -or ($newestSource.LastWriteTimeUtc -le $stageStamp)
+                if ($stageFresh -and (-not $Force.IsPresent)) {
+                    $launchExe = Join-Path $publishOut 'Coax.Desktop.exe'
+                    $launchStamp = if (Test-Path -LiteralPath $launchExe) { (Get-Item -LiteralPath $launchExe).LastWriteTimeUtc } else { [DateTime]::MinValue }
+                    if ($missingOutputs.Count -gt 0 -or $launchStamp -lt $stageStamp) { $copyFromStage = $true }
+                }
+            }
+        }
+    }
+    else {
+        $stageSrc = ''
+    }
+}
+$skipBuild = $stampMatches -and ($missingOutputs.Count -eq 0) -and (-not $copyFromStage)
 
 # 运行中的实例会锁住产物（开发编译锁 bin\<cfg>\$tfm，发布锁 artifacts\win-x64 整个目录）。
 # 产物被占用的判据是「以读写方式独占打开失败」，比按进程名判断更准：只有真正持有句柄的那份
@@ -202,7 +253,6 @@ if (-not $skipBuild) {
     )
     if ($packageMode) {
         # 发布前会删掉整个输出目录：目录里任何一个 exe / dll 还被映射，Remove-Item 就会失败。
-        $publishOut = Join-Path $repo 'artifacts\win-x64'
         if (Test-Path -LiteralPath $publishOut) {
             $targetFiles += @(Get-ChildItem -LiteralPath $publishOut -File |
                 Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
@@ -333,12 +383,31 @@ if ($packageMode -and -not $skipBuild) {
     dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
-    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) il)"
-    $publishArgs = @{ Configuration = $Configuration; Runtime = 'win-x64' }
-    if ($SingleFile) { $publishArgs.SingleFile = $true }
-    if ($Compress) { $publishArgs.Compress = $true }
-    & $publishScript @publishArgs
-    if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+    if ($copyFromStage) {
+        Write-Output ("STAGE-COPY {0} -> {1}" -f $stageSrc, $publishOut)
+        try {
+            if (Test-Path -LiteralPath $publishOut) { Remove-Item -LiteralPath $publishOut -Recurse -Force -ErrorAction Stop }
+            New-Item -ItemType Directory -Force -Path $publishOut | Out-Null
+            Copy-Item -Path (Join-Path $stageSrc '*') -Destination $publishOut -Recurse -Force -ErrorAction Stop
+            Set-Content -LiteralPath (Join-Path $repo 'artifacts\.publish-form-win-x64.txt') -Value 'il' -NoNewline -Encoding ascii
+        }
+        catch {
+            Write-Output ("STAGE-COPY-FAILED {0}" -f $_.Exception.Message)
+            exit 3
+        }
+    }
+    else {
+        Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) il)$(if ($Stage.IsPresent) { ' -> stage' })"
+        $publishArgs = @{ Configuration = $Configuration; Runtime = 'win-x64' }
+        if ($SingleFile) { $publishArgs.SingleFile = $true }
+        if ($Compress) { $publishArgs.Compress = $true }
+        if ($Stage.IsPresent) { $publishArgs.OutputDir = $publishOut }
+        & $publishScript @publishArgs
+        if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+        # MSBuild 增量发布可能复用旧 exe 的时间戳；对齐到本次完成时刻，run.ps1 与 stage 新鲜度判断才准。
+        $publishExe = Join-Path $publishOut 'Coax.Desktop.exe'
+        if (Test-Path -LiteralPath $publishExe) { (Get-Item -LiteralPath $publishExe).LastWriteTime = Get-Date }
+    }
 
     $mockExe = Join-Path $desktop "Coax.MockAgent\bin\$Configuration\$tfm\Coax.MockAgent.exe"
     if (Test-Path $mockExe) {
@@ -347,6 +416,14 @@ if ($packageMode -and -not $skipBuild) {
     }
     else {
         Write-Output "OUT-MISSING $mockExe"
+    }
+    $publishExeOut = Join-Path $publishOut 'Coax.Desktop.exe'
+    if (Test-Path -LiteralPath $publishExeOut) {
+        $item = Get-Item -LiteralPath $publishExeOut
+        Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $publishExeOut, ($item.Length / 1MB), $item.LastWriteTime)
+    }
+    else {
+        Write-Output "OUT-MISSING $publishExeOut"
     }
 }
 

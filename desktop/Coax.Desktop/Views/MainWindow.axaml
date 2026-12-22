@@ -69,6 +69,31 @@
         </Border>
       </Panel>
     </DataTemplate>
+    <!-- 右栏底部状态栏按钮：统一模板渲染 IStatusBarItem 的 Segments（图标 + 文本），
+         新增按钮只需实现接口并注册，无需改模板。 -->
+    <DataTemplate x:Key="StatusBarItemTemplate" x:DataType="vm:IStatusBarItem">
+      <Button Classes="statusBarBtn" Command="{Binding Command}" ToolTip.Tip="{Binding ToolTip}"
+              AutomationProperties.AutomationId="{Binding Id, StringFormat='statusBar:{0}'}"
+              AutomationProperties.Name="{Binding Title}">
+        <ItemsControl ItemsSource="{Binding Segments}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:StatusBarSegment">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
+                <Path Classes="statusBarIcon"
+                      Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}"
+                      IsVisible="{Binding HasIcon}" />
+                <TextBlock Classes="statusBarText" Text="{Binding Text}" IsVisible="{Binding HasText}" />
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Button>
+    </DataTemplate>
     </ResourceDictionary>
   </Window.Resources>
 
@@ -1085,24 +1110,21 @@
                    16×16 视框、r=6、stroke 3、rotate(-90) 的环画在 26px 高圆角热区里，
                    hover 时给 fg 10% 底（`.context-donut:hover`）。 -->
               <Border x:Name="ContextDonutHit" Classes="donutHit" Width="24"
+                      AutomationProperties.AutomationId="contextDonutHit"
+                      AutomationProperties.Name="上下文用量"
                       PointerEntered="OnContextDonutPointerEntered"
                       PointerExited="OnContextDonutPointerExited">
-                <!-- X-08：环形图本身是 Border 锚点（探针按名取），内嵌透明按钮承担键盘聚焦与 Enter/Space 固定打开。 -->
-                <Button Classes="donutHitBtn" AutomationProperties.AutomationId="contextDonutHit"
-                        AutomationProperties.Name="上下文用量"
-                        ToolTip.Tip="上下文用量（Enter / Space 打开，Esc 关闭）"
-                        Command="{Binding ToggleContextPanelCommand}">
-                  <Canvas Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center"
-                          IsHitTestVisible="False">
-                    <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
-                    <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
-                          IsVisible="{Binding ContextDonutOk}" />
-                    <Path Classes="donutArc warn" Data="{Binding ContextDonutArc}"
-                          IsVisible="{Binding ContextDonutWarn}" />
-                    <Path Classes="donutArc err" Data="{Binding ContextDonutArc}"
-                          IsVisible="{Binding ContextDonutError}" />
-                  </Canvas>
-                </Button>
+                <!-- X-08：环形图只作为悬停锚点，无点击 / 键盘固定路径。 -->
+                <Canvas Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                        IsHitTestVisible="False">
+                  <Ellipse Classes="donutTrack" Canvas.Left="2" Canvas.Top="2" />
+                  <Path Classes="donutArc ok" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutOk}" />
+                  <Path Classes="donutArc warn" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutWarn}" />
+                  <Path Classes="donutArc err" Data="{Binding ContextDonutArc}"
+                        IsVisible="{Binding ContextDonutError}" />
+                </Canvas>
               </Border>
               <!-- 复核入口只剩用户气泡上的 Goal 键：输入框这一排不再有「送审」盾牌。 -->
               <Button Classes="sendBtn cancel" AutomationProperties.AutomationId="CancelButton" IsVisible="{Binding IsBusy}"
@@ -1468,6 +1490,35 @@
                     Command="{Binding ConfirmCloseTerminalCommand}" />
             <Button Grid.Column="2" Classes="miniBtn" Content="取消"
                     Command="{Binding CancelCloseTerminalCommand}" />
+          </Grid>
+        </Border>
+
+        <!-- 右栏底部固定状态栏（VS Code 形态）：与页签集合无关，0 个 / N 个页签都常驻；
+             右键菜单勾选各按钮显隐；按钮对齐与优先级由 IStatusBarItem 自带。 -->
+        <Border x:Name="RightStatusBar" DockPanel.Dock="Bottom" Classes="statusBar"
+                AutomationProperties.AutomationId="RightStatusBar"
+                ContextRequested="OnStatusBarContextRequested">
+          <Grid ColumnDefinitions="*,Auto">
+            <ItemsControl Grid.Column="0" x:Name="StatusBarLeftItems"
+                          ItemsSource="{Binding StatusBar.LeftItems}"
+                          ItemTemplate="{StaticResource StatusBarItemTemplate}"
+                          HorizontalAlignment="Left" VerticalAlignment="Center">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <ItemsControl Grid.Column="1" x:Name="StatusBarRightItems"
+                          ItemsSource="{Binding StatusBar.RightItems}"
+                          ItemTemplate="{StaticResource StatusBarItemTemplate}"
+                          HorizontalAlignment="Right" VerticalAlignment="Center">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+            </ItemsControl>
           </Grid>
         </Border>
 
@@ -2758,8 +2809,7 @@
          放在覆盖层之外：启动时不预装 660 行覆盖层，hover 不能依赖 OverlayHost.Content 已装载。 -->
     <Canvas x:Name="ContextPanelLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
       <Border x:Name="ContextUsagePopover" Classes="contextPopover" Width="340"
-              IsHitTestVisible="{Binding ContextPanelPinned}"
-              svc:FocusTrap.IsEnabled="{Binding ContextPanelPinned}"
+              IsHitTestVisible="False"
               Classes.shown="{Binding ContextPanelOpen}"
               IsVisible="{Binding ContextPanelOpen}">
         <views:ContextUsagePanel DataContext="{Binding Composer.ContextPanel}" />
@@ -3561,7 +3611,64 @@
          主区面板被压成半屏并贴底（同一面板在无浮层那拍是满高 900）。更要紧的是对位改的是 Margin，
          每改一次就再撑一次 Row 0 ⇒ 锚点坐标随之变化 ⇒ Avalonia 直接抛 `Infinite layout loop detected`。
          放进 Canvas 后，浮层既不参与任何单元格尺寸计算，定位也不再反馈到锚点坐标上。 -->
+    <!-- 状态栏 leader 面板打开时的透明点击捕获层：点面板外任意区域关闭面板，不压暗主界面。 -->
+    <Border x:Name="LeaderPanelScrim" Grid.RowSpan="2" Grid.ColumnSpan="4" Background="Transparent" ZIndex="59"
+            IsVisible="{Binding LeaderPanelOpen}"
+            PointerPressed="OnLeaderPanelScrimPressed" />
     <Canvas x:Name="FlyoutLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
+    <!-- Grok Leader 会话面板：右栏状态栏 leader 图标上方弹出，仅列 resident 会话，可手动关闭。 -->
+    <Border x:Name="LeaderSessionsPopover" Classes="overlayCard menu leaderPopover" Width="380" MaxHeight="440"
+            DataContext="{Binding LeaderSessions}"
+            Classes.shown="{Binding IsPanelOpen}"
+            IsVisible="{Binding IsPanelOpen}" ZIndex="22">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,8">
+          <TextBlock Grid.Column="0" Classes="overlayTitle" VerticalAlignment="Center" Text="Grok Leader 会话" />
+          <TextBlock Grid.Column="1" Classes="leaderCount" VerticalAlignment="Center" Text="{Binding CountText}" />
+          <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="刷新 Grok Leader 会话"
+                  AutomationProperties.AutomationId="LeaderSessionsRefresh"
+                  Command="{Binding RefreshCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
+          </Button>
+        </Grid>
+        <TextBlock DockPanel.Dock="Bottom" Classes="leaderStatus" Text="{Binding StatusMessage}"
+                   IsVisible="{Binding StatusMessage, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}"
+                   TextWrapping="Wrap" Margin="0,6,0,0" />
+        <StackPanel>
+          <TextBlock Classes="leaderEmpty" Text="正在读取 Grok Leader…" IsVisible="{Binding IsLoading}" />
+          <TextBlock Classes="leaderError" Text="{Binding ErrorText}" IsVisible="{Binding HasError}" TextWrapping="Wrap" />
+          <TextBlock Classes="leaderEmpty" Text="没有启用的会话" IsVisible="{Binding IsEmpty}" />
+          <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="340"
+                        IsVisible="{Binding HasSessions}">
+            <ItemsControl ItemsSource="{Binding Sessions}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:LeaderSessionRow">
+                  <Border Classes="leaderRow"
+                          AutomationProperties.AutomationId="{Binding SessionId, StringFormat='leaderSession:{0}'}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                      <StackPanel Grid.Column="0" Spacing="{StaticResource CoaxSpace2xs}">
+                        <TextBlock Classes="leaderRowTitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding Title}" />
+                        <TextBlock Classes="leaderRowMeta" Text="{Binding Cwd}" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding Cwd}" />
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                          <TextBlock Classes="leaderRowMeta" Text="{Binding Activity}" />
+                          <TextBlock Classes="leaderRowId" Text="{Binding ShortId}" />
+                        </StackPanel>
+                      </StackPanel>
+                      <Button Grid.Column="1" Classes="miniBtn leaderCloseBtn" Content="关闭"
+                              AutomationProperties.AutomationId="{Binding SessionId, StringFormat='leaderClose:{0}'}"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LeaderSessions.CloseSessionCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </StackPanel>
+      </DockPanel>
+    </Border>
     <Border x:Name="CreateWorkerPopover" Classes="navPopover" IsVisible="{Binding IsCreateWorkerOpen}"
             Classes.shown="{Binding IsCreateWorkerOpen}"
             Width="280">

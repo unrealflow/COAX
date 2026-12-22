@@ -769,9 +769,9 @@ internal static class Program
             .LogToTrace();
 
     /// <summary>
-    /// 渲染后端：默认软件光栅（内存优先，整档重放峰值约 268 MB）。
-    /// <c>COAX_RENDER=angle|gpu|vulkan|wgl</c> 切到 GPU 后端（ANGLE→D3D11 默认，峰值约 405 MB，
-    /// 常规场景帧耗低 0.9–5.4 ms）；<c>COAX_RENDER=software</c> 与默认等价。
+    /// 渲染后端：默认 GPU 优先（ANGLE→D3D11；驱动 / 远程桌面 / 虚拟机不可用时按顺序回退软件光栅）。
+    /// <c>COAX_RENDER=software</c> 切到软件光栅（内存优先，整档重放峰值约 268 MB）；
+    /// <c>COAX_RENDER=angle|gpu|vulkan|wgl</c> 可显式指定后端（ANGLE 整档重放峰值约 435 MB，仍低于 500 MB 门槛）。
     /// </summary>
     private static IReadOnlyList<Win32RenderingMode> RenderModes() =>
         Environment.GetEnvironmentVariable("COAX_RENDER") switch
@@ -780,7 +780,7 @@ internal static class Program
             "vulkan" => new[] { Win32RenderingMode.Vulkan, Win32RenderingMode.Software },
             "wgl" => new[] { Win32RenderingMode.Wgl, Win32RenderingMode.Software },
             "software" => new[] { Win32RenderingMode.Software },
-            _ => new[] { Win32RenderingMode.Software },
+            _ => new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
         };
 
     /// <summary>取证开关：Skia GPU 资源缓存上限（MB）；未设置时用 Avalonia 默认值。</summary>

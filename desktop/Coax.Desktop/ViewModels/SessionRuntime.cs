@@ -68,7 +68,7 @@ public sealed class SessionRuntime
 
     /// <summary>
     /// 本会话 agent 上报的有效上下文窗口（tokens）：<c>session/new</c> 模型元数据给下限，
-    /// <c>x.ai/session/info</c> 反映 context-window override。null = agent 未上报，分母回落缺省 250000。
+    /// <c>_x.ai/session/info</c> 反映 context-window override。null = agent 未上报，分母回落缺省 250000。
     /// </summary>
     public int? ContextWindowTokens { get; set; }
 

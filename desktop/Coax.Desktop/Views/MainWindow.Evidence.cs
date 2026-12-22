@@ -432,7 +432,7 @@ public partial class MainWindow : Window
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
-            // 上下文窗口分母：agent 上报的 x.ai/session/info 是否真的被采信（模型元数据 → 会话上报）。
+            // 上下文窗口分母：agent 上报的 _x.ai/session/info 是否真的被采信（模型元数据 → 会话上报）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_CTXWINDOW") == "1")
             {
                 try

@@ -18,9 +18,48 @@ public sealed class GrokLeaderControlOptions
     public Action<string>? Log { get; init; }
 }
 
+/// <summary><c>_x.ai/sessions/list</c> 的单条在册会话（wire 字段对齐 leader live 表）。</summary>
+public sealed record GrokLeaderSession(
+    string SessionId,
+    string? Title,
+    string? Cwd,
+    string? ModelId,
+    string? ReasoningEffort,
+    string? Activity,
+    bool Resident,
+    string? LastTurnSummary,
+    long? LastChangeUnixMs)
+{
+    /// <summary>解析 <c>_x.ai/sessions/list</c> 的 result；兼容 <c>{result:{sessions}}</c> 与直接 <c>{sessions}</c>。</summary>
+    public static IReadOnlyList<GrokLeaderSession> ParseList(JsonObject? result)
+    {
+        var list = new List<GrokLeaderSession>();
+        if (result is null) return list;
+        JsonObject? payload = Json.Obj(result["result"]) ?? result;
+        if (Json.Arr(payload["sessions"]) is not { } arr) return list;
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject o) continue;
+            var id = Json.StrOf(o, "sessionId");
+            if (string.IsNullOrEmpty(id)) continue;
+            list.Add(new GrokLeaderSession(
+                id!,
+                Json.StrOf(o, "title"),
+                Json.StrOf(o, "cwd"),
+                Json.StrOf(o, "modelId"),
+                Json.StrOf(o, "reasoningEffort"),
+                Json.StrOf(o, "activity"),
+                Json.BoolOf(o, "resident") ?? false,
+                Json.StrOf(o, "lastTurnSummary"),
+                Json.Long(o["lastChangeUnixMs"])));
+        }
+        return list;
+    }
+}
+
 /// <summary>
-/// 无活跃会话时的临时 leader 控制连接：发现端点 → register → initialize → session/close → disconnect。
-/// 只用于删除历史会话等没有存活连接可复用的场景（设计 2026-12-18 §5.4）。
+/// 无活跃会话时的临时 leader 控制连接：发现端点 → register → initialize → 控制调用 → disconnect。
+/// 只用于删除历史会话、查看 / 关闭在册会话等没有存活连接可复用的场景（设计 2026-12-18 §5.4）。
 /// </summary>
 public static class GrokLeaderControl
 {
@@ -32,8 +71,94 @@ public static class GrokLeaderControl
         options ??= new GrokLeaderControlOptions();
         var log = options.Log;
         var deadline = Environment.TickCount64 + Math.Max(200, timeoutMs);
-        AcpClient? client = null;
+        await using var conn = await OpenAsync(options, deadline, ct).ConfigureAwait(false);
+        if (conn.Client is null) return conn.Status;
+        try
+        {
+            var closeLeft = (int)(deadline - Environment.TickCount64);
+            if (closeLeft <= 0) return "timeout";
+            var result = await conn.Client.RequestAsync(GrokProtocol.SessionClose,
+                new JsonObject { ["sessionId"] = sessionId }, closeLeft, ct).ConfigureAwait(false);
+            return GrokSession.ParseCloseOutcome(result);
+        }
+        catch (TimeoutException)
+        {
+            return "timeout";
+        }
+        catch (OperationCanceledException)
+        {
+            return "timeout";
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[leader-control] close {sessionId} failed: {ex.Message}");
+            return "error";
+        }
+    }
+
+    /// <summary>
+    /// 读取 leader 在册会话（<c>_x.ai/sessions/list</c>）。leader 不可达 / 超时 / 失败返回 null；
+    /// 空列表用空集合表示，调用方据此区分「无会话」与「读不到」。
+    /// </summary>
+    public static async Task<IReadOnlyList<GrokLeaderSession>?> ListSessionsAsync(
+        GrokLeaderControlOptions? options = null, int timeoutMs = GrokSession.LeaderListTimeoutMs,
+        CancellationToken ct = default)
+    {
+        options ??= new GrokLeaderControlOptions();
+        var log = options.Log;
+        var deadline = Environment.TickCount64 + Math.Max(200, timeoutMs);
+        await using var conn = await OpenAsync(options, deadline, ct).ConfigureAwait(false);
+        if (conn.Client is null) return null;
+        try
+        {
+            var left = (int)(deadline - Environment.TickCount64);
+            if (left <= 0) return null;
+            var result = await conn.Client.RequestAsync(GrokProtocol.Vendor.SessionsList,
+                new JsonObject(), left, ct).ConfigureAwait(false);
+            return GrokLeaderSession.ParseList(result);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[leader-control] list sessions failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private sealed class ControlConnection : IAsyncDisposable
+    {
+        public AcpClient? Client { get; init; }
+        public GrokLeaderClient? Leader { get; init; }
+        public string Status { get; init; } = "ok";
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Client is not null)
+            {
+                try { await Client.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception) { /* 连接可能已断开 */ }
+            }
+            else if (Leader is not null)
+            {
+                try { await Leader.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception) { /* 连接可能已断开 */ }
+            }
+        }
+    }
+
+    private static async Task<ControlConnection> OpenAsync(GrokLeaderControlOptions options, long deadline,
+        CancellationToken ct)
+    {
+        var log = options.Log;
         GrokLeaderClient? leader = null;
+        AcpClient? client = null;
         try
         {
             var executable = string.IsNullOrWhiteSpace(options.ExecutablePath)
@@ -65,46 +190,30 @@ public static class GrokLeaderControl
                     leader = null;
                 }
             }
-            if (leader is null) return "skipped";
+            if (leader is null) return new ControlConnection { Status = "skipped" };
 
             client = new AcpClient { HoldOnDuplexClose = true };
             client.AttachDuplex(new LeaderDuplex(leader));
             var initLeft = (int)(deadline - Environment.TickCount64);
-            if (initLeft <= 0) return "timeout";
+            if (initLeft <= 0)
+                return new ControlConnection { Leader = leader, Client = client, Status = "timeout" };
             await client.RequestAsync(GrokProtocol.Initialize,
                 GrokSession.BuildInitializeParams(false, false, false,
                     options.ClientName, options.ClientVersion), initLeft, ct).ConfigureAwait(false);
-            var closeLeft = (int)(deadline - Environment.TickCount64);
-            if (closeLeft <= 0) return "timeout";
-            var result = await client.RequestAsync(GrokProtocol.SessionClose,
-                new JsonObject { ["sessionId"] = sessionId }, closeLeft, ct).ConfigureAwait(false);
-            return GrokSession.ParseCloseOutcome(result);
+            return new ControlConnection { Client = client, Leader = leader };
         }
         catch (TimeoutException)
         {
-            return "timeout";
+            return new ControlConnection { Leader = leader, Client = client, Status = "timeout" };
         }
         catch (OperationCanceledException)
         {
-            return "timeout";
+            return new ControlConnection { Leader = leader, Client = client, Status = "timeout" };
         }
         catch (Exception ex)
         {
-            log?.Invoke($"[leader-control] close {sessionId} failed: {ex.Message}");
-            return "error";
-        }
-        finally
-        {
-            if (client is not null)
-            {
-                try { await client.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception) { /* 连接可能已断开 */ }
-            }
-            else if (leader is not null)
-            {
-                try { await leader.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception) { /* 连接可能已断开 */ }
-            }
+            log?.Invoke($"[leader-control] open failed: {ex.Message}");
+            return new ControlConnection { Leader = leader, Client = client, Status = "error" };
         }
     }
 

@@ -203,7 +203,7 @@ internal static class Program
                     Reply(id, BillingResult());
                     return;
 
-                case "x.ai/session/info":
+                case "_x.ai/session/info":
                     // 取证开关：模拟 agent 不支持该扩展，桌面端的分母应回落到模型元数据。
                     // 只在直接 stdio 驱动 mock 时生效——桌面端拉起 agent 走 GrokLaunchProfile 的
                     // env 白名单，探针验证兜底请用不支持该扩展的旧 mock 二进制（-AgentPath）。
@@ -226,6 +226,10 @@ internal static class Program
                             },
                         },
                     });
+                    return;
+
+                case "_x.ai/session/update_mcp_servers":
+                    Reply(id, new JsonObject { ["result"] = new JsonObject { ["ok"] = true } });
                     return;
 
                 case "session/prompt":
@@ -317,7 +321,7 @@ internal static class Program
 
     private static JsonObject Mode(string id, string name) => new() { ["id"] = id, ["name"] = name };
 
-    /// <summary>本会话上报的上下文窗口（<c>x.ai/session/info</c> 的 context.total）。</summary>
+    /// <summary>本会话上报的上下文窗口（<c>_x.ai/session/info</c> 的 context.total）。</summary>
     private const int SessionContextWindowTokens = 635_000;
 
     private static JsonObject ModelState() => new()

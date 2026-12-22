@@ -124,6 +124,8 @@ public partial class MainWindow : Window
             vm.ApplyPaneLayoutState(workspace.DetailsKinds, workspace.DetailsTab, _layout.DetailsOpen,
                 workspace.DetailsTerminalTitles, workspace.DetailsActiveTerminal, workspace.DetailsTerminalIds,
                 workspace.DetailsTerminalColors, workspace.DetailsTerminalIcons, workspace.PaneTree);
+            // 状态栏按钮的显隐是窗口级偏好：恢复清单里的隐藏集合，右键菜单切换时再写回。
+            vm.StatusBar.RestoreHidden(_layout.HiddenStatusBarItems);
             if (StartTrace.Enabled)
                 StartTrace.Mark($"layout.restore.panes {restoreClock.Elapsed.TotalMilliseconds:0.0}");
             // 切过去就写盘：SaveLayout 只在切走前跑，写的是上一块工作区；少了这一笔，
@@ -159,6 +161,7 @@ public partial class MainWindow : Window
         _layout.DetailsWidth = _detailsWidth;
         _layout.DetailsOpen = _vm.DetailsOpen;
         _layout.DetailsTab = _vm.DetailsTab;
+        _layout.HiddenStatusBarItems = _vm.StatusBar.HiddenIds.ToList();
         // 最大化时 Width / Height / Position 是最大化后的值，写回普通 bounds 会让下次还原成整屏。
         _layout.Maximized = WindowState == WindowState.Maximized;
         // 静默取证把窗口停在屏外（-32000）：那一组 bounds 写回用户布局后，下次真实启动会按停放位
@@ -1365,7 +1368,7 @@ public partial class MainWindow : Window
 
         // composer：Enter 直接发送（Shift+Enter 换行）。输入法组字期间 Enter 是候选确认，
         // 既不能发送也不能插入换行；组字态以 TextPresenter.PreeditText 为准（Enter 前的最后一次采样）。
-        // X-08：焦点在输入卡内的按钮（上下文用量环 / 发送 / 停止等）时 Enter 属于按钮激活，不抢去发送。
+        // X-08：焦点在输入卡内的按钮（发送 / 停止等）时 Enter 属于按钮激活，不抢去发送。
         if (ShortcutTable.Is(e, ShortcutId.Send) && e.Source is not Button && ComposerOf(e.Source) is { } typing)
         {
             if (IsImeComposing(typing)) return;
@@ -1515,13 +1518,6 @@ public partial class MainWindow : Window
 
         if (ShortcutTable.Is(e, ShortcutId.Dismiss))
         {
-            // X-08：固定的上下文用量面板最上层，Esc 先关它并把焦点还回环形图。
-            if (_vm.ContextPanelPinned)
-            {
-                _vm.CloseContextPanelCommand.Execute(null);
-                e.Handled = true;
-                return;
-            }
             // X-06：页内待确认删除先取消（先于关抽屉 / 关页 / 关浮层）。
             if (MainWindowViewModel.CancelPendingPageDeletes(
                     _vm.TodoPage, _vm.AutomationPage, _vm.NotificationChannelsPage))

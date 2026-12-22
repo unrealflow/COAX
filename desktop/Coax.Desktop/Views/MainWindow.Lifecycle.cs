@@ -516,6 +516,7 @@ public partial class MainWindow : Window
 
     private void UnhookWorkspace(MainWindowViewModel vm)
     {
+        vm.StatusBar.HiddenChanged -= OnStatusBarHiddenChanged;
         vm.AgentLaunchRequested -= OnAgentLaunchRequested;
         vm.AgentOpenRequested -= OnAgentOpenRequested;
         vm.AgentCloseRequested -= OnAgentCloseRequested;
@@ -565,6 +566,8 @@ public partial class MainWindow : Window
             ResetWorkspaceViewCaches();
         }
         _vm = vm;
+        vm.StatusBar.HiddenChanged -= OnStatusBarHiddenChanged;
+        vm.StatusBar.HiddenChanged += OnStatusBarHiddenChanged;
         // F5：CLI 的 goto 由窗口承接（UI 线程，headless 同样可用）；click 走宿主桥的 ui.click。
         vm.CliGoToHandler = GoToFromCli;
         _workspaces.SetActive(vm.State);

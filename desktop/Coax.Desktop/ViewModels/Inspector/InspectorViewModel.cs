@@ -402,9 +402,10 @@ public sealed partial class InspectorViewModel : ObservableObject
         Diagnostics.Insert(0, new LogRow(text, category));
         while (Diagnostics.Count > WireLineLimit) Diagnostics.RemoveAt(Diagnostics.Count - 1);
         // 诊断日志是 Inspector 的另一路事件源（nx 侧只有一条 `.ins-timeline` 时间线）。
+        // 是否标红只看 "error" 类别：vendor 是协议通知、permission 是自动允许/拒绝记录，均属信息日志。
         Append(new WireLine(AppChannelId, NowClock(), category, "", text)
         {
-            IsError = category is "vendor" or "permission",
+            IsError = category is "error",
         });
     }
 

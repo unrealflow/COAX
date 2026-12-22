@@ -55,11 +55,14 @@ public sealed class TurnHistoryService : IDisposable
     private readonly string _root;
     private readonly string _gitDir;
     private readonly string _gitIndex;
+    private readonly string _metaDir;
     private readonly string _statePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Timer? _cleanupTimer;
     private bool _started;
     private bool? _gitWorkspace;
+    private RealRepo? _realRepo;
+    private bool _realRepoResolved;
 
     public TurnHistoryService(string cwd, Action<string> log)
     {
@@ -68,6 +71,7 @@ public sealed class TurnHistoryService : IDisposable
         _root = RootFor(_cwd);
         _gitDir = Path.Combine(_root, "shadow.git");
         _gitIndex = Path.Combine(_root, "shadow.index");
+        _metaDir = Path.Combine(_root, "meta");
         _statePath = Path.Combine(_root, "state.json");
     }
 
@@ -131,27 +135,23 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var state = ReadState();
-            var status = await GitAsync(ct, "status", "--porcelain=v1", "-z", "--no-renames",
-                "--untracked-files=all").ConfigureAwait(false);
-            if (status.Code != 0)
-                return TurnBaseline.Skipped(turnId, "基线 status 失败：" + FirstLine(status.Err));
+            var snap = await BuildSnapshotAsync(state, ct).ConfigureAwait(false);
+            if (!snap.Ok) return TurnBaseline.Skipped(turnId, snap.Note);
 
-            var (addPaths, removePaths, skipped, skippedNow) =
-                await SelectTextChangesAsync(state, status.Out, ct).ConfigureAwait(false);
-            var next = state with { Skipped = skipped };
-            var apply = await ApplyChangesAsync(addPaths, removePaths, ct).ConfigureAwait(false);
-            if (apply.Length > 0) return TurnBaseline.Skipped(turnId, apply);
+            var next = state with { Skipped = snap.Skipped };
+            var tree = snap.Tree;
+            var meta = new SnapshotMeta(snap.GitHead, snap.Statuses,
+                snap.Skipped.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList());
 
-            var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
-            var tree = writeTree.Out.Trim();
-            if (writeTree.Code != 0 || tree.Length == 0)
-                return TurnBaseline.Skipped(turnId, "write-tree 失败：" + FirstLine(writeTree.Err));
-
-            // tree 没变：复用上一轮提交，避免每轮都产生同内容的空提交。
+            // tree 与 Git HEAD 都没变且上一提交仍存在：复用上一轮提交，避免每轮都产生同内容的空提交。
+            var reuse = string.Equals(tree, state.LastTree, StringComparison.Ordinal) &&
+                        state.LastCommit.Length > 0 &&
+                        await CommitExistsAsync(state.LastCommit, ct).ConfigureAwait(false) &&
+                        string.Equals(ReadMeta(state.LastCommit).GitHead, snap.GitHead, StringComparison.Ordinal);
             string commit;
-            if (string.Equals(tree, state.LastTree, StringComparison.Ordinal) && state.LastCommit.Length > 0)
+            if (reuse)
             {
                 commit = state.LastCommit;
             }
@@ -162,6 +162,7 @@ public sealed class TurnHistoryService : IDisposable
                 commit = run.Out.Trim();
                 if (run.Code != 0 || commit.Length == 0)
                     return TurnBaseline.Skipped(turnId, "commit-tree 失败：" + FirstLine(run.Err));
+                WriteMeta(commit, meta);
             }
 
             var seq = state.Sequence + 1;
@@ -171,10 +172,9 @@ public sealed class TurnHistoryService : IDisposable
             if (update.Code != 0)
                 return TurnBaseline.Skipped(turnId, "update-ref 失败：" + FirstLine(update.Err));
 
-            // HEAD 停在 base：end 的 status 只报本轮改动。
             await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
             WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
-            if (skippedNow > 0) _log($"回合快照跳过 {skippedNow} 个二进制 / 超大文件");
+            if (snap.SkippedNow > 0) _log($"回合快照跳过 {snap.SkippedNow} 个二进制 / 超大文件");
             return new TurnBaseline(true, turnId, commit, reference, stamp, seq, tree, "");
         }
         catch (Exception ex)
@@ -204,31 +204,21 @@ public sealed class TurnHistoryService : IDisposable
             if (stillCurrent is not null && !stillCurrent())
                 return TurnSnapshotResult.Skipped("下一回合已开始");
 
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var state = ReadState();
             var baseCommit = baseline?.BaseCommit ?? "";
             var fallback = false;
-            if (baseCommit.Length == 0 && state.LastCommit.Length > 0)
+            if (baseCommit.Length == 0 && state.LastCommit.Length > 0 &&
+                await CommitExistsAsync(state.LastCommit, ct).ConfigureAwait(false))
             {
                 baseCommit = state.LastCommit;
                 fallback = true;
             }
 
-            var status = await GitAsync(ct, "status", "--porcelain=v1", "-z", "--no-renames",
-                "--untracked-files=all").ConfigureAwait(false);
-            if (status.Code != 0)
-                return TurnSnapshotResult.Skipped("status 失败：" + FirstLine(status.Err));
-
-            var (addPaths, removePaths, skipped, skippedNow) =
-                await SelectTextChangesAsync(state, status.Out, ct).ConfigureAwait(false);
-            var next = state with { Skipped = skipped };
-            var apply = await ApplyChangesAsync(addPaths, removePaths, ct).ConfigureAwait(false);
-            if (apply.Length > 0) return TurnSnapshotResult.Skipped(apply);
-
-            var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
-            var tree = writeTree.Out.Trim();
-            if (writeTree.Code != 0 || tree.Length == 0)
-                return TurnSnapshotResult.Skipped("write-tree 失败：" + FirstLine(writeTree.Err));
+            var snap = await BuildSnapshotAsync(state, ct).ConfigureAwait(false);
+            if (!snap.Ok) return TurnSnapshotResult.Skipped(snap.Note);
+            var next = state with { Skipped = snap.Skipped };
+            var tree = snap.Tree;
 
             var seq = baseline?.Sequence ?? state.Sequence + 1;
             var stamp = baseline?.Stamp;
@@ -252,6 +242,8 @@ public sealed class TurnHistoryService : IDisposable
                 commit = run.Out.Trim();
                 if (run.Code != 0 || commit.Length == 0)
                     return TurnSnapshotResult.Skipped("commit-tree 失败：" + FirstLine(run.Err));
+                WriteMeta(commit, new SnapshotMeta(snap.GitHead, snap.Statuses,
+                    snap.Skipped.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList()));
                 note = text;
             }
 
@@ -261,7 +253,7 @@ public sealed class TurnHistoryService : IDisposable
             await GitAsync(ct, "update-ref", "--no-deref", "HEAD", commit).ConfigureAwait(false);
 
             WriteState(next with { LastCommit = commit, LastTree = tree, Sequence = seq, LastTurnId = turnId });
-            if (skippedNow > 0) _log($"回合快照跳过 {skippedNow} 个二进制 / 超大文件");
+            if (snap.SkippedNow > 0) _log($"回合快照跳过 {snap.SkippedNow} 个二进制 / 超大文件");
             return new TurnSnapshotResult(changed, commit, reference, tree, note)
             {
                 PrevCommit = baseCommit,
@@ -278,24 +270,6 @@ public sealed class TurnHistoryService : IDisposable
         }
     }
 
-    /// <summary>把文本变更加进影子索引；成功返回空串，失败返回可读原因。</summary>
-    private async Task<string> ApplyChangesAsync(List<string> addPaths, List<string> removePaths,
-        CancellationToken ct)
-    {
-        foreach (var chunk in Chunk(addPaths, AddBatchSize))
-        {
-            var add = await GitAsync(ct, ["add", "--", .. chunk]).ConfigureAwait(false);
-            if (add.Code != 0) return "add 失败：" + FirstLine(add.Err);
-        }
-        foreach (var chunk in Chunk(removePaths, AddBatchSize))
-        {
-            var remove = await GitAsync(ct, ["update-index", "--force-remove", "--", .. chunk])
-                .ConfigureAwait(false);
-            if (remove.Code != 0) return "记录删除失败：" + FirstLine(remove.Err);
-        }
-        return "";
-    }
-
     /// <summary>
     /// 回合列表（新的在前）：每轮一行，base / end 按 ref 前缀配对。
     /// 只有 base 的未完成轮（发送后崩溃）不列出；它们的提交仍由 base ref 保活到过期清理。
@@ -306,7 +280,7 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var run = await GitAsync(ct, "for-each-ref", "--sort=-refname",
                 "--format=%(refname)%09%(objectname)%09%(creatordate:iso8601)%09%(subject)", "refs/turns")
                 .ConfigureAwait(false);
@@ -361,7 +335,7 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var run = string.IsNullOrEmpty(from)
                 ? await GitAsync(ct, "diff-tree", "--root", "-p", "--stat", "--patch", to).ConfigureAwait(false)
                 : await GitAsync(ct, "diff", "--stat", "--patch", from, to).ConfigureAwait(false);
@@ -388,11 +362,7 @@ public sealed class TurnHistoryService : IDisposable
         {
             var target = commit.Length > 0 ? commit : ReadState().LastCommit;
             if (target.Length == 0) return null;
-            var size = await GitAsync(ct, "cat-file", "-s", $"{target}:{relative}").ConfigureAwait(false);
-            if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes)
-                return null;
-            var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{target}:{relative}")
-                .ConfigureAwait(false);
+            var blob = await SnapshotFileBytesAsync(target, relative, ct).ConfigureAwait(false);
             return blob is null ? null : DecodeText(blob);
         }
         finally
@@ -401,13 +371,35 @@ public sealed class TurnHistoryService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 读取快照里某路径的文本字节：优先影子快照树；不在树里且该快照未标记为删除时，
+    /// 回落到快照记录的 Git HEAD 版本（干净仓库的写前基线就是 Git HEAD 内容）。
+    /// </summary>
+    private async Task<byte[]?> SnapshotFileBytesAsync(string commit, string path, CancellationToken ct)
+    {
+        if (commit.Length == 0) return null;
+        var size = await GitAsync(ct, "cat-file", "-s", $"{commit}:{path}").ConfigureAwait(false);
+        if (size.Code == 0)
+        {
+            if (!long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes) return null;
+            return await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
+        }
+        var meta = ReadMeta(commit);
+        if (IsDeletedCode(meta.Statuses.TryGetValue(path, out var code) ? code : null)) return null;
+        var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+        if (repo is null) return null;
+        var real = await RealBlobBytesAsync(meta.GitHead, repo, path, ct).ConfigureAwait(false);
+        return real is null || LooksBinary(real) ? null : real;
+    }
+
     /// <summary>供工作区运行时判断是否启用回合快照（非 Git 工作区不提供 Undo）。</summary>
     public Task<bool> CheckGitWorkspaceAsync(CancellationToken ct = default) =>
         IsGitWorkspaceAsync(ct);
 
     /// <summary>
-    /// 两轮之间的文本变更（台账来源）。<paramref name="prev"/> 为空表示首轮基线：
-    /// 没有可归属的写前状态，返回空表（否则整库都会算成新增，撤销会误删文件）。
+    /// 两轮之间的文本变更（台账来源）。影子树里只存「有变更的文本文件」，差异按三方来源合并：
+    /// 影子树 diff、前后快照记录的真实 git status、期间 Git HEAD 变化；干净基线的写前内容
+    /// 从基线记录的真实 Git HEAD 读取。
     /// </summary>
     public async Task<IReadOnlyList<TurnChange>> ChangesAsync(string prev, string curr,
         CancellationToken ct = default)
@@ -416,21 +408,44 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var run = await GitAsync(ct, "diff", "--numstat", "-z", "--no-renames", prev, curr)
+            var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+            if (repo is null) return [];
+            var prevMeta = ReadMeta(prev);
+            var currMeta = ReadMeta(curr);
+
+            var candidates = new Dictionary<string, (int Added, int Removed)>(StringComparer.OrdinalIgnoreCase);
+            var numstat = await GitAsync(ct, "diff", "--numstat", "-z", "--no-renames", prev, curr)
                 .ConfigureAwait(false);
-            if (run.Code != 0) return [];
+            if (numstat.Code == 0)
+            {
+                foreach (var (added, removed, path) in ParseNumstat(numstat.Out))
+                    candidates[path] = (Math.Max(added, 0), Math.Max(removed, 0));
+            }
+            foreach (var path in prevMeta.Statuses.Keys) candidates.TryAdd(path, (0, 0));
+            foreach (var path in currMeta.Statuses.Keys) candidates.TryAdd(path, (0, 0));
+            if (prevMeta.GitHead.Length > 0 && currMeta.GitHead.Length > 0 &&
+                !string.Equals(prevMeta.GitHead, currMeta.GitHead, StringComparison.Ordinal))
+            {
+                var headDiff = await RealGitAsync(ct, "diff-tree", "-r", "-z", "--no-renames", "--name-only",
+                    prevMeta.GitHead, currMeta.GitHead).ConfigureAwait(false);
+                if (headDiff.Code == 0)
+                {
+                    foreach (var repoPath in headDiff.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var path = TranslateFromRepo(repo, repoPath);
+                        if (path is not null) candidates.TryAdd(path, (0, 0));
+                    }
+                }
+            }
 
             var changes = new List<TurnChange>();
-            foreach (var (added, removed, path) in ParseNumstat(run.Out))
+            foreach (var (path, stat) in candidates)
             {
-                if (added < 0 || removed < 0) continue; // 二进制（-/-）
-                var existsBefore = prev.Length > 0 && await BlobExistsAsync(prev, path, ct).ConfigureAwait(false);
-                var before = existsBefore ? await BlobTextAsync(prev, path, ct).ConfigureAwait(false) : "";
-                var deleted = existsBefore && added == 0 && removed > 0;
-                var after = deleted ? "" : await BlobTextAsync(curr, path, ct).ConfigureAwait(false);
-                if (before is null || after is null) continue; // 超过 5 MB / 读不到
-                var status = !existsBefore ? "A" : deleted ? "D" : "M";
-                changes.Add(new TurnChange(path, status, added, removed, existsBefore, before, after));
+                var resolved = await ResolveChangeAsync(prev, curr, prevMeta, currMeta, repo, path, ct)
+                    .ConfigureAwait(false);
+                if (resolved is null) continue;
+                var (status, existedBefore, before, after) = resolved.Value;
+                changes.Add(new TurnChange(path, status, stat.Added, stat.Removed, existedBefore, before, after));
             }
             return changes;
         }
@@ -438,6 +453,40 @@ public sealed class TurnHistoryService : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    private async Task<(string Status, bool ExistedBefore, string Before, string After)?> ResolveChangeAsync(
+        string prev, string curr, SnapshotMeta prevMeta, SnapshotMeta currMeta, RealRepo repo, string path,
+        CancellationToken ct)
+    {
+        var before = await ReadSnapshotStateAsync(prev, prevMeta, repo, path, ct).ConfigureAwait(false);
+        var after = await ReadSnapshotStateAsync(curr, currMeta, repo, path, ct).ConfigureAwait(false);
+        if (before.Exists && !before.IsText) return null;
+        if (after.Exists && !after.IsText) return null;
+        if (!before.Exists && !after.Exists) return null;
+        if (before.Exists && after.Exists &&
+            string.Equals(before.Text, after.Text, StringComparison.Ordinal))
+            return null;
+        var status = !before.Exists ? "A" : !after.Exists ? "D" : "M";
+        return (status, before.Exists, before.Exists ? before.Text : "", after.Exists ? after.Text : "");
+    }
+
+    /// <summary>快照时刻某路径的状态：影子树优先；树里没有时按快照的 git status / Git HEAD 判断。</summary>
+    private async Task<(bool Exists, bool IsText, string Text)> ReadSnapshotStateAsync(string commit,
+        SnapshotMeta meta, RealRepo repo, string path, CancellationToken ct)
+    {
+        if (await BlobExistsAsync(commit, path, ct).ConfigureAwait(false))
+        {
+            var text = await BlobTextAsync(commit, path, ct).ConfigureAwait(false);
+            return (true, text is not null, text ?? "");
+        }
+        if (IsDeletedCode(meta.Statuses.TryGetValue(path, out var code) ? code : null))
+            return (false, true, "");
+        if (!await RealPathExistsAsync(meta.GitHead, repo, path, ct).ConfigureAwait(false))
+            return (false, true, "");
+        var bytes = await RealBlobBytesAsync(meta.GitHead, repo, path, ct).ConfigureAwait(false);
+        if (bytes is null || LooksBinary(bytes)) return (true, false, "");
+        return (true, true, DecodeText(bytes));
     }
 
     /// <summary>
@@ -454,20 +503,37 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+            if (repo is null) return (false, "无法定位 Git 仓库根目录");
             var diskExists = File.Exists(full);
-            var currHash = await RevParseAsync($"{currCommit}:{relativePath}", ct).ConfigureAwait(false);
-            if (currHash is null)
-            {
-                // 本轮快照里没有这个文件：磁盘上也不该有；有就是快照后的新内容。
-                if (diskExists) return (false, "文件在回合快照之后被重新创建，拒绝覆盖");
-            }
-            else
+            var currMeta = ReadMeta(currCommit);
+            if (await BlobExistsAsync(currCommit, relativePath, ct).ConfigureAwait(false))
             {
                 if (!diskExists) return (false, "文件在回合快照之后被删除，拒绝凭旧内容重建");
                 var diskHash = await GitAsync(ct, "hash-object", "--no-filters", "--", relativePath)
                     .ConfigureAwait(false);
-                if (diskHash.Code != 0 || !string.Equals(diskHash.Out.Trim(), currHash, StringComparison.Ordinal))
+                var currHash = await RevParseAsync($"{currCommit}:{relativePath}", ct).ConfigureAwait(false);
+                if (diskHash.Code != 0 || currHash is null ||
+                    !string.Equals(diskHash.Out.Trim(), currHash, StringComparison.Ordinal))
                     return (false, "文件在回合快照之后被修改，拒绝覆盖");
+            }
+            else if (IsDeletedCode(currMeta.Statuses.TryGetValue(relativePath, out var currCode) ? currCode : null))
+            {
+                // 回合结束时该文件处于删除态：磁盘上也不该有；有就是快照后的新内容。
+                if (diskExists) return (false, "文件在回合快照之后被重新创建，拒绝覆盖");
+            }
+            else if (currMeta.GitHead.Length > 0 &&
+                     await RealPathExistsAsync(currMeta.GitHead, repo, relativePath, ct).ConfigureAwait(false))
+            {
+                // 回合结束时文件干净（内容 = Git HEAD）：核对磁盘仍与 HEAD 一致。
+                if (!diskExists) return (false, "文件在回合快照之后被删除，拒绝凭旧内容重建");
+                var clean = await RealGitAsync(ct, "--no-optional-locks", "diff", "--quiet",
+                    currMeta.GitHead, "--", ToRepoPath(repo, relativePath)).ConfigureAwait(false);
+                if (clean.Code != 0) return (false, "文件在回合快照之后被修改，拒绝覆盖");
+            }
+            else
+            {
+                if (diskExists) return (false, "文件在回合快照之后被重新创建，拒绝覆盖");
             }
 
             if (!existedBefore)
@@ -476,8 +542,7 @@ public sealed class TurnHistoryService : IDisposable
                 return (true, $"已撤销新增文件 {relativePath}");
             }
 
-            var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{prevCommit}:{relativePath}")
-                .ConfigureAwait(false);
+            var blob = await SnapshotFileBytesAsync(prevCommit, relativePath, ct).ConfigureAwait(false);
             if (blob is null) return (false, "写前快照不可读");
 
             var dir = Path.GetDirectoryName(full);
@@ -495,6 +560,13 @@ public sealed class TurnHistoryService : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    private async Task<bool> CommitExistsAsync(string commit, CancellationToken ct)
+    {
+        if (commit.Length == 0) return false;
+        var run = await GitAsync(ct, "cat-file", "-e", commit + "^{commit}").ConfigureAwait(false);
+        return run.Code == 0;
     }
 
     private async Task<bool> BlobExistsAsync(string commit, string path, CancellationToken ct)
@@ -535,9 +607,9 @@ public sealed class TurnHistoryService : IDisposable
     }
 
     /// <summary>
-    /// 回到 <paramref name="commit"/> 的工作区状态。守卫只核对快照跟踪过的路径：
-    /// 已跟踪文件比对 HEAD（工作区 + 索引），未跟踪文件排除跳过的二进制 / 超大文件；
-    /// 恢复后索引、HEAD 与 state 一起回到目标回合，下一轮从恢复点继续做增量。
+    /// 回到 <paramref name="commit"/> 的工作区状态。影子快照只存有变更的文本文件：
+    /// 守卫核对当前快照跟踪/删除/跳过的路径及快照之后的新文本改动；
+    /// 恢复按「当前快照 ∪ 目标快照」涉及的文件逐个回到目标三态（快照内容 / 删除态 / Git HEAD 干净内容）。
     /// </summary>
     public async Task<(bool Ok, string Message)> RestoreAsync(string commit, CancellationToken ct = default)
     {
@@ -545,44 +617,68 @@ public sealed class TurnHistoryService : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var state = ReadState();
             var conflict = await FindRestoreConflictAsync(state, ct).ConfigureAwait(false);
             if (conflict is not null) return (false, "磁盘内容已不是最近一轮快照，拒绝覆盖：" + conflict);
+            var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+            if (repo is null) return (false, "无法定位 Git 仓库根目录");
 
-            var tree = await GitAsync(ct, "ls-tree", "-r", "-z", "--name-only", commit).ConfigureAwait(false);
-            if (tree.Code != 0) return (false, "读取快照文件列表失败：" + FirstLine(tree.Err));
-            var paths = tree.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            var targetMeta = ReadMeta(commit);
+            var currMeta = ReadMeta(state.LastCommit);
+            var targetTreePaths = await TreePathsAsync(commit, ct).ConfigureAwait(false);
+            var currTreePaths = await TreePathsAsync(state.LastCommit, ct).ConfigureAwait(false);
+            var currSkipped = state.Skipped;
+            var targetSkipped = new HashSet<string>(targetMeta.Skipped, StringComparer.OrdinalIgnoreCase);
 
-            foreach (var path in paths)
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in targetTreePaths) paths.Add(p);
+            foreach (var p in currTreePaths) paths.Add(p);
+            foreach (var p in targetMeta.Statuses.Keys) paths.Add(p);
+            foreach (var p in currMeta.Statuses.Keys) paths.Add(p);
+
+            var restored = 0;
+            foreach (var path in paths.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
+                if (currSkipped.ContainsKey(path) || targetSkipped.Contains(path)) continue;
                 var full = SafeCombine(path);
                 if (full is null) continue;
-                var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
-                if (blob is null) continue;
-                var dir = Path.GetDirectoryName(full);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                await File.WriteAllBytesAsync(full, blob, ct).ConfigureAwait(false);
-            }
-
-            // 当前快照里有、目标快照里没有的文件删除（只删影子仓库跟踪过的路径）。
-            if (state.LastTree.Length > 0)
-            {
-                var current = await GitAsync(ct, "ls-tree", "-r", "-z", "--name-only", state.LastTree)
-                    .ConfigureAwait(false);
-                if (current.Code == 0)
+                if (targetTreePaths.Contains(path))
                 {
-                    var keep = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
-                    foreach (var path in current.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                    var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
+                    if (blob is null) continue;
+                    await WriteDiskFileAsync(full, blob, ct).ConfigureAwait(false);
+                    restored++;
+                    continue;
+                }
+                if (IsDeletedCode(targetMeta.Statuses.TryGetValue(path, out var targetCode) ? targetCode : null))
+                {
+                    // 目标快照里该文件是「已删除」的脏状态。
+                    if (File.Exists(full))
                     {
-                        if (keep.Contains(path)) continue;
-                        var full = SafeCombine(path);
-                        if (full is not null && File.Exists(full)) File.Delete(full);
+                        File.Delete(full);
+                        restored++;
                     }
+                    continue;
+                }
+                if (targetMeta.GitHead.Length > 0 &&
+                    await RealPathExistsAsync(targetMeta.GitHead, repo, path, ct).ConfigureAwait(false))
+                {
+                    // 目标快照里该文件干净：恢复成目标时刻的 Git HEAD 内容。
+                    var bytes = await RealBlobBytesAsync(targetMeta.GitHead, repo, path, ct).ConfigureAwait(false);
+                    if (bytes is null) continue;
+                    await WriteDiskFileAsync(full, bytes, ct).ConfigureAwait(false);
+                    restored++;
+                    continue;
+                }
+                // 目标快照里不存在且 Git 中也没有：本轮/快照后新建的未跟踪文件，删除。
+                if (File.Exists(full))
+                {
+                    File.Delete(full);
+                    restored++;
                 }
             }
 
-            // 索引直接对齐目标 tree：不再 add -A，避免把快照本来跳过的二进制重新加进来。
             var readTree = await GitAsync(ct, "read-tree", commit).ConfigureAwait(false);
             if (readTree.Code != 0)
                 return (false, "对齐索引失败：" + FirstLine(readTree.Err));
@@ -591,8 +687,13 @@ public sealed class TurnHistoryService : IDisposable
             var nextTree = targetTree.Code == 0 && targetTree.Out.Trim().Length > 0
                 ? targetTree.Out.Trim()
                 : state.LastTree;
-            WriteState(state with { LastCommit = commit, LastTree = nextTree });
-            return (true, $"已恢复到 {commit[..Math.Min(12, commit.Length)]}（{paths.Length} 个文件）");
+            var nextSkipped = new Dictionary<string, SkippedFile>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in targetSkipped)
+            {
+                if (currSkipped.TryGetValue(path, out var cached)) nextSkipped[path] = cached;
+            }
+            WriteState(state with { LastCommit = commit, LastTree = nextTree, Skipped = nextSkipped });
+            return (true, $"已恢复到 {commit[..Math.Min(12, commit.Length)]}（{restored} 个文件）");
         }
         catch (Exception ex)
         {
@@ -604,31 +705,64 @@ public sealed class TurnHistoryService : IDisposable
         }
     }
 
+    private static async Task WriteDiskFileAsync(string full, byte[] bytes, CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        await File.WriteAllBytesAsync(full, bytes, ct).ConfigureAwait(false);
+    }
+
+    private async Task<HashSet<string>> TreePathsAsync(string commit, CancellationToken ct)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (commit.Length == 0) return set;
+        var run = await GitAsync(ct, "ls-tree", "-r", "-z", "--name-only", commit).ConfigureAwait(false);
+        if (run.Code != 0) return set;
+        foreach (var path in run.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries)) set.Add(path);
+        return set;
+    }
+
     /// <summary>
-    /// 恢复守卫：已跟踪文件用 <c>diff --quiet HEAD</c> 比对工作区与索引；
-    /// 未跟踪文件排除 <c>state.Skipped</c> 与按现行规则判为二进制 / 超 5 MB 的路径后仍非空即冲突。
+    /// 恢复守卫：当前快照跟踪的文本文件必须仍与快照字节一致；快照里记为删除的路径必须仍不存在；
+    /// 当前真实 git status 里出现快照之外的新文本改动即冲突（跳过的二进制 / 超大文件不参与）。
     /// </summary>
     private async Task<string?> FindRestoreConflictAsync(TurnState state, CancellationToken ct)
     {
         if (state.LastCommit.Length == 0) return null;
+        var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+        if (repo is null) return "无法定位 Git 仓库根目录";
+        var meta = ReadMeta(state.LastCommit);
 
-        var workTree = await GitAsync(ct, "diff", "--quiet", "HEAD", "--").ConfigureAwait(false);
-        if (workTree.Code == 1)
-            return await FirstZPathAsync(ct, "diff", "--name-only", "-z", "HEAD", "--").ConfigureAwait(false)
-                   ?? "(已跟踪文件)";
-        if (workTree.Code != 0) return "核对工作区失败：" + FirstLine(workTree.Err);
-
-        var index = await GitAsync(ct, "diff", "--cached", "--quiet", "HEAD", "--").ConfigureAwait(false);
-        if (index.Code == 1)
-            return await FirstZPathAsync(ct, "diff", "--cached", "--name-only", "-z", "HEAD", "--")
-                       .ConfigureAwait(false) ?? "(索引)";
-        if (index.Code != 0) return "核对索引失败：" + FirstLine(index.Err);
-
-        var others = await GitAsync(ct, "ls-files", "--others", "--exclude-standard", "-z")
-            .ConfigureAwait(false);
-        if (others.Code != 0) return "核对未跟踪文件失败：" + FirstLine(others.Err);
-        foreach (var path in others.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        var tracked = await TreePathsAsync(state.LastCommit, ct).ConfigureAwait(false);
+        foreach (var path in tracked)
         {
+            if (state.Skipped.ContainsKey(path)) continue;
+            var full = SafeCombine(path);
+            if (full is null) continue;
+            if (!File.Exists(full)) return path;
+            var diskHash = await GitAsync(ct, "hash-object", "--no-filters", "--", path).ConfigureAwait(false);
+            var blobHash = await RevParseAsync($"{state.LastCommit}:{path}", ct).ConfigureAwait(false);
+            if (diskHash.Code != 0 || blobHash is null ||
+                !string.Equals(diskHash.Out.Trim(), blobHash, StringComparison.Ordinal))
+                return path;
+        }
+
+        foreach (var (path, code) in meta.Statuses)
+        {
+            if (!IsDeletedCode(code)) continue;
+            if (state.Skipped.ContainsKey(path)) continue;
+            var full = SafeCombine(path);
+            if (full is not null && File.Exists(full)) return path;
+        }
+
+        var statusRun = await RealGitAsync(ct, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+            "--no-renames", "--untracked-files=all").ConfigureAwait(false);
+        if (statusRun.Code != 0) return "核对工作区失败：" + FirstLine(statusRun.Err);
+        foreach (var (_, repoPath) in ParseStatus(statusRun.Out))
+        {
+            var path = TranslateFromRepo(repo, repoPath);
+            if (path is null) continue;
+            if (meta.Statuses.ContainsKey(path)) continue;
             if (state.Skipped.ContainsKey(path)) continue;
             var full = SafeCombine(path);
             if (full is null || !File.Exists(full)) continue;
@@ -639,21 +773,14 @@ public sealed class TurnHistoryService : IDisposable
         return null;
     }
 
-    private async Task<string?> FirstZPathAsync(CancellationToken ct, params string[] args)
-    {
-        var run = await GitAsync(ct, args).ConfigureAwait(false);
-        if (run.Code != 0) return null;
-        return run.Out.Split('\0', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-    }
-
-    /// <summary>删除超过保留期的 ref，再清 reflog 与不可达对象。</summary>
+    /// <summary>删除超过保留期的 ref，再清 reflog、孤立的快照元数据与不可达对象。</summary>
     public async Task CleanupAsync(CancellationToken ct = default)
     {
         if (!await IsGitWorkspaceAsync(ct).ConfigureAwait(false)) return;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureRepositoryAsync().ConfigureAwait(false);
+            await EnsureRepositoryAsync(ct).ConfigureAwait(false);
             var list = await GitAsync(ct, "for-each-ref", "--format=%(refname)", "refs/turns")
                 .ConfigureAwait(false);
             if (list.Code != 0) return;
@@ -668,10 +795,40 @@ public sealed class TurnHistoryService : IDisposable
             await ParkHeadAsync(ct).ConfigureAwait(false);
             await GitAsync(ct, "reflog", "expire", "--expire=now", "--all").ConfigureAwait(false);
             await GitAsync(ct, "gc", "--prune=now", "--quiet").ConfigureAwait(false);
+            await PruneMetaAsync(ct).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>删掉不再被任何回合 ref / state 引用的快照元数据文件。</summary>
+    private async Task PruneMetaAsync(CancellationToken ct)
+    {
+        try
+        {
+            if (!Directory.Exists(_metaDir)) return;
+            var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var refs = await GitAsync(ct, "for-each-ref", "--format=%(objectname)", "refs/turns")
+                .ConfigureAwait(false);
+            if (refs.Code == 0)
+            {
+                foreach (var line in refs.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    keep.Add(line.Trim());
+            }
+            var state = ReadState();
+            if (state.LastCommit.Length > 0) keep.Add(state.LastCommit);
+            foreach (var file in Directory.EnumerateFiles(_metaDir, "*.json"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (keep.Contains(name)) continue;
+                try { File.Delete(file); } catch (Exception) { /* 占用 / 并发删除 */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log($"回合快照元数据清理失败：{ex.Message}");
         }
     }
 
@@ -714,52 +871,119 @@ public sealed class TurnHistoryService : IDisposable
         return _gitWorkspace.Value;
     }
 
-    private async Task EnsureRepositoryAsync()
+    /// <summary>
+    /// 确保影子仓库可用。影子仓库只记录「真实 git status 报告有变更」的文本文件，
+    /// 干净仓库里影子索引为空（没有任何文件跟踪）。
+    /// </summary>
+    private async Task EnsureRepositoryAsync(CancellationToken ct)
     {
         if (!Directory.Exists(_gitDir))
-        {
-            Directory.CreateDirectory(_root);
-            var init = await RunProcessAsync(["init", "--bare", "--quiet", _gitDir], withIndex: false,
-                ct: CancellationToken.None).ConfigureAwait(false);
-            if (init.Code != 0) throw new InvalidOperationException("init 失败：" + FirstLine(init.Err));
-            Directory.CreateDirectory(Path.Combine(_gitDir, "info"));
-            await File.WriteAllTextAsync(Path.Combine(_gitDir, "info", "exclude"), DefaultExcludes)
-                .ConfigureAwait(false);
-        }
+            await CreateBareRepositoryAsync(ct).ConfigureAwait(false);
+        Directory.CreateDirectory(_metaDir);
     }
 
-    /// <summary>
-    /// 从 porcelain 状态里挑出可记录的文本变更：删除项查上一轮 blob 是否文本，
-    /// 新增 / 修改项按扩展名预筛 + 前 8 KB NUL 嗅探；二进制与超过 5 MB 的文件跳过并记入缓存。
-    /// </summary>
-    private async Task<(List<string> Add, List<string> Remove, Dictionary<string, SkippedFile> Skipped, int SkippedNow)>
-        SelectTextChangesAsync(TurnState state, string status, CancellationToken ct)
+    private async Task CreateBareRepositoryAsync(CancellationToken ct)
     {
-        var add = new List<string>();
-        var remove = new List<string>();
+        Directory.CreateDirectory(_root);
+        Directory.CreateDirectory(_metaDir);
+        var init = await RunProcessAsync(["init", "--bare", "--quiet", _gitDir], withIndex: false,
+            ct: CancellationToken.None).ConfigureAwait(false);
+        if (init.Code != 0) throw new InvalidOperationException("init 失败：" + FirstLine(init.Err));
+        Directory.CreateDirectory(Path.Combine(_gitDir, "info"));
+        await File.WriteAllTextAsync(Path.Combine(_gitDir, "info", "exclude"), DefaultExcludes)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>解析真实仓库顶层目录与 cwd 相对顶层的路径前缀（子目录工作区）；只读 rev-parse。</summary>
+    private async Task<RealRepo?> GetRealRepoAsync(CancellationToken ct)
+    {
+        if (_realRepoResolved) return _realRepo;
+        RealRepo? repo = null;
+        var probe = await RealGitAsync(ct, "rev-parse", "--show-toplevel").ConfigureAwait(false);
+        if (probe.Code == 0)
+        {
+            var top = probe.Out.Trim();
+            if (top.Length > 0)
+            {
+                var topFull = NormalizePath(top);
+                var cwdFull = NormalizePath(_cwd);
+                if (string.Equals(topFull, cwdFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    repo = new RealRepo(topFull, "");
+                }
+                else
+                {
+                    var rel = Path.GetRelativePath(topFull, cwdFull).Replace('\\', '/');
+                    if (rel.Length > 0 && rel != "." && !rel.StartsWith("..", StringComparison.Ordinal))
+                        repo = new RealRepo(topFull, rel.TrimEnd('/') + "/");
+                }
+            }
+        }
+        _realRepo = repo;
+        _realRepoResolved = true;
+        return repo;
+    }
+
+    private static string NormalizePath(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private sealed record SnapshotData(bool Ok, string Note, string Tree, string GitHead,
+        Dictionary<string, string> Statuses, List<string> TextPaths,
+        Dictionary<string, SkippedFile> Skipped, int SkippedNow);
+
+    private sealed record SnapshotMeta(string GitHead, Dictionary<string, string> Statuses, List<string> Skipped)
+    {
+        public static SnapshotMeta Empty { get; } = new("", new(StringComparer.OrdinalIgnoreCase), []);
+    }
+
+    private static SnapshotData SnapFailed(string note) =>
+        new(false, note, "", "", new(StringComparer.OrdinalIgnoreCase), [], new(StringComparer.OrdinalIgnoreCase), 0);
+
+    /// <summary>
+    /// 拍一次「已变更文件」快照：真实 git status（只读，--no-optional-locks）给出改动清单 →
+    /// 只挑文本文件重建影子索引（read-tree --empty 清空后 add -f）→ write-tree。
+    /// 干净仓库得到空树，影子仓库不跟踪任何文件。
+    /// </summary>
+    private async Task<SnapshotData> BuildSnapshotAsync(TurnState state, CancellationToken ct)
+    {
+        var repo = await GetRealRepoAsync(ct).ConfigureAwait(false);
+        if (repo is null)
+            return SnapFailed("无法定位 Git 仓库根目录");
+
+        var statusRun = await RealGitAsync(ct, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+            "--no-renames", "--untracked-files=all").ConfigureAwait(false);
+        if (statusRun.Code != 0)
+            return SnapFailed("status 失败：" + FirstLine(statusRun.Err));
+
+        var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<(string Code, string Path)>();
+        foreach (var (code, repoPath) in ParseStatus(statusRun.Out))
+        {
+            var path = TranslateFromRepo(repo, repoPath);
+            if (path is null) continue; // 工作区之外（仓库子目录模式）
+            statuses[path] = code;
+            candidates.Add((code, path));
+        }
+
+        var headRun = await RealGitAsync(ct, "rev-parse", "--verify", "--quiet", "HEAD").ConfigureAwait(false);
+        var gitHead = headRun.Code == 0 ? headRun.Out.Trim() : "";
+
         var skipped = new Dictionary<string, SkippedFile>(state.Skipped, StringComparer.OrdinalIgnoreCase);
         var skippedNow = 0;
-
-        foreach (var (code, path) in ParseStatus(status))
+        var add = new List<string>();
+        foreach (var (code, path) in candidates)
         {
-            if (code.Contains('D'))
-            {
-                if (await PrevBlobIsTextAsync(state.LastCommit, path, ct).ConfigureAwait(false))
-                    remove.Add(path);
-                else skippedNow++;
-                continue;
-            }
-
+            if (code.Contains('D')) continue; // 删除：快照不存文件，差异阶段按 GitHead / 上一快照还原
             var full = SafeCombine(path);
             if (full is null || !File.Exists(full))
             {
                 skippedNow++;
                 continue;
             }
-
             var info = new FileInfo(full);
             if (info.Length > MaxTextBytes)
             {
+                skipped[path] = new SkippedFile(info.Length, info.LastWriteTimeUtc.Ticks);
                 skippedNow++;
                 continue;
             }
@@ -780,18 +1004,91 @@ public sealed class TurnHistoryService : IDisposable
             add.Add(path);
         }
 
-        return (add, remove, skipped, skippedNow);
+        // 重建影子索引：只含本轮改动清单里的文本文件；干净时索引为空。
+        var reset = await GitAsync(ct, "read-tree", "--empty").ConfigureAwait(false);
+        if (reset.Code != 0) return SnapFailed("清空影子索引失败：" + FirstLine(reset.Err));
+        foreach (var chunk in Chunk(add, AddBatchSize))
+        {
+            var run = await GitAsync(ct, ["add", "-f", "--", .. chunk]).ConfigureAwait(false);
+            if (run.Code != 0) return SnapFailed("add 失败：" + FirstLine(run.Err));
+        }
+        var writeTree = await GitAsync(ct, "write-tree").ConfigureAwait(false);
+        var tree = writeTree.Out.Trim();
+        if (writeTree.Code != 0 || tree.Length == 0)
+            return SnapFailed("write-tree 失败：" + FirstLine(writeTree.Err));
+
+        return new SnapshotData(true, "", tree, gitHead, statuses, add, skipped, skippedNow);
     }
 
-    private async Task<bool> PrevBlobIsTextAsync(string commit, string path, CancellationToken ct)
+    private static string? TranslateFromRepo(RealRepo repo, string repoPath)
     {
-        // 上一轮没有该文件（或还没有任何提交）：删除项不在记录范围内。
-        if (commit.Length == 0) return false;
-        var size = await GitAsync(ct, "cat-file", "-s", $"{commit}:{path}").ConfigureAwait(false);
-        if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes)
-            return false;
-        var blob = await GitBytesAsync(ct, "cat-file", "blob", $"{commit}:{path}").ConfigureAwait(false);
-        return blob is not null && !LooksBinary(blob);
+        if (repo.Prefix.Length == 0) return repoPath;
+        if (!repoPath.StartsWith(repo.Prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        return repoPath[repo.Prefix.Length..];
+    }
+
+    private static string ToRepoPath(RealRepo repo, string path) =>
+        repo.Prefix.Length == 0 ? path : repo.Prefix + path;
+
+    private static bool IsDeletedCode(string? code) => code is not null && code.Contains('D');
+
+    private string MetaPath(string commit) => Path.Combine(_metaDir, commit + ".json");
+
+    private void WriteMeta(string commit, SnapshotMeta meta)
+    {
+        try
+        {
+            Directory.CreateDirectory(_metaDir);
+            var statuses = new JsonObject();
+            foreach (var (path, code) in meta.Statuses) statuses[path] = code;
+            var skipped = new JsonArray();
+            foreach (var path in meta.Skipped) skipped.Add((JsonNode?)JsonValue.Create(path));
+            var json = new JsonObject
+            {
+                ["gitHead"] = meta.GitHead,
+                ["statuses"] = statuses,
+                ["skipped"] = skipped,
+            };
+            File.WriteAllText(MetaPath(commit), json.ToJsonString());
+        }
+        catch (Exception ex)
+        {
+            _log($"回合快照元数据写入失败：{ex.Message}");
+        }
+    }
+
+    private SnapshotMeta ReadMeta(string commit)
+    {
+        if (commit.Length == 0) return SnapshotMeta.Empty;
+        try
+        {
+            var full = MetaPath(commit);
+            if (!File.Exists(full)) return SnapshotMeta.Empty;
+            if (JsonNode.Parse(File.ReadAllText(full)) is not JsonObject json) return SnapshotMeta.Empty;
+            var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (json["statuses"] is JsonObject map)
+            {
+                foreach (var (path, node) in map)
+                {
+                    var code = node?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(code)) statuses[path] = code;
+                }
+            }
+            var skipped = new List<string>();
+            if (json["skipped"] is JsonArray arr)
+            {
+                foreach (var node in arr)
+                {
+                    var path = node?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(path)) skipped.Add(path);
+                }
+            }
+            return new SnapshotMeta(json["gitHead"]?.GetValue<string>() ?? "", statuses, skipped);
+        }
+        catch (Exception)
+        {
+            return SnapshotMeta.Empty;
+        }
     }
 
     private static bool IsTextFile(string full, long length)
@@ -864,6 +1161,19 @@ public sealed class TurnHistoryService : IDisposable
         if (!Directory.Exists(full)) return;
         try
         {
+            // git 对象文件默认只读，Windows 下递归删除会拒绝访问，先清掉只读属性。
+            foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if ((File.GetAttributes(file) & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, FileAttributes.Normal);
+                }
+                catch (Exception)
+                {
+                    // 单个文件清理失败交给下面 Directory.Delete 报错。
+                }
+            }
             Directory.Delete(full, recursive: true);
             _log($"已清除回合快照：{full}");
         }
@@ -940,17 +1250,24 @@ public sealed class TurnHistoryService : IDisposable
 
     // ── git 子进程 ──
 
+    private IEnumerable<string> GitGlobalArgs(bool withWorkTree)
+    {
+        yield return "--git-dir=" + _gitDir;
+        if (withWorkTree) yield return "--work-tree=" + _cwd;
+        yield return "-c";
+        yield return "core.autocrlf=false";
+        yield return "-c";
+        yield return "core.fileMode=false";
+        yield return "-c";
+        yield return "core.longpaths=true";
+    }
+
     private Task<GitRun> GitAsync(CancellationToken ct, params string[] args) =>
-        RunProcessAsync(
-            ["--git-dir=" + _gitDir, "--work-tree=" + _cwd, "-c", "core.autocrlf=false",
-                "-c", "core.fileMode=false", .. args],
-            withIndex: true, ct: ct);
+        RunProcessAsync([.. GitGlobalArgs(true), .. args], withIndex: true, ct: ct);
 
     private async Task<byte[]?> GitBytesAsync(CancellationToken ct, params string[] args)
     {
-        var info = CreateInfo(
-            ["--git-dir=" + _gitDir, "-c", "core.autocrlf=false", "-c", "core.fileMode=false", .. args],
-            withIndex: false);
+        var info = CreateInfo([.. GitGlobalArgs(false), .. args], withIndex: false);
         using var process = new Process { StartInfo = info };
         if (!process.Start()) return null;
         await using var stdout = new MemoryStream();
@@ -1012,6 +1329,94 @@ public sealed class TurnHistoryService : IDisposable
         // 明确关闭全局配置里的换行 / 行尾转换，保存磁盘字节原样。
         info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         return info;
+    }
+
+    // ── 真实仓库只读访问（不注入影子 GIT_DIR / GIT_INDEX_FILE，保留用户完整配置） ──
+
+    private async Task<GitRun> RealGitAsync(CancellationToken ct, params string[] args)
+    {
+        var info = CreateRealInfo(args);
+        try
+        {
+            using var process = new Process { StartInfo = info };
+            if (!process.Start()) return new GitRun(-1, "", "进程未启动");
+            var stdout = process.StandardOutput.ReadToEndAsync(ct);
+            var stderr = process.StandardError.ReadToEndAsync(ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(GitTimeoutMs);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
+                return new GitRun(-1, "", "git 超时");
+            }
+            return new GitRun(process.ExitCode, await stdout.ConfigureAwait(false),
+                await stderr.ConfigureAwait(false));
+        }
+        catch (Exception ex)
+        {
+            return new GitRun(-1, "", ex.Message);
+        }
+    }
+
+    private async Task<byte[]?> RealGitBytesAsync(CancellationToken ct, params string[] args)
+    {
+        var info = CreateRealInfo(args);
+        using var process = new Process { StartInfo = info };
+        if (!process.Start()) return null;
+        await using var stdout = new MemoryStream();
+        var copy = process.StandardOutput.BaseStream.CopyToAsync(stdout, ct);
+        var err = process.StandardError.ReadToEndAsync(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(GitTimeoutMs);
+        try
+        {
+            await Task.WhenAll(copy, err, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
+            return null;
+        }
+        if (process.ExitCode != 0) return null;
+        return stdout.ToArray();
+    }
+
+    private ProcessStartInfo CreateRealInfo(string[] args)
+    {
+        var info = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = _cwd,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        return info;
+    }
+
+    private async Task<bool> RealPathExistsAsync(string gitHead, RealRepo repo, string path, CancellationToken ct)
+    {
+        if (gitHead.Length == 0) return false;
+        var run = await RealGitAsync(ct, "cat-file", "-e", $"{gitHead}:{ToRepoPath(repo, path)}")
+            .ConfigureAwait(false);
+        return run.Code == 0;
+    }
+
+    private async Task<byte[]?> RealBlobBytesAsync(string gitHead, RealRepo repo, string path, CancellationToken ct)
+    {
+        if (gitHead.Length == 0) return null;
+        var spec = $"{gitHead}:{ToRepoPath(repo, path)}";
+        var size = await RealGitAsync(ct, "cat-file", "-s", spec).ConfigureAwait(false);
+        if (size.Code != 0 || !long.TryParse(size.Out.Trim(), out var bytes) || bytes > MaxTextBytes) return null;
+        return await RealGitBytesAsync(ct, "cat-file", "blob", spec).ConfigureAwait(false);
     }
 
     // ── 工具方法 ──
@@ -1104,6 +1509,8 @@ public sealed class TurnHistoryService : IDisposable
         public string CreatedAt { get; set; } = "";
         public string Subject { get; set; } = "";
     }
+
+    private sealed record RealRepo(string TopLevel, string Prefix);
 
     private sealed record TurnState(string Workspace, string LastCommit, string LastTree, int Sequence,
         Dictionary<string, SkippedFile> Skipped, string LastTurnId);

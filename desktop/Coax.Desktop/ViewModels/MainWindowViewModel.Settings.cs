@@ -391,12 +391,12 @@ public partial class MainWindowViewModel
             _logLevel = level.ToLowerInvariant();
     }
 
-    /// <summary>类别 → 级别：报文/更新是 trace，视图类 debug，权限与 vendor 告警是 warn。</summary>
-    private static string LevelOfCategory(string category) => category switch
+    /// <summary>类别 → 级别：真实失败是 error；报文/更新是 trace；视图类与 vendor 协议通知是 debug（默认 info 不显示噪声）；其余是 info。</summary>
+    internal static string LevelOfCategory(string category) => category switch
     {
+        "error" => "error",
         "wire" or "update" or "traffic" => "trace",
-        "ui" or "view" or "shot" or "layout" => "debug",
-        "vendor" or "permission" or "error" => "warn",
+        "ui" or "view" or "shot" or "layout" or "vendor" => "debug",
         _ => "info",
     };
 

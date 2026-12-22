@@ -266,34 +266,40 @@ public sealed class B3_8UiRefactorTests
     }
 
     [Fact]
-    public void X08_Context_Donut_Keyboard_And_Copy_Path_Is_Wired()
+    public void X08_Context_Donut_Is_Hover_Only_And_Panel_Is_Read_Only()
     {
         var main = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
         Assert.Contains("<Border x:Name=\"ContextDonutHit\"", main);
-        Assert.Contains("Classes=\"donutHitBtn\" AutomationProperties.AutomationId=\"contextDonutHit\"", main);
-        Assert.Contains("AutomationProperties.Name=\"上下文用量\"", main);
-        Assert.Contains("ToolTip.Tip=\"上下文用量（Enter / Space 打开，Esc 关闭）\"", main);
-        Assert.Contains("Command=\"{Binding ToggleContextPanelCommand}\"", main);
-        Assert.Contains("IsHitTestVisible=\"{Binding ContextPanelPinned}\"", main);
-        Assert.Contains("svc:FocusTrap.IsEnabled=\"{Binding ContextPanelPinned}\"", main);
+        Assert.Contains("PointerEntered=\"OnContextDonutPointerEntered\"", main);
+        Assert.Contains("PointerExited=\"OnContextDonutPointerExited\"", main);
+        Assert.DoesNotContain("donutHitBtn", main);
+        Assert.DoesNotContain("ToggleContextPanelCommand", main);
+        Assert.DoesNotContain("ContextPanelPinned", main);
+        Assert.DoesNotContain("上下文用量（Enter / Space 打开，Esc 关闭）", main);
+        Assert.DoesNotContain("svc:FocusTrap.IsEnabled=\"{Binding ContextPanelPinned}\"", main);
 
         var panel = Read("desktop", "Coax.Desktop", "Views", "ContextUsagePanel.axaml");
-        Assert.Contains("Content=\"复制用量\"", panel);
-        Assert.Contains("AutomationProperties.Name=\"复制用量\"", panel);
-        Assert.Contains("CopyContextUsageCommand", panel);
+        Assert.DoesNotContain("复制用量", panel);
+        Assert.DoesNotContain("CopyContextUsageCommand", panel);
+        Assert.DoesNotContain("<Button", panel);
 
         var nav = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Nav.cs");
-        Assert.Contains("partial void OnContextPanelOpenChanged(bool value)", nav);
-        Assert.Contains("if (!value) ContextPanelPinned = false;", nav);
-        Assert.Contains("private void ToggleContextPanel()", nav);
-        Assert.Contains("private void CloseContextPanel()", nav);
-        Assert.Contains("Composer.ContextPanel.BuildCopyText()", nav);
-        Assert.Contains("CopyRequested?.Invoke(text);", nav);
+        Assert.DoesNotContain("ContextPanelPinned", nav);
+        Assert.DoesNotContain("ToggleContextPanel", nav);
+        Assert.DoesNotContain("CloseContextPanel", nav);
+        Assert.DoesNotContain("CopyContextUsage", nav);
+        Assert.DoesNotContain("BuildCopyText", nav);
 
         var layout = Read("desktop", "Coax.Desktop", "Views", "MainWindow.LayoutPersistence.cs");
-        Assert.Contains("if (_vm.ContextPanelPinned)", layout);
-        Assert.Contains("_vm.CloseContextPanelCommand.Execute(null);", layout);
+        Assert.DoesNotContain("ContextPanelPinned", layout);
+        Assert.DoesNotContain("CloseContextPanelCommand", layout);
         Assert.Contains("e.Source is not Button && ComposerOf(e.Source)", layout);
+
+        var flyout = Read("desktop", "Coax.Desktop", "Views", "MainWindow.FlyoutLayout.cs");
+        Assert.DoesNotContain("ContextPanelPinned", flyout);
+        Assert.Contains("TimeSpan.FromMilliseconds(140)", flyout);
+        Assert.Contains("_vm.ContextPanelOpen = true;", flyout);
+        Assert.Contains("_vm.ContextPanelOpen = false;", flyout);
 
         var trap = Read("desktop", "Coax.Desktop", "Services", "FocusTrap.cs");
         Assert.Contains("public void Detach()", trap);

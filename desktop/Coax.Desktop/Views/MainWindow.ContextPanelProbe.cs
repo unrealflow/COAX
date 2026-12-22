@@ -6,10 +6,12 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Coax.Acp.Leader;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
@@ -101,6 +103,20 @@ public partial class MainWindow
         await Task.Delay(180);
         var geometry = await Dispatcher.UIThread.InvokeAsync(() => PanelGeometry(panel));
         lines.Add($"CTXPANEL.normal-panel-visible ok={geometry.Visible} {geometry.Text}");
+        // 面板只读：无复制按钮 / 无任何按钮、环无 ToolTip、面板不参与命中测试。
+        var passive = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var donutTip = ToolTip.GetTip(donut) as string ?? "";
+            var donutButtons = donut.GetVisualDescendants().OfType<Button>().Count();
+            var panelButtons = panel.GetVisualDescendants().OfType<Button>().Count();
+            var panelHit = panel.IsHitTestVisible;
+            return (donutTip, donutButtons, panelButtons, panelHit);
+        });
+        var passiveOk = passive.donutTip.Length == 0 && passive.donutButtons == 0 &&
+                        passive.panelButtons == 0 && !passive.panelHit;
+        lines.Add($"CTXPANEL.passive-readonly ok={passiveOk} donutTip='{passive.donutTip}' " +
+                  $"donutButtons={passive.donutButtons} panelButtons={passive.panelButtons} " +
+                  $"hitTest={passive.panelHit}");
         await ShotAsync(dir, "59-context-panel");
 
         // 窄窗：宽度压到 900（窗口下限），面板仍须落在视口内。
@@ -117,141 +133,6 @@ public partial class MainWindow
         var closed = await WaitContextPanelUiAsync(() => !vm.ContextPanelOpen && !panel.IsVisible, 800);
         Trace($"closed={closed}");
         lines.Add($"CTXPANEL.hover-exit-closes ok={closed} open={vm.ContextPanelOpen} visible={panel.IsVisible}");
-
-        // X-08：键盘路径——Tab 聚焦环形图按钮，Enter 打开固定面板；复制入口读回剪贴板；Esc 关闭并归还焦点。
-        Button? donutButton = null;
-        var focusedDonut = false;
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            donutButton = donut.GetVisualDescendants().OfType<Button>().FirstOrDefault();
-            if (donutButton is null) return;
-            donutButton.Focus(NavigationMethod.Tab);
-            focusedDonut = donutButton.IsFocused;
-        });
-        var downHandled = false;
-        var upHandled = false;
-        var clickRaised = false;
-        var buttonEnabled = false;
-        var commandCanExecute = false;
-        if (donutButton is not null)
-        {
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                donutButton.Click += (_, _) => clickRaised = true;
-                buttonEnabled = donutButton.IsEffectivelyEnabled;
-                commandCanExecute = donutButton.Command?.CanExecute(donutButton.CommandParameter) ?? false;
-                // Avalonia 的 Button 以 Key.Return 响应主键盘 Enter（Key.Enter 是数字键盘 Enter）。
-                var down = new KeyEventArgs
-                {
-                    RoutedEvent = InputElement.KeyDownEvent,
-                    Key = Key.Return,
-                    Source = donutButton,
-                };
-                donutButton.RaiseEvent(down);
-                downHandled = down.Handled;
-                var up = new KeyEventArgs
-                {
-                    RoutedEvent = InputElement.KeyUpEvent,
-                    Key = Key.Return,
-                    Source = donutButton,
-                };
-                donutButton.RaiseEvent(up);
-                upHandled = up.Handled;
-            });
-        }
-        var keyboardOpened = await WaitContextPanelUiAsync(
-            () => vm.ContextPanelPinned && vm.ContextPanelOpen && panel.IsVisible, 800);
-        lines.Add($"CTXPANEL.keyboard-opens ok={focusedDonut && keyboardOpened} " +
-                  $"focused={focusedDonut} downHandled={downHandled} upHandled={upHandled} " +
-                  $"click={clickRaised} enabled={buttonEnabled} canExec={commandCanExecute} " +
-                  $"cmd={donutButton?.Command is not null} pinned={vm.ContextPanelPinned} open={vm.ContextPanelOpen}");
-
-        Button? copyButton = null;
-        var expectedCopy = "";
-        var probeClipboard = new InMemoryClipboardService();
-        var originalClipboard = UiDefaults.CopyPaste;
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            copyButton = panel.GetVisualDescendants().OfType<Button>()
-                .FirstOrDefault(b => (b.Content as string) == "复制用量");
-            expectedCopy = vm.Composer.ContextPanel.BuildCopyText();
-        });
-        // 取证环境的 OS 剪贴板可能被其它进程独占（Get-Clipboard 同样失败），与 ui-surface
-        // 复制路径用例同口径：换进程内剪贴板验证「按钮 → 命令 → CopyRequested → 写入」整条链路。
-        var copiedText = "";
-        UiDefaults.CopyPaste = probeClipboard;
-        try
-        {
-            if (copyButton is not null)
-            {
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                    copyButton.Command?.Execute(copyButton.CommandParameter));
-                for (var attempt = 0; attempt < 25 && string.IsNullOrEmpty(probeClipboard.Text); attempt++)
-                    await Task.Delay(80);
-                copiedText = probeClipboard.Text ?? "";
-            }
-        }
-        finally
-        {
-            UiDefaults.CopyPaste = originalClipboard;
-        }
-        var copyOk = copyButton is not null && copiedText == expectedCopy &&
-                     copiedText.Length > 0 && LastClipboardError.Length == 0;
-        lines.Add($"CTXPANEL.copy-entry ok={copyOk} button={copyButton is not null} " +
-                  $"match={copiedText == expectedCopy} len={copiedText.Length} err='{LastClipboardError}'");
-
-        var escHandled = false;
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            var args = new KeyEventArgs
-            {
-                RoutedEvent = InputElement.KeyDownEvent,
-                Key = Key.Escape,
-                Source = this,
-            };
-            this.RaiseEvent(args);
-            escHandled = args.Handled;
-        });
-        var escClosed = await WaitContextPanelUiAsync(
-            () => !vm.ContextPanelPinned && !vm.ContextPanelOpen && !panel.IsVisible, 800);
-        await Task.Delay(180);
-        var refocused = await Dispatcher.UIThread.InvokeAsync(() =>
-            donutButton is not null &&
-            ReferenceEquals(TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement(), donutButton));
-        lines.Add($"CTXPANEL.esc-closes-and-refocuses ok={escHandled && escClosed && refocused} " +
-                  $"handled={escHandled} closed={escClosed} refocused={refocused}");
-
-        // P2-8：Space 与 Enter 同路径（Avalonia Button 对两键都触发 Click）；关闭后再验 Space 打开。
-        var spaceFocused = false;
-        var spaceOpened = false;
-        if (donutButton is not null)
-        {
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                donutButton.Focus(NavigationMethod.Tab);
-                spaceFocused = donutButton.IsFocused;
-                var down = new KeyEventArgs
-                {
-                    RoutedEvent = InputElement.KeyDownEvent,
-                    Key = Key.Space,
-                    Source = donutButton,
-                };
-                donutButton.RaiseEvent(down);
-                var up = new KeyEventArgs
-                {
-                    RoutedEvent = InputElement.KeyUpEvent,
-                    Key = Key.Space,
-                    Source = donutButton,
-                };
-                donutButton.RaiseEvent(up);
-            });
-            spaceOpened = await WaitContextPanelUiAsync(
-                () => vm.ContextPanelPinned && vm.ContextPanelOpen && panel.IsVisible, 800);
-        }
-        lines.Add($"CTXPANEL.space-opens ok={spaceFocused && spaceOpened} " +
-                  $"focused={spaceFocused} pinned={vm.ContextPanelPinned} open={vm.ContextPanelOpen}");
-        await Dispatcher.UIThread.InvokeAsync(() => vm.CloseContextPanelCommand.Execute(null));
-        await WaitContextPanelUiAsync(() => !vm.ContextPanelPinned && !vm.ContextPanelOpen && !panel.IsVisible, 800);
 
         // Super 全局会话：同一个输入卡 / 同一个面板，切过去后 hover 仍能开。
         await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
@@ -304,6 +185,176 @@ public partial class MainWindow
                   $"surface={vm.IsSuperSurface} open={vm.ContextPanelOpen} title='{superTitle}'");
         if (superOpened) await ShotAsync(dir, "59b-context-panel-super");
         await HoverAsync(superDonut ?? donut, entered: false);
+
+        // ── 右栏状态栏 Grok Leader 会话面板（mock 下注入假后端，验证真实控件链路） ──
+        var fakeSessions = new List<GrokLeaderSession>
+        {
+            new("01a29c9f-5d89-7433-9216-0257d0614f15", "COAX 会话甲", @"D:\SDK\COAX",
+                "model-a", "high", "working", true, null, 200),
+            new("01a2989b-ccad-7393-9ed0-b871f2feb4f5", "COAX 会话乙", @"E:\SDK\game",
+                "model-b", "high", "idle", true, null, 100),
+            new("01a29cfb-fae6-7402-b862-4440f986c4e9", "休眠会话", @"D:\SDK\other",
+                "model-c", "high", "dormant", false, null, 300),
+        };
+        var closedSids = new List<string>();
+        var listMode = "normal";
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSetLeaderBackend(
+            () => Task.FromResult<IReadOnlyList<GrokLeaderSession>?>(
+                listMode == "unreachable" ? null : fakeSessions.ToList()),
+            sid =>
+            {
+                closedSids.Add(sid);
+                fakeSessions.RemoveAll(s => s.SessionId == sid);
+                return Task.FromResult("closed");
+            }));
+        var leaderButtonFound = await WaitContextPanelUiAsync(
+            () => FindVisibleNamed<Button>("statusBar:leader") is not null, 2000);
+        var leaderButton = await Dispatcher.UIThread.InvokeAsync(() => FindVisibleNamed<Button>("statusBar:leader"));
+        var leaderChip = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (leaderButton is null) return "button=null";
+            var icons = leaderButton.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().Count();
+            var texts = leaderButton.GetVisualDescendants().OfType<TextBlock>()
+                .Count(t => t.IsVisible && !string.IsNullOrEmpty(t.Text));
+            var tip = ToolTip.GetTip(leaderButton) as string ?? "";
+            return $"icons={icons} visibleTexts={texts} tip='{tip}'";
+        });
+        lines.Add($"CTXPANEL.leader-button ok={leaderButtonFound && leaderButton is not null} {leaderChip}");
+
+        await Dispatcher.UIThread.InvokeAsync(() => vm.LeaderSessions.TogglePanel());
+        var leaderLoaded = await WaitContextPanelUiAsync(() =>
+            vm.LeaderSessions.IsPanelOpen && !vm.LeaderSessions.IsLoading &&
+            vm.LeaderSessions.Sessions.Count == 2, 2000);
+        var leaderPanel = await WaitForNamedAsync<Border>("LeaderSessionsPopover");
+        await Dispatcher.UIThread.InvokeAsync(PlaceFlyouts);
+        await Task.Delay(250);
+        var leaderContent = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (leaderPanel is null) return (Ok: false, Text: "panel=null");
+            var texts = leaderPanel.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.IsVisible).Select(t => t.Text ?? "").ToList();
+            var closeButtons = leaderPanel.GetVisualDescendants().OfType<Button>()
+                .Count(b => (b.Content as string) == "关闭");
+            var refresh = leaderPanel.GetVisualDescendants().OfType<Button>()
+                .Any(b => AutomationProperties.GetAutomationId(b) == "LeaderSessionsRefresh");
+            var hasTitle = texts.Contains("COAX 会话甲");
+            var hasCwd = texts.Contains(@"D:\SDK\COAX");
+            var hasActivity = texts.Contains("working");
+            var hasShort = texts.Contains("01a29c9f");
+            var ok = leaderPanel.IsVisible && leaderPanel.Bounds.Width > 0 && hasTitle && hasCwd &&
+                     hasActivity && hasShort && closeButtons == 2 && refresh;
+            return (Ok: ok, Text: $"title={hasTitle} cwd={hasCwd} activity={hasActivity} short={hasShort} " +
+                                  $"closeButtons={closeButtons} refresh={refresh} visible={leaderPanel.IsVisible}");
+        });
+        var leaderPlace = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (leaderPanel is null || leaderButton is null) return (Ok: false, Text: "missing");
+            var panelAt = leaderPanel.TranslatePoint(new Point(0, 0), this);
+            var anchorAt = leaderButton.TranslatePoint(new Point(0, 0), this);
+            if (panelAt is null || anchorAt is null) return (Ok: false, Text: "translate=null");
+            var px = panelAt.Value.X;
+            var py = panelAt.Value.Y;
+            var pw = leaderPanel.Bounds.Width;
+            var ph = leaderPanel.Bounds.Height;
+            var ok = px >= 0 && py >= 0 && px + pw <= Bounds.Width + 0.5 &&
+                     py + ph <= anchorAt.Value.Y + 0.5 && py + ph <= Bounds.Height + 0.5;
+            return (Ok: ok, Text: $"panel={px:0},{py:0} {pw:0}x{ph:0} anchor={anchorAt.Value.X:0},{anchorAt.Value.Y:0} " +
+                                  $"window={Bounds.Width:0}x{Bounds.Height:0}");
+        });
+        lines.Add($"CTXPANEL.leader-panel ok={leaderLoaded && leaderPanel is not null && leaderContent.Ok} " +
+                  $"loaded={leaderLoaded} {leaderContent.Text}");
+        lines.Add($"CTXPANEL.leader-place ok={leaderPlace.Ok} {leaderPlace.Text}");
+        if (leaderPanel is { IsVisible: true }) await ShotAsync(dir, "59c-leader-panel");
+
+        // 行尾关闭：只关选中的 resident 会话，成功后刷新列表并显示结果。
+        var rowSid = "01a29c9f-5d89-7433-9216-0257d0614f15";
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var row = vm.LeaderSessions.Sessions.FirstOrDefault(s => s.SessionId == rowSid);
+            if (row is not null) vm.LeaderSessions.CloseSessionCommand.Execute(row);
+        });
+        var leaderClosed = await WaitContextPanelUiAsync(() =>
+            closedSids.Contains(rowSid) && !vm.LeaderSessions.IsClosing &&
+            vm.LeaderSessions.Sessions.Count == 1 &&
+            !vm.LeaderSessions.Sessions.Any(s => s.SessionId == rowSid), 2500);
+        var closeInfo = await Dispatcher.UIThread.InvokeAsync(() =>
+            $"closedSids={closedSids.Count} rows={vm.LeaderSessions.Sessions.Count} " +
+            $"count='{vm.LeaderSessions.CountText}' msg='{vm.LeaderSessions.StatusMessage}'");
+        lines.Add($"CTXPANEL.leader-close ok={leaderClosed && vm.LeaderSessions.StatusMessage.Contains("已关闭")} {closeInfo}");
+
+        // 不可达 / 空列表态。
+        listMode = "unreachable";
+        await Dispatcher.UIThread.InvokeAsync(() => vm.LeaderSessions.RefreshCommand.Execute(null));
+        var errorShown = await WaitContextPanelUiAsync(() =>
+            !vm.LeaderSessions.IsLoading && vm.LeaderSessions.HasError && vm.LeaderSessions.Sessions.Count == 0, 1500);
+        var errorText = vm.LeaderSessions.ErrorText;
+        listMode = "normal";
+        fakeSessions.Clear();
+        await Dispatcher.UIThread.InvokeAsync(() => vm.LeaderSessions.RefreshCommand.Execute(null));
+        var emptyShown = await WaitContextPanelUiAsync(() =>
+            !vm.LeaderSessions.IsLoading && !vm.LeaderSessions.HasError && vm.LeaderSessions.IsEmpty, 1500);
+        lines.Add($"CTXPANEL.leader-states error={errorShown} empty={emptyShown} errorText='{errorText}'");
+
+        // 点外部关闭：向透明捕获层抛 PointerPressed。
+        var scrim = await WaitForNamedAsync<Border>("LeaderPanelScrim");
+        if (scrim is not null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+                scrim.RaiseEvent(new PointerPressedEventArgs(
+                    scrim, pointer, this, new Point(10, 10), (ulong)Environment.TickCount64,
+                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                    KeyModifiers.None));
+            });
+        }
+        var outsideClosed = await WaitContextPanelUiAsync(() =>
+            !vm.LeaderPanelOpen && !vm.LeaderSessions.IsPanelOpen, 800);
+
+        // Esc 关闭：重开后再关。
+        await Dispatcher.UIThread.InvokeAsync(() => vm.LeaderSessions.TogglePanel());
+        var reopened = await WaitContextPanelUiAsync(() => vm.LeaderPanelOpen, 800);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var args = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Escape,
+                Source = this,
+            };
+            this.RaiseEvent(args);
+        });
+        var escClosed = await WaitContextPanelUiAsync(() =>
+            !vm.LeaderPanelOpen && !vm.LeaderSessions.IsPanelOpen, 800);
+        lines.Add($"CTXPANEL.leader-dismiss outside={outsideClosed} scrim={scrim is not null} " +
+                  $"reopened={reopened} esc={escClosed}");
+
+        // 被关闭会话属于本窗口时同步本地清理：用当前活动会话的真实 sessionId 走面板关闭。
+        var localId = vm.ProbeActiveLocalId;
+        var localSid = string.IsNullOrEmpty(localId) ? "" : vm.ProbeSessionIdOf(localId);
+        var localCleaned = false;
+        if (!string.IsNullOrEmpty(localSid))
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSetLeaderBackend(
+                () => Task.FromResult<IReadOnlyList<GrokLeaderSession>?>(new List<GrokLeaderSession>
+                {
+                    new(localSid, "本窗口会话", @"D:\SDK\COAX", "model-a", "high", "idle", true, null, 1),
+                }),
+                _ => Task.FromResult("closed")));
+            await Dispatcher.UIThread.InvokeAsync(() => vm.LeaderSessions.TogglePanel());
+            var localLoaded = await WaitContextPanelUiAsync(() =>
+                vm.LeaderSessions.IsPanelOpen && !vm.LeaderSessions.IsLoading &&
+                vm.LeaderSessions.Sessions.Count == 1, 1500);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var row = vm.LeaderSessions.Sessions.FirstOrDefault();
+                if (row is not null) vm.LeaderSessions.CloseSessionCommand.Execute(row);
+            });
+            localCleaned = localLoaded && await WaitContextPanelUiAsync(() =>
+                !vm.LeaderSessions.IsClosing && !vm.ProbeTabIds.Contains(localId), 3000);
+        }
+        lines.Add($"CTXPANEL.leader-local-cleanup ok={localCleaned} localId='{localId}' sid='{localSid}' " +
+                  $"tabs='{string.Join(",", vm.ProbeTabIds)}'");
 
         await Dispatcher.UIThread.InvokeAsync(() => Width = 1440);
         WriteProbe(dir, "59-context-panel.probe.txt", lines);

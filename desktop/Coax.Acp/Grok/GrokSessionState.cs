@@ -336,12 +336,12 @@ internal sealed class GrokSessionState
                 ["sessionId"] = sessionId,
                 ["mcpServers"] = list,
             }, timeoutMs, ct).ConfigureAwait(false);
-            _owner.Emit($"x.ai/session/update_mcp_servers -> ok ({list.Count})");
+            _owner.Emit($"_x.ai/session/update_mcp_servers -> ok ({list.Count})");
             return true;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            _owner.Emit($"x.ai/session/update_mcp_servers 失败：{ex.Message}");
+            _owner.Emit($"_x.ai/session/update_mcp_servers 失败：{ex.Message}");
             return false;
         }
     }
@@ -564,7 +564,7 @@ internal sealed class GrokSessionState
             var used = Json.IntOf(context, "used");
             SetSessionContextWindow(target, total);
             if (total is { } window && window > 0)
-                _owner.Emit($"x.ai/session/info -> context.total={window:N0} used={used?.ToString("N0") ?? "?"}");
+                _owner.Emit($"_x.ai/session/info -> context.total={window:N0} used={used?.ToString("N0") ?? "?"}");
             return ContextWindowTokensFor(target);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -577,7 +577,7 @@ internal sealed class GrokSessionState
             // 失败必须保留重试，否则建会话时一次 4 s 超时就让分母整场停在缺省 250,000。
             var permanent = IsMethodNotFound(ex);
             if (permanent) _sessionInfoUnavailable = true;
-            _owner.Emit($"x.ai/session/info unavailable: {ex.Message} (permanent={permanent})");
+            _owner.Emit($"_x.ai/session/info unavailable: {ex.Message} (permanent={permanent})");
             return ContextWindowTokensFor(target);
         }
     }
@@ -605,13 +605,13 @@ internal sealed class GrokSessionState
                 ["sessionId"] = target,
                 ["summary"] = summary ?? "",
             }, 8_000, ct).ConfigureAwait(false);
-            _owner.Emit("x.ai/session/compact acknowledged");
+            _owner.Emit("_x.ai/session/compact acknowledged");
             return GrokCompactOutcome.Compacted;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             var permanent = IsMethodNotFound(ex);
-            _owner.Emit($"x.ai/session/compact unavailable: {ex.Message} (permanent={permanent})");
+            _owner.Emit($"_x.ai/session/compact unavailable: {ex.Message} (permanent={permanent})");
             return permanent ? GrokCompactOutcome.Unsupported : GrokCompactOutcome.Failed;
         }
     }

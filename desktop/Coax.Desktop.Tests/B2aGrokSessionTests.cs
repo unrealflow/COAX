@@ -17,6 +17,14 @@ public sealed class B2aGrokSessionTests
     private static List<JsonObject> Blocks() => [new() { ["type"] = "text", ["text"] = "hi" }];
 
     [Fact]
+    public void VendorExtensionMethods_UseUnderscoreWireForm()
+    {
+        Assert.Equal("_x.ai/session/info", GrokProtocol.Vendor.SessionInfo);
+        Assert.Equal("_x.ai/session/update_mcp_servers", GrokProtocol.Vendor.McpServersUpdateMethod);
+        Assert.Equal("_x.ai/session/compact", GrokProtocol.Vendor.SessionCompact);
+    }
+
+    [Fact]
     public async Task CancelAsync_Only_Cancels_Target_Session_Pending_On_Shared_Client()
     {
         var duplex = new FakeDuplex();
@@ -107,9 +115,9 @@ public sealed class B2aGrokSessionTests
             var first = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
             var again = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
             Assert.Same(first, again);
-            await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+            await WaitForRequestsAsync(duplex, "_x.ai/session/info", 1,
                 r => Str(r["params"]?["sessionId"]) == "A");
-            var infoA = Assert.Single(duplex.RequestsOf("x.ai/session/info"));
+            var infoA = Assert.Single(duplex.RequestsOf("_x.ai/session/info"));
             Assert.Equal("A", Str(infoA["params"]?["sessionId"]));
             duplex.Respond(infoA, ContextResult(111_000));
             Assert.Equal(111_000, await first.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -118,7 +126,7 @@ public sealed class B2aGrokSessionTests
             Assert.Null(session.ContextWindowTokens);
 
             var refreshB = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
-            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "_x.ai/session/info", 1,
                 r => Str(r["params"]?["sessionId"]) == "B"));
             duplex.Respond(infoB, ContextResult(222_000));
             Assert.Equal(222_000, await refreshB.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -150,14 +158,14 @@ public sealed class B2aGrokSessionTests
             }
 
             var refreshA = session.RefreshContextWindowAsync("A", timeoutMs: 1000);
-            var infoA = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+            var infoA = Assert.Single(await WaitForRequestsAsync(duplex, "_x.ai/session/info", 1,
                 r => Str(r["params"]?["sessionId"]) == "A"));
 
             session.ActivateSession("B");
             var refreshB = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
             var refreshBAgain = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
             Assert.Same(refreshB, refreshBAgain);
-            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "x.ai/session/info", 1,
+            var infoB = Assert.Single(await WaitForRequestsAsync(duplex, "_x.ai/session/info", 1,
                 r => Str(r["params"]?["sessionId"]) == "B"));
 
             // A 完成时不能清掉已被 B 取代的槽位。
@@ -165,7 +173,7 @@ public sealed class B2aGrokSessionTests
             Assert.Equal(111_000, await refreshA.WaitAsync(TimeSpan.FromSeconds(5)));
             var refreshBStill = session.RefreshContextWindowAsync("B", timeoutMs: 1000);
             Assert.Same(refreshB, refreshBStill);
-            Assert.Single(duplex.RequestsOf("x.ai/session/info"),
+            Assert.Single(duplex.RequestsOf("_x.ai/session/info"),
                 r => Str(r["params"]?["sessionId"]) == "B");
 
             duplex.Respond(infoB, ContextResult(222_000));

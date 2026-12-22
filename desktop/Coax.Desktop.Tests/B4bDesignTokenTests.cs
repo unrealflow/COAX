@@ -120,7 +120,6 @@ public sealed class B4bDesignTokenTests
             "ScmPromptAccept", "ScmGraphCollapse", "ScmOutputCollapse", "scm-list:", "scm-tree:",
             "VpnStart", "VpnStop", "VpnUpdateSubscription", "VpnDownloadCore", "VpnRefresh",
             "VpnSubscriptionUrl", "VpnCoreAllowedHosts", "VpnCoreSha256", "VpnSaveCorePolicy", "VpnMode",
-            "ContextUsageCopy",
         ];
         string[] views =
         [

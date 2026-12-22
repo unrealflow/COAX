@@ -603,6 +603,10 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         _sessionControllers = sessionControllers;
         SessionHost = new SessionHostAdapter(this);
         Details = new DetailsTabsViewModel(this);
+        StatusBar = new StatusBarViewModel();
+        _gitStatus = new GitStatusBarItem(() => Details.ShowPaneTab(SourceControlTabIndex));
+        StatusBar.Register(_gitStatus);
+        InitLeaderSessions();
         Composer = new ComposerViewModel(this);
         Stream = new SessionStreamViewModel(this);
         Inspector = new InspectorViewModel(this);

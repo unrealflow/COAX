@@ -28,10 +28,12 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（102）
+## 3. 已完成（103）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-22-vendor-log-classification-and-session-info-wire-prefix.md` | vendor 日志标红与上下文窗口线名：vendor / permission 不再按类别标红，vendor 协议通知降为 debug，真实失败归 error；ACP 扩展方法补前导下划线（`_x.ai/session/info` 等） | 真实 grok 1.0.116 探测：`x.ai/session/info` 回 -32601 / `_x.ai/session/info` 返回 400k；`update_mcp_servers` 同样；build 0/0；单测 23/23；mock `context-window` 探针 ok=True |
+| `done/2026-12-22-turn-history-delta-snapshot.md` | 大仓库发送卡住根治：影子仓库只跟踪真实 git status 报告有变更的文本文件，干净仓库影子索引为空；写前内容与差异按 meta 的 gitHead / statuses 三方合并，恢复只改写差异路径并跳过 skipped；清理后 HEAD 回到 unborn，复用提交前校验存在性；删除全部旧影子仓库，不保留旧版兼容 | 实测真实 status 1.7 s / 110 B / 2 条（旧影子 status 12.8 s / 20 MB / 216k 条）；影子树首轮 2 个文件、回合后 3 个，objects 86 KB；`TurnHistoryServiceTests` 25/25；build 0/0；bugfix mock 回合产出 base/end 与 meta；真机 `-Live` 未验 |
 | `done/2026-12-21-user-bubble-shrink-no-fold.md` | 用户消息气泡按内容收缩、去掉 3 行自动折叠：`MarkdownView.ShrinkToContent` 在全部块为单行段落时报告固有文本宽；`UserRow` 改回完整 Markdown 渲染，对齐 ChatACP `UserRow`；删除 `UserRow` 折叠状态、`promptPreview` / `promptFold` 样式、`PromptColumns` / `HeadVisual` / `VisualLineCount` 及相关测试与持久化 / 全折叠分支 | `build.ps1 -Dev -Fast` 0/0；`MarkdownViewShrinkTests` 7/7；desktop 分批单测 1358 通过 + 1 例既有无关失败（`B2cLifecycleAuditTests`，`MainWindow.Evidence.cs:2773`）；server 全量 649/649；`fold` 探针 36/36（`70b-user-prompt bubble=161x67 markdownVisible=True shrink=True foldButtons=0`，留证 `artifacts/probe/user-bubble-20261221`）；超长单行观感未单独目视 |
 | `done/2026-12-18-grok-leader-close-unused-sessions.md` | Grok leader 未使用会话关闭：关闭页签、重启、回收、失败回滚、退出时向 leader 发 `session/close` 回收 resident actor 与 MCP 子进程；以 claim 文件判定属主，被接管与保留旧页签的新会话不关闭 | 已完成（2026-12-18 归档）：`build.ps1 -Dev -Fast` 0/0；定向单测 23 通过（`CanClose` / `CloseSessionAsync` 线缆桩）；Spike r3 `R3-LEADER-CLOSE-*` 全部 PASS；真机矩阵与 §5.6 P2 孤儿清扫待补（BACKLOG §2.17 / §3） |
 | `done/2026-12-17-style-frame-attribution-todo.md` | 样式帧归因与 Avalonia「按类延迟附加」补丁：整份 55.8 MB 档案重放基线 725 → 默认软件光栅 299（IL）/ 268（AOT）、GPU 可选 435 MB；补丁以本地包 `12.1.4.1` 接入 IL 与 AOT | 已完成（2026-12-18 归档）：`StyleSettings.DeferClassOnlyStyles` 默认关闭、Coax 显式开启；Avalonia.Base 单测 3,108 / 0；fold 36/36、diff-5k 3/3、selection 2/2；md-cards 探针 4/5（直接驱动 5/5，既有竞态）；`Coax.Desktop.Tests` 691 / 0；AOT 77.2 MiB；剩余探针与上游跟进项见 BACKLOG §2.16 / §3 |

@@ -95,14 +95,30 @@ public sealed class InspectorViewModelTests
         inspector.SelectInsChannelCommand.Execute(
             inspector.InsChannels.Single(c => c.Id == InspectorViewModel.AppChannelId));
 
-        inspector.AppendDiagnostic("进程退出", "vendor");
+        inspector.AppendDiagnostic("连接失败", "error");
+        inspector.AppendDiagnostic("协议通知", "vendor");
+        inspector.AppendDiagnostic("权限自动允许", "permission");
         inspector.AppendDiagnostic("普通日志", "bridge");
 
-        Assert.Equal(2, inspector.Diagnostics.Count);
+        Assert.Equal(4, inspector.Diagnostics.Count);
         Assert.Equal("普通日志", inspector.Diagnostics[0].Text);
-        Assert.Equal(2, inspector.WireLines.Count);
-        Assert.True(inspector.WireLines.Single(l => l.Msg == "进程退出").IsError);
+        Assert.Equal(4, inspector.WireLines.Count);
+        Assert.True(inspector.WireLines.Single(l => l.Msg == "连接失败").IsError);
+        Assert.False(inspector.WireLines.Single(l => l.Msg == "协议通知").IsError);
+        Assert.False(inspector.WireLines.Single(l => l.Msg == "权限自动允许").IsError);
         Assert.False(inspector.WireLines.Single(l => l.Msg == "普通日志").IsError);
+    }
+
+    [Theory]
+    [InlineData("error", "error")]
+    [InlineData("vendor", "debug")]
+    [InlineData("permission", "info")]
+    [InlineData("wire", "trace")]
+    [InlineData("ui", "debug")]
+    [InlineData("bridge", "info")]
+    public void DiagnosticCategoryLevels_MatchLogClassification(string category, string level)
+    {
+        Assert.Equal(level, MainWindowViewModel.LevelOfCategory(category));
     }
 
     [Fact]

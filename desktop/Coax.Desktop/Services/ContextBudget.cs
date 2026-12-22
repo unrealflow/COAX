@@ -55,7 +55,7 @@ public static class ContextBudget
 
     /// <summary>
     /// 分母优先级（对齐 ChatACP 0.24.6 WIP 的 <c>contextWindowForUi</c>）：
-    /// agent 上报的会话窗口（<c>session/new</c> 模型 <c>_meta</c> 或 <c>x.ai/session/info</c>）
+    /// agent 上报的会话窗口（<c>session/new</c> 模型 <c>_meta</c> 或 <c>_x.ai/session/info</c>）
     /// → 配置项 <c>chatacp.contextWindow</c> → 缺省 250000。Coax 没有这个配置项，传 null 即缺省。
     /// </summary>
     public static int ResolveWindow(int? configuredTokens, int? reportedTokens = null) =>

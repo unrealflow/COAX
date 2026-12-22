@@ -263,6 +263,13 @@ public sealed record CoaxPalette(
         B("CoaxRowHoverBg", Over(Text, 0.06, bg));
         B("CoaxMenuBg", Over(Mix(Panel, bg, 0.04), 1.0, bg));
         B("CoaxRailColor", Over(Line, 0.85, bg));
+        // 右栏底部状态栏（对标 VS Code statusBar）：条底取 bg / panel 混色，前景比 muted 略亮一档，
+        // 图标与文字同色系；所有主题包与右栏第二主题都经 Apply 生成同一组令牌。
+        B("CoaxStatusBarBg", Mix(bg, Panel, 0.82));
+        B("CoaxStatusBarFg", Mix(Muted, Text, 0.28));
+        B("CoaxStatusBarIcon", Mix(Muted, Text, 0.18));
+        B("CoaxStatusBarLine", Over(Line, 0.70, bg));
+        B("CoaxStatusBarHover", Over(Text, 0.09, bg));
 
         // next.css 里的次级混色（边框/描边/珠/胶囊），逐个预计算。
         B("CoaxLine55", Over(Line, 0.55, bg));

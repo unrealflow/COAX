@@ -251,6 +251,9 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     /// </summary>
     public event Action? WorktreeChanged;
 
+    /// <summary>一次完整重扫完成（分支与变更列表已更新）：状态栏等派生视图据此同步。</summary>
+    public event Action? Refreshed;
+
     /// <summary>
     /// 重扫 git 状态。并发调用合并成一次（页签切换 / 工作区切换 / 操作后刷新会叠在一起），
     /// 扫描本身在线程池（status + numstat 两次 git），过期结果按代次号丢弃。
@@ -337,6 +340,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(ShowTree));
         Loading = false;
         _loaded = true;
+        Refreshed?.Invoke();
         _ = PrefetchDiffsAsync(generation);
     }
 

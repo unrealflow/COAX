@@ -44,6 +44,9 @@ public sealed class LayoutState
     /// <summary>文件面板左列（资源管理器树）的宽度。</summary>
     public double FileTreeWidth { get; set; } = 280;
 
+    /// <summary>右栏底部状态栏里被右键菜单隐藏的按钮 Id（全局一份；缺字段表示全部显示）。</summary>
+    public List<string> HiddenStatusBarItems { get; set; } = [];
+
     public string? ActiveWorkspace { get; set; }
 
     /// <summary>
@@ -242,6 +245,7 @@ public static class LayoutStore
         state.SidebarWidth = ClampFinite(state.SidebarWidth, 264, 776, 280);
         state.DetailsWidth = ClampFinite(state.DetailsWidth, 240, 2400, 720);
         state.FileTreeWidth = ClampFinite(state.FileTreeWidth, 180, 560, 280);
+        state.HiddenStatusBarItems = NormalizeHiddenStatusBarItems(state.HiddenStatusBarItems);
         state.DetailsTab = Math.Clamp(state.DetailsTab, 0, LayoutState.MaxDetailsKind);
         if (!double.IsFinite(state.WindowWidth) || state.WindowWidth < 960) state.WindowWidth = 1440;
         if (!double.IsFinite(state.WindowHeight) || state.WindowHeight < 540) state.WindowHeight = 900;
@@ -254,6 +258,23 @@ public static class LayoutStore
             state.WindowY = null;
         }
         return state;
+    }
+
+    /// <summary>行列表来自磁盘：只收短 Id，去重并限制条目数，脏项直接丢弃。</summary>
+    private static List<string> NormalizeHiddenStatusBarItems(List<string>? ids)
+    {
+        var clean = new List<string>();
+        if (ids is null) return clean;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in ids)
+        {
+            var id = (raw ?? "").Trim();
+            if (id.Length == 0 || id.Length > 64) continue;
+            if (!seen.Add(id)) continue;
+            clean.Add(id);
+            if (clean.Count >= 64) break;
+        }
+        return clean;
     }
 
     /// <summary>页签集合只收已知 kind；终端页签最多 32 条（坏文件不该在下次启动开一堆 shell）。</summary>

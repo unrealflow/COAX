@@ -247,6 +247,12 @@ public partial class MainWindowViewModel
         state.SourceControl.WorktreeChanged += () => Post(() =>
         {
             if (state.FileTreeIfConstructed is { Loaded: true } tree) _ = tree.RefreshGitStatusAsync();
+            if (ReferenceEquals(state, _state)) RefreshStatusBarGit();
+        });
+        // SCM 每次重扫完成（打开页签 / 手动刷新 / git 写操作后）都同步一次状态栏读数。
+        state.SourceControl.Refreshed += () => Post(() =>
+        {
+            if (ReferenceEquals(state, _state)) RefreshStatusBarGit();
         });
         // diff 是点开后才在后台生成的：生成完再刷新一次正在展示的 Diff 面板。
         state.SourceControl.DiffUpdated += entry => Post(() =>
@@ -639,6 +645,8 @@ public partial class MainWindowViewModel
         // 停在该工作区的源代码管理页时补一次扫描。
         if (ShowSourceControlPanel) _ = SourceControl.RefreshAsync();
         RefreshAutomationTurnMarker();
+        // 状态栏的 Git 按钮跟着工作区换根目录，后台刷新仓库名 / 分支 / ahead-behind。
+        _gitStatus.SetRoot(s.Cwd);
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.surface {stateClock.Elapsed.TotalMilliseconds:0.0}");
     }
 #pragma warning restore MVVMTK0034

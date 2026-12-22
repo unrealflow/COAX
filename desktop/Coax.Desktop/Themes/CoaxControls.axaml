@@ -1427,6 +1427,54 @@
   <Style Selector="TextBlock.contextValue.strong">
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+
+  <!-- 右栏状态栏 Grok Leader 会话面板（状态栏图标上方锚定；基础外观复用 overlayCard menu）。 -->
+  <Style Selector="Border.leaderPopover">
+    <Setter Property="MinWidth" Value="320" />
+  </Style>
+  <Style Selector="TextBlock.leaderCount">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Border.leaderRow">
+    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Border.leaderRow:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
+  </Style>
+  <Style Selector="TextBlock.leaderRowTitle">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.leaderRowMeta">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.leaderRowId">
+    <Setter Property="FontFamily" Value="{DynamicResource CoaxFontMono}" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.leaderEmpty">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="Padding" Value="4,12" />
+  </Style>
+  <Style Selector="TextBlock.leaderError">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+    <Setter Property="Padding" Value="4,12" />
+  </Style>
+  <Style Selector="TextBlock.leaderStatus">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.leaderCloseBtn">
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
   <!-- nx `pctColor`：>90 err、>70 warn、其余 ok（实现里取 VSCode 图表色，这里对齐 Coax 语义色）。 -->
 
 

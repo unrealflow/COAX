@@ -568,7 +568,7 @@ public sealed class GrokSession : IAsyncDisposable
     public const int McpStartupTimeoutMs = 90_000;
 
     /// <summary>
-    /// 重新下发当前会话的 MCP 列表（<c>x.ai/session/update_mcp_servers</c>）。
+    /// 重新下发当前会话的 MCP 列表（<c>_x.ai/session/update_mcp_servers</c>）。
     /// 握手失败的端点由调用方筛出后重发；老壳回 -32601 时返回 false，不等同于会话失败。
     /// </summary>
     public Task<bool> UpdateMcpServersAsync(
@@ -630,7 +630,7 @@ public sealed class GrokSession : IAsyncDisposable
         CancellationToken ct = default) =>
         _state.SetConfigOptionAsync(configId, value, sessionId, ct);
 
-    // ─────────────────────── 上下文窗口（x.ai/session/info） ───────────────────────
+    // ─────────────────────── 上下文窗口（_x.ai/session/info） ───────────────────────
 
     /// <summary>窗口变化（含「从有到无」）：主输入栏 / worker 环的分母随之刷新。</summary>
     public event Action<int?>? ContextWindowChanged;
@@ -656,7 +656,7 @@ public sealed class GrokSession : IAsyncDisposable
         _state.SetSessionContextWindow(sessionId, tokens);
 
     /// <summary>
-    /// 向 agent 读一次本会话有效窗口（Grok <c>x.ai/session/info</c>）。
+    /// 向 agent 读一次本会话有效窗口（Grok <c>_x.ai/session/info</c>）。
     /// 尽力而为：agent 未实现该扩展 / 超时都只记日志并保持当前缓存；同会话并发调用共享同一个请求。
     /// </summary>
     public Task<int?> RefreshContextWindowAsync(int timeoutMs = 4_000, CancellationToken ct = default) =>
@@ -681,6 +681,9 @@ public sealed class GrokSession : IAsyncDisposable
 
     /// <summary>leader 会话关闭（session/close）的超时上限（设计 2026-12-18 §0.6）。</summary>
     public const int LeaderCloseTimeoutMs = 1500;
+
+    /// <summary>leader 在册会话列表（_x.ai/sessions/list）的超时上限。</summary>
+    public const int LeaderListTimeoutMs = 3000;
 
     /// <summary>
     /// 向 leader 发送 <c>session/close</c>；仅 leader 通道有效，从不抛出，返回 outcome 字符串：

@@ -216,7 +216,7 @@ public partial class MainWindow : Window
         foreach (var name in new[]
                  {
                      "CreateWorkerPopover", "WorkerHeadMenu", "HistoryPopover", "ThemeMenuPopover",
-                     "ContextUsagePopover",
+                     "ContextUsagePopover", "LeaderSessionsPopover",
                  })
         {
             if (Flyout(name) is not { } flyout) continue;
@@ -245,7 +245,8 @@ public partial class MainWindow : Window
     {
         if (_vm is null) return;
         _vm.NoteRealizedTranscriptRows(CountRealizedTranscriptRows());
-        if (_vm.IsCreateWorkerOpen || _vm.IsWorkerMenuOpen || _vm.HistoryOpen || _vm.ThemeMenuOpen)
+        if (_vm.IsCreateWorkerOpen || _vm.IsWorkerMenuOpen || _vm.HistoryOpen || _vm.ThemeMenuOpen
+            || _vm.LeaderPanelOpen)
             PlaceFlyouts();
         if (_vm.ContextPanelOpen) PlaceContextPanel();
     }
@@ -726,6 +727,7 @@ public partial class MainWindow : Window
             or nameof(MainWindowViewModel.ThemeMenuOpen)
             or nameof(MainWindowViewModel.IsCreateWorkerOpen)
             or nameof(MainWindowViewModel.IsWorkerMenuOpen)
+            or nameof(MainWindowViewModel.LeaderPanelOpen)
             or nameof(MainWindowViewModel.AnyOverlayOpen)
             or nameof(MainWindowViewModel.OverlayHostInteractive))
         {
@@ -737,6 +739,7 @@ public partial class MainWindow : Window
         if (e.PropertyName is nameof(MainWindowViewModel.IsCreateWorkerOpen)
             or nameof(MainWindowViewModel.IsWorkerMenuOpen)
             or nameof(MainWindowViewModel.HistoryOpen)
+            or nameof(MainWindowViewModel.LeaderPanelOpen)
             or nameof(MainWindowViewModel.ThemeMenuOpen))
         {
             PlaceFlyouts();
@@ -862,6 +865,7 @@ public partial class MainWindow : Window
             PlaceFlyoutBeside(Flyout("ThemeMenuPopover"),
                 PickAnchor("ThemeButton"));
         }
+        if (_vm.LeaderPanelOpen) PlaceLeaderSessionsPanel();
         if (_vm.ContextPanelOpen) PlaceContextPanel();
     }
 
@@ -876,7 +880,6 @@ public partial class MainWindow : Window
 
     private void OnContextDonutPointerEntered(object? sender, PointerEventArgs e)
     {
-        if (_vm?.ContextPanelPinned == true) return;
         _contextDonutHovered = true;
         _contextPanelTimer?.Stop();
         _contextPanelTimer = new DispatcherTimer(
@@ -885,7 +888,7 @@ public partial class MainWindow : Window
             {
                 _contextPanelTimer?.Stop();
                 _contextPanelTimer = null;
-                if (_vm is null || !_contextDonutHovered || _vm.ContextPanelPinned) return;
+                if (_vm is null || !_contextDonutHovered) return;
                 _vm.ContextPanelOpen = true;
                 PlaceContextPanel();
             });
@@ -896,7 +899,7 @@ public partial class MainWindow : Window
     {
         _contextDonutHovered = false;
         StopContextPanelTimer();
-        if (_vm is not null && !_vm.ContextPanelPinned) _vm.ContextPanelOpen = false;
+        if (_vm is not null) _vm.ContextPanelOpen = false;
     }
 
     /// <summary>C-13：停掉悬停延时计时器并清字段（指针移出 / 关窗共用）。</summary>
@@ -970,6 +973,41 @@ public partial class MainWindow : Window
         double curTop = Canvas.GetTop(flyout);
         if (double.IsNaN(curLeft) || Math.Abs(curLeft - left) > 0.5) Canvas.SetLeft(flyout, left);
         if (double.IsNaN(curTop) || Math.Abs(curTop - top) > 0.5) Canvas.SetTop(flyout, top);
+    }
+
+    /// <summary>
+    /// 右栏状态栏 leader 面板：右缘贴状态栏按钮右缘、落在按钮上方 6px；上方不够时翻到下方，
+    /// 横向与纵向都夹在视口内。锚点从状态栏模板里按 AutomationId（statusBar:leader）取。
+    /// </summary>
+    private void PlaceLeaderSessionsPanel()
+    {
+        if (_vm is null) return;
+        if (Flyout("LeaderSessionsPopover") is not { } panel) return;
+        var anchor = PickAnchor("statusBar:leader");
+        if (anchor is null || !anchor.IsAttachedToVisualTree()) return;
+        var at = anchor.TranslatePoint(new Point(anchor.Bounds.Width, 0), this);
+        if (at is null) return;
+        double width = panel.Width > 0 ? panel.Width : panel.Bounds.Width;
+        if (width <= 0) width = 380;
+        var left = Math.Clamp(at.Value.X - width, 4, Math.Max(4, Bounds.Width - width - 4));
+        double height = panel.Bounds.Height;
+        double top;
+        if (height > 0)
+        {
+            var above = at.Value.Y - height - 6;
+            top = above >= 4
+                ? above
+                : Math.Clamp(at.Value.Y + anchor.Bounds.Height + 6, 4,
+                    Math.Max(4, Bounds.Height - height - 4));
+        }
+        else
+        {
+            top = Math.Max(4, at.Value.Y - 6);
+        }
+        var curLeft = Canvas.GetLeft(panel);
+        var curTop = Canvas.GetTop(panel);
+        if (double.IsNaN(curLeft) || Math.Abs(curLeft - left) > 0.5) Canvas.SetLeft(panel, left);
+        if (double.IsNaN(curTop) || Math.Abs(curTop - top) > 0.5) Canvas.SetTop(panel, top);
     }
 
     /// <summary>

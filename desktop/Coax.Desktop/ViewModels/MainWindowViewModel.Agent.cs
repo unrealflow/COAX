@@ -322,7 +322,7 @@ public partial class MainWindowViewModel
     /// 弹层挂在 OverlayHost 里，宿主 IsHitTestVisible=false 时子元素可见但点不到；
     /// 遮罩仍只看 <see cref="AnyOverlayOpen"/>，弹层打开不压暗主界面。
     /// </summary>
-    public bool OverlayHostInteractive => AnyOverlayOpen || IsCreateWorkerOpen || IsWorkerMenuOpen;
+    public bool OverlayHostInteractive => AnyOverlayOpen || IsCreateWorkerOpen || IsWorkerMenuOpen || LeaderPanelOpen;
 
     private void NotifyOverlayState()
     {
@@ -1882,7 +1882,7 @@ public partial class MainWindowViewModel
         session.SessionNotification += onNotification;
         unhooks.Add(() => session.SessionNotification -= onNotification);
 
-        // 分母随 agent 上报的窗口走（模型元数据 / x.ai/session/info 的 override）。
+        // 分母随 agent 上报的窗口走（模型元数据 / _x.ai/session/info 的 override）。
         Action<int?> onContextWindow = tokens => Post(() => ApplySessionContextWindow(runtime, tokens));
         session.ContextWindowChanged += onContextWindow;
         unhooks.Add(() => session.ContextWindowChanged -= onContextWindow);

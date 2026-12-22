@@ -19,6 +19,8 @@
     -NoBuild 或显式 -OutDir 时必须已经是探针构建，否则启动前以退出码 2 快速失败（SHOT-NEEDS-PROBE）。
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
     pwsh -File run.ps1 -Dev -OutDir <dir>                # 跑影子产物（build.ps1 -OutDir 编出来的那份）
+    pwsh -File run.ps1 -Live -StageDir <dir>             # 从中间目录（默认 artifacts\win-x64-stage）复制最新包到发布区
+    pwsh -File run.ps1 -Live -NoStage                    # 不读中间目录，按发布区自身判断
 
 默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）；源码比包体新、或包体形态
 不是 IL（例如手工放了别的产物）时会自动调用 build.ps1 重新发布。
@@ -46,6 +48,8 @@ param(
     [switch]$NoBuild,
     [switch]$NoLeader,
     [switch]$Wait,
+    [switch]$NoStage,
+    [string]$StageDir = '',
     [string]$OutDir
 )
 
@@ -75,6 +79,16 @@ $mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\$tfm\Coax.MockAge
 # publish.ps1 写的发布形态标记：默认纯 IL，与标记不符就重发（-NoBuild 时跳过）。
 $formTagPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
 
+# 中间目录（合规包 IL）：agent 先跑 build.ps1 -Stage 发到这里，run.ps1 只把更新且新鲜的包复制到
+# artifacts\win-x64 再启动；与 desktop\run-aot.ps1 的 stage 流程一致。-Dev / 探针影子产物不参与。
+$stage = ''
+if ((-not $NoStage.IsPresent) -and (-not $isDev) -and (-not $needsProbe)) {
+    $stageRaw = if ($StageDir) { $StageDir } else { Join-Path $repo 'artifacts\win-x64-stage' }
+    $stage = [IO.Path]::GetFullPath($stageRaw).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+    $pkgFull = [IO.Path]::GetFullPath((Split-Path -Parent $pkgExe)).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+    if ([string]::Equals($stage, $pkgFull, [StringComparison]::OrdinalIgnoreCase)) { $stage = '' }
+}
+
 # --agent-path 优先于 --mock（见 Program.cs），因此显式给了 agent 就不再挂 mock。
 $useMock = (-not $Live) -and (-not $AgentPath)
 
@@ -92,6 +106,14 @@ if ($Shot) {
 $needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe))
 # -Shot / -ShotExit 需要探针产物：产物存在但不是探针构建时强制重编（-NoBuild 由启动前检查快速失败）。
 if ($needsProbe -and (-not $needBuild) -and (-not (Test-ProbeBinary $exe))) { $needBuild = $true }
+# stage 比发布区新时要走 build.ps1：它会判断 stage 是否新鲜并只复制到发布区，不重发。
+if ((-not $needBuild) -and $stage) {
+    $stageExe = Join-Path $stage 'Coax.Desktop.exe'
+    if (Test-Path -LiteralPath $stageExe) {
+        $stageStamp = (Get-Item -LiteralPath $stageExe).LastWriteTimeUtc
+        if ($stageStamp -gt (Get-Item -LiteralPath $exe).LastWriteTimeUtc) { $needBuild = $true }
+    }
+}
 if ((-not $needBuild) -and (-not $isDev) -and (-not $NoBuild)) {
     $wantForm = 'il'
     $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
@@ -127,6 +149,7 @@ if ($needBuild -and (-not $NoBuild)) {
     if ($isDev) { $buildArgs.Dev = $true }
     if ($needsProbe) { $buildArgs.Probe = $true }
     if ($shadowExe) { $buildArgs.OutDir = $OutDir; $buildArgs.Fast = $true }
+    if ($stage -and (-not $isDev)) { $buildArgs.StageDir = $stage }
     & (Join-Path $repo 'build.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
 }

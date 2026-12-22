@@ -1177,6 +1177,7 @@ public partial class MainWindowViewModel
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         RefreshSessionTabs();
         NotifyAttention(runtime, "error");
+        if (runtime.Workspace is null || ReferenceEquals(runtime.Workspace, _state)) RefreshStatusBarGit();
     });
 
     public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) => Post(() =>
@@ -1209,6 +1210,8 @@ public partial class MainWindowViewModel
             runtime.AssistantRow?.Text ?? runtime.TurnAssistantText);
         // 绑定 TODO 的执行会话：与派发观察窗同一个回合结束信号，只在这里收口一次（§3.3.1）。
         ReclaimBoundTodo(runtime);
+        // agent 回合可能改写了工作树：状态栏的仓库 / 分支 / ahead-behind 与脏标记跟着重扫。
+        if (runtime.Workspace is null || ReferenceEquals(runtime.Workspace, _state)) RefreshStatusBarGit();
         // 回合快照的 end 在 OnTurnIdle 拍：auto-continue 的中间段不单独成轮。
     });
 

@@ -56,16 +56,20 @@ public static class GrokProtocol
         /// <summary>
         /// 会话有效上下文窗口（含用户在 grok 里选的 context-window override）：
         /// 响应 <c>{context:{total,used}}</c>。未实现该扩展的 agent 返回 method_not_found。
+        /// 线上名带下划线前缀（ACP 扩展方法 <c>_x.ai/…</c>，与 Billing 同形；实测 grok 1.0.116
+        /// 对不带下划线的 <c>x.ai/session/info</c> 回 -32601）。
         /// </summary>
-        public const string SessionInfo = "x.ai/session/info";
+        public const string SessionInfo = "_x.ai/session/info";
 
-        /// <summary>重新下发当前会话的 MCP 列表（握手自愈）。</summary>
-        public const string McpServersUpdateMethod = "x.ai/session/update_mcp_servers";
+        /// <summary>重新下发当前会话的 MCP 列表（握手自愈）；线上名同属下划线扩展形式。</summary>
+        public const string McpServersUpdateMethod = "_x.ai/session/update_mcp_servers";
         public const string McpInitialized = "_x.ai/mcp_initialized";
         public const string ModelsUpdate = "_x.ai/models/update";
         public const string SettingsUpdate = "_x.ai/settings/update";
         public const string AnnouncementsUpdate = "_x.ai/announcements/update";
         public const string SessionsChanged = "_x.ai/sessions/changed";
+        /// <summary>leader 控制连接查询在册会话（live）；返回 <c>{result:{sessions:[...]}}</c>，含 resident/activity 等字段。</summary>
+        public const string SessionsList = "_x.ai/sessions/list";
         public const string QueueChanged = "_x.ai/queue/changed";
         public const string PromptComplete = "_x.ai/session/prompt_complete";
         public const string TaskBackgrounded = "x.ai/task_backgrounded";
@@ -75,8 +79,9 @@ public static class GrokProtocol
         /// <summary>
         /// COAX 的压缩协议 seam：把本地有界摘要交给 agent，让它压缩模型侧上下文。
         /// agent 未实现时按普通 JSON-RPC 错误返回，客户端捕获后只保留本地摘要态。
+        /// 线上名按 ACP 扩展形式带下划线；grok 1.0.116 是否实现该方法未验证。
         /// </summary>
-        public const string SessionCompact = "x.ai/session/compact";
+        public const string SessionCompact = "_x.ai/session/compact";
 
         /// <summary>grok 退出计划模式的强类型反向请求（响应 <c>{outcome}</c> 三态）。</summary>
         public const string ExitPlanMode = "_x.ai/exit_plan_mode";

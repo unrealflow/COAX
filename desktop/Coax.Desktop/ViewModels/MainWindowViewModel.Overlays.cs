@@ -165,6 +165,7 @@ public partial class MainWindowViewModel
         ThemeMenuOpen = false;
         IsCreateWorkerOpen = false;
         IsWorkerMenuOpen = false;
+        _leaderSessions?.ClosePanel();
         ToolOutputOpen = false;
         TurnHistoryOpen = false;
     }
@@ -1213,7 +1214,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("新建 worker 会话失败：" + ex.Message, "vendor"));
+            Post(() => AddLog("新建 worker 会话失败：" + ex.Message, "error"));
         }
     }
 
@@ -1235,7 +1236,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("清空当前对话失败：" + ex.Message, "vendor"));
+            Post(() => AddLog("清空当前对话失败：" + ex.Message, "error"));
         }
     }
 

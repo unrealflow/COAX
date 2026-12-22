@@ -313,6 +313,8 @@ public partial class MainWindow : Window
         Activated += (_, _) =>
         {
             MotionPolicy.RefreshSystem();
+            // 窗口重新回到前台：终端 / 外部工具可能改过 git 状态，补扫一次状态栏。
+            _vm?.RefreshStatusBarGit();
         };
         Opened += (_, _) =>
         {
