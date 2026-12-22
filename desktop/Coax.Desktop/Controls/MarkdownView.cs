@@ -47,6 +47,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     public static readonly StyledProperty<double> LineHeightProperty =
         AvaloniaProperty.Register<MarkdownView, double>(nameof(LineHeight));
 
+    /// <summary>
+    /// 按内容收缩宽度：全部块都是单行段落时，DesiredSize.Width 取实际文本宽（用户气泡右对齐随内容收缩）。
+    /// 默认铺满可用宽度；含换行段落 / 列表 / 代码 / 表格 / 图片等块时仍按可用宽度铺满。
+    /// </summary>
+    public static readonly StyledProperty<bool> ShrinkToContentProperty =
+        AvaloniaProperty.Register<MarkdownView, bool>(nameof(ShrinkToContent));
+
     public static readonly RoutedEvent<FileRefEventArgs> FileRefInvokedEvent =
         RoutedEvent.Register<MarkdownView, FileRefEventArgs>(nameof(FileRefInvoked), RoutingStrategies.Bubble);
 
@@ -150,6 +157,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         BasePathProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnBasePathChanged());
         FontSizeProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
         LineHeightProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnTypographyChanged());
+        ShrinkToContentProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.InvalidateMeasure());
         IsVisibleProperty.Changed.AddClassHandler<MarkdownView>((c, _) => c.OnVisibilityChanged());
     }
 
@@ -208,6 +216,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         get => GetValue(LineHeightProperty);
         set => SetValue(LineHeightProperty, value);
+    }
+
+    public bool ShrinkToContent
+    {
+        get => GetValue(ShrinkToContentProperty);
+        set => SetValue(ShrinkToContentProperty, value);
     }
 
     // ─────────────────────────── 探针 / 协调器入口 ───────────────────────────
@@ -619,6 +633,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     /// <summary>测试缝：按指定宽度走排版（与 MeasureOverride 同一路径，不需要已挂可视树）。</summary>
     internal void MeasureForTest(double width) => MeasureMarkdown(new Size(width, double.PositiveInfinity));
+
+    /// <summary>测试缝：按指定宽度走排版并返回 DesiredSize（核对 ShrinkToContent 的宽度）。</summary>
+    internal Size MeasureSizeForTest(double width) => MeasureMarkdown(new Size(width, double.PositiveInfinity));
 
     /// <summary>测试缝：表格布局里的单元格 TextLayout 引用（行优先，含新增 / 变化行）。</summary>
     internal IReadOnlyList<TextLayout> CellLayoutsForTest(MdBlock block)
@@ -1838,11 +1855,18 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         _blockHeights.Clear();
         var y = 0d;
         var clip = VisibleClip();
+        var shrink = ShrinkToContent;
+        var naturalWidth = 0d;
         for (var i = 0; i < blocks.Count; i++)
         {
             var block = blocks[i];
             var (top, bottom) = MarkdownHeadingLayout.Margins(block);
-            var height = GetHeightForMeasure(block, i, width, y + top, clip);
+            var height = GetHeightForMeasure(block, i, width, y + top, clip, out var contentWidth);
+            if (shrink)
+            {
+                if (contentWidth >= 0) naturalWidth = Math.Max(naturalWidth, contentWidth);
+                else shrink = false;
+            }
             _tops.Add(y + top);
             _blockHeights.Add(height);
             y += top + height + bottom + (i < blocks.Count - 1 ? BlockGap : 0);
@@ -1852,20 +1876,30 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (widthChanged || _frameStamp % LayoutTraceEveryN == 0)
             StartTrace.Mark($"md.layout hit={LayoutHitsForTest} miss={LayoutMissesForTest} " +
                             $"layouts={_layouts.Count} heights={_heights.Count} width={width:0}");
-        return new Size(width, Math.Max(0, y));
+        var desiredWidth = width;
+        if (ShrinkToContent)
+        {
+            // 空文本不占宽；全部是单行段落时取最宽一行取整 + 1px 余量，避免下一拍被边界折成两行。
+            desiredWidth = blocks.Count == 0
+                ? 0
+                : shrink ? Math.Min(width, Math.Ceiling(naturalWidth) + 1) : width;
+        }
+        return new Size(desiredWidth, Math.Max(0, y));
     }
 
     /// <summary>
     /// 测量通道：高度只查 / 写高度缓存，未命中只建一次临时布局取高度；
     /// 只有视口附近块（表格 / 图片始终保留）进入 <see cref="_layouts"/>，其余立即丢弃。
     /// </summary>
-    private double GetHeightForMeasure(MdBlock block, int blockIndex, double width, double blockTop, Rect? clip)
+    private double GetHeightForMeasure(MdBlock block, int blockIndex, double width, double blockTop, Rect? clip,
+        out double contentWidth)
     {
         if (_heights.TryGetValue(block, out var existing) && existing.Stamp == _themeStamp)
         {
             if (Math.Abs(existing.Width - width) < 0.01)
             {
                 LayoutHitsForTest++;
+                contentWidth = existing.ContentWidth;
                 return existing.Height;
             }
             // 宽度戳记不同：视口内块立即按新宽度重建布局并修正高度；视口外沿用旧高度占位，延迟重建。
@@ -1876,11 +1910,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 rebuilt.Width = width;
                 rebuilt.Stamp = _themeStamp;
                 rebuilt.Used = _frameStamp;
-                _heights[block] = new HeightEntry(width, _themeStamp, rebuilt.Height);
+                _heights[block] = new HeightEntry(width, _themeStamp, rebuilt.Height, rebuilt.ContentWidth);
                 _layouts[block] = rebuilt;
+                contentWidth = rebuilt.ContentWidth;
                 return rebuilt.Height;
             }
             StaleHeightPlaceholdersForTest++;
+            contentWidth = -1; // 新宽度下未重建：固有宽未知，按铺满处理。
             return existing.Height;
         }
         LayoutMissesForTest++;
@@ -1888,11 +1924,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         layout.Width = width;
         layout.Stamp = _themeStamp;
         layout.Used = _frameStamp;
-        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
+        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height, layout.ContentWidth);
         if (ShouldRetainLayout(block, blockIndex, blockTop, layout.Height, clip))
             _layouts[block] = layout;
         else
             DiscardedLayoutsForTest++;
+        contentWidth = layout.ContentWidth;
         return layout.Height;
     }
 
@@ -2053,7 +2090,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var changed = _heights.TryGetValue(block, out var old) &&
                       (Math.Abs(old.Height - layout.Height) > 0.01 ||
                        Math.Abs(old.Width - width) > 0.01 || old.Stamp != _themeStamp);
-        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height);
+        _heights[block] = new HeightEntry(width, _themeStamp, layout.Height, layout.ContentWidth);
         // 宽度变化首帧用旧高度占位；视口内按需重建后高度变了，重测修正前缀和。
         if (changed && _tops.Count == _parser.Blocks.Count && _blockHeights.Count == _tops.Count)
         {
@@ -2081,11 +2118,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return GetLayout(block, width);
     }
 
-    private sealed class HeightEntry(double width, int stamp, double height)
+    private sealed class HeightEntry(double width, int stamp, double height, double contentWidth = -1)
     {
         public double Width { get; } = width;
         public int Stamp { get; } = stamp;
         public double Height { get; } = height;
+        /// <summary>单行段落的固有文本宽；-1 表示该块不可按内容收缩（列表 / 代码 / 表格 / 图片 / 多行段落）。</summary>
+        public double ContentWidth { get; } = contentWidth;
     }
 
     private enum BlockKind
@@ -2110,6 +2149,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public int Stamp;
         public long Used;
         public double Width;
+        /// <summary>单行段落的固有文本宽；-1 表示不可按内容收缩。</summary>
+        public double ContentWidth = -1;
         public double CardWidth;
         public double Height;
         public double HOffset;
@@ -2192,6 +2233,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var item = new TextItem(block, text, EntryOf(block));
         layout.Items.Add(item);
         layout.Height = text.Height;
+        // 只把单行段落当作可收缩块；折行段落 / 其余块按可用宽度铺满。
+        layout.ContentWidth = text.TextLines.Count <= 1 ? text.WidthIncludingTrailingWhitespace : -1;
         return layout;
     }
 

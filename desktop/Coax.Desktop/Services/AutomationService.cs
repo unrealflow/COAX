@@ -239,24 +239,35 @@ public sealed class AutomationService : IAsyncDisposable
     /// 更新作业的运行态（lastStatus / detail，对齐 ChatACP <c>emitStateChange</c>）：
     /// 只改内存共享表，不落盘；更新后通知面板刷新。
     /// </summary>
-    private static CronJob SetJobState(CronJob job, string? status, string? detail = null, bool keepDetail = false)
+    private CronJob SetJobState(CronJob job, string? status, string? detail = null, bool keepDetail = false,
+        string? sessionId = null)
     {
         CronJob updated;
+        string resolvedDetail;
         lock (Host.Gate)
         {
             EnsureCronLoadedLocked();
             var target = Normalize(job.Workspace);
             var index = Host.Jobs.FindIndex(j => j.Id == job.Id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) return job with { LastStatus = status, Detail = keepDetail ? job.Detail : detail };
-            var current = Host.Jobs[index];
-            updated = current with
+            if (index < 0)
             {
-                LastStatus = status,
-                Detail = keepDetail ? current.Detail : detail,
-            };
-            Host.Jobs[index] = updated;
+                resolvedDetail = detail ?? "";
+                updated = job with { LastStatus = status, Detail = keepDetail ? job.Detail : detail };
+            }
+            else
+            {
+                var current = Host.Jobs[index];
+                resolvedDetail = keepDetail ? current.Detail ?? "" : detail ?? "";
+                updated = current with
+                {
+                    LastStatus = status,
+                    Detail = keepDetail ? current.Detail : detail,
+                };
+                Host.Jobs[index] = updated;
+            }
         }
+        RecordTurnSessionStatus(sessionId, job, status, resolvedDetail);
         NotifyShared();
         return updated;
     }
@@ -653,6 +664,10 @@ public sealed class AutomationService : IAsyncDisposable
 
     // ─────────────────── turn 触发（cronScheduler.ts onPrimaryTurn） ───────────────────
 
+    /// <summary>某个会话最近一次主回合后任务的状态：按会话 ID 独立保存，多个会话互不覆盖。</summary>
+    public sealed record TurnSessionStatus(string JobId, string JobName, string Status, string Detail,
+        DateTimeOffset At);
+
     /// <summary>最后一次成功主回合的输出（上限 200,000 字符，对齐 ChatACP）。</summary>
     public sealed record PrimaryTurnOutput(string Text, int TurnId, string? SessionId, DateTimeOffset At,
         string? AgentName = null);
@@ -665,6 +680,37 @@ public sealed class AutomationService : IAsyncDisposable
     private PrimaryTurnOutput? _lastPrimaryOutput;
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly ConcurrentDictionary<string, byte> _runningJobs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TurnSessionStatus> _turnSessionStatus = new(StringComparer.Ordinal);
+
+    /// <summary>当前工作区生效的已启用主回合后任务（本工作区 + 所有工作区的 <c>@all</c>）。</summary>
+    public IReadOnlyList<CronJob> ActiveTurnJobs
+    {
+        get
+        {
+            lock (Host.Gate)
+            {
+                EnsureCronLoadedLocked();
+                return Host.Jobs
+                    .Where(j => j.Enabled && j.IsTurn && (Owns(j) || IsAllWorkspacesTarget(j.Workspace)))
+                    .ToList();
+            }
+        }
+    }
+
+    /// <summary>取某个会话最近一次主回合后任务状态；没有运行记录返回 false。</summary>
+    public bool TryGetTurnSessionStatus(string? sessionId, out TurnSessionStatus status)
+    {
+        status = null!;
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        return _turnSessionStatus.TryGetValue(sessionId, out status!);
+    }
+
+    private void RecordTurnSessionStatus(string? sessionId, CronJob job, string? status, string? detail = null)
+    {
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(status)) return;
+        _turnSessionStatus[sessionId] = new TurnSessionStatus(job.Id, JobName(job), status,
+            detail ?? "", DateTimeOffset.Now);
+    }
 
     /// <summary>
     /// 手动「直接运行」turn 作业时取脚本正文的来源：参数是作业目标工作区（含 <c>@all</c>）。
@@ -714,6 +760,8 @@ public sealed class AutomationService : IAsyncDisposable
                 catch (Exception ex)
                 {
                     _log?.Invoke($"[automation] turn 作业 {job.Id} 异常：{ex.GetType().Name}");
+                    RecordTurnSessionStatus(sessionId, job, "error", ex.Message);
+                    NotifyShared();
                     Emit(job, "error", $"任务 {JobName(job)}: turn 触发失败 — {ex.Message}", sessionId, turnId);
                 }
             }
@@ -838,7 +886,7 @@ public sealed class AutomationService : IAsyncDisposable
         }
         try
         {
-            MarkJobRun(job);
+            MarkJobRun(job, sessionId);
             await ExecuteJobAsync(job, primaryText, turnId, sessionId, agentName, fallbackInput, allowAutoFix)
                 .ConfigureAwait(false);
         }
@@ -849,7 +897,7 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>把一次 turn 触发的 lastRun 与 running 状态写回进程级共享表（与 cron / 手动触发同一字段）。</summary>
-    private static void MarkJobRun(CronJob job)
+    private void MarkJobRun(CronJob job, string? sessionId)
     {
         lock (Host.Gate)
         {
@@ -857,15 +905,18 @@ public sealed class AutomationService : IAsyncDisposable
             var target = Normalize(job.Workspace);
             var index = Host.Jobs.FindIndex(j => j.Id == job.Id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) return;
-            Host.Jobs[index] = Host.Jobs[index] with
+            if (index >= 0)
             {
-                LastRun = DateTimeOffset.Now,
-                LastStatus = "running",
-                Detail = null,
-            };
-            PersistLocked();
+                Host.Jobs[index] = Host.Jobs[index] with
+                {
+                    LastRun = DateTimeOffset.Now,
+                    LastStatus = "running",
+                    Detail = null,
+                };
+                PersistLocked();
+            }
         }
+        RecordTurnSessionStatus(sessionId, job, "running");
         NotifyOwners();
     }
 
@@ -957,6 +1008,11 @@ public sealed class AutomationService : IAsyncDisposable
             {
                 Fire(this, job);
             }
+            if (turnId is not null && sessionId is { Length: > 0 } && (!job.WantsPush || fallbackInput))
+            {
+                RecordTurnSessionStatus(sessionId, job, "passed", fallbackInput ? "无可用会话回答" : "提醒已触发");
+                NotifyShared();
+            }
             return;
         }
 
@@ -1015,7 +1071,7 @@ public sealed class AutomationService : IAsyncDisposable
 
         // 脚本结果写进作业状态与事件（对齐 ChatACP：通过/失败 + exit 码 + 日志路径）。
         var exitText = result.ExitCode?.ToString() ?? "?";
-        SetJobState(job, ok ? "passed" : "failed", $"exit {exitText} · {result.LogPath}");
+        SetJobState(job, ok ? "passed" : "failed", $"exit {exitText} · {result.LogPath}", sessionId: sessionId);
         Emit(job, ok ? "success" : "error",
             $"任务 {JobName(job)}: {(ok ? "通过" : "失败")} (exit {exitText}) · {result.LogPath}",
             sessionId, turnId);
@@ -1063,7 +1119,7 @@ public sealed class AutomationService : IAsyncDisposable
         string? agentName)
     {
         const string detail = "无法解析 task/script 目标";
-        SetJobState(job, "error", detail);
+        SetJobState(job, "error", detail, sessionId: sessionId);
         _log?.Invoke($"[automation] job {job.Id} {detail}（task={job.Task ?? ""} script={job.Script ?? ""}）");
         Emit(job, "warn", $"任务 {JobName(job)}: 无法解析目标（task={job.Task ?? ""} script={job.Script ?? ""}）",
             sessionId, turnId);
@@ -1195,7 +1251,7 @@ public sealed class AutomationService : IAsyncDisposable
         var channelText = job.Channels is { Count: > 0 } channels
             ? (channels.Any(FeishuCard.IsAllChannels) ? "全部启用渠道" : string.Join("、", channels))
             : "";
-        SetJobState(job, result.Ok ? "pushed" : "push_failed", keepDetail: true);
+        SetJobState(job, result.Ok ? "pushed" : "push_failed", keepDetail: true, sessionId: sessionId);
         if (result.Ok)
         {
             Emit(job, "success",

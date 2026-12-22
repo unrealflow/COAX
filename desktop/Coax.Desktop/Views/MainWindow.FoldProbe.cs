@@ -605,7 +605,6 @@ public partial class MainWindow
                 ToolRow t => t.FoldMode.ToString(),
                 ToolBatchRow b => b.IsOpen ? "Open" : "Closed",
                 TruncationRow g => g.IsOpen ? "Open" : "Closed",
-                UserRow u => u.IsExpanded ? "Expanded" : "Collapsed",
                 _ => "-",
             };
             var eBefore = await Dispatcher.UIThread.InvokeAsync(EState);
@@ -1591,7 +1590,7 @@ public partial class MainWindow
                                   $"entries=[{string.Join(',', b.Entries.Select(i => i.Seq))}] " +
                                   $"open={b.IsOpen} failed={b.IsFailed}",
                 TruncationRow tr => $"label=\"{tr.Label}\" count={tr.Count} open={tr.IsOpen}",
-                UserRow u => $"canFold={u.CanFold} expanded={u.IsExpanded} chars={u.Text.Length}",
+                UserRow u => $"noFold chars={u.Text.Length}",
                 AssistantRow a => $"chars={a.Text.Length}",
                 _ => "",
             };
@@ -1614,7 +1613,7 @@ public partial class MainWindow
                           $"maxLines={tool.PreviewMaxLines} first={FirstLine(tool.PreviewText)}");
     }
 
-    /// <summary>用户气泡折叠态的真实换行：CJK 按宽字符折行后是否只剩 3 个视觉行。</summary>
+    /// <summary>用户气泡：始终完整渲染 Markdown（无折叠按钮），短消息气泡按内容收缩（不再撑满列宽）。</summary>
     private async Task ReportUserPromptAsync(string stage, UserRow user, StringBuilder report)
     {
         var line = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -1623,12 +1622,15 @@ public partial class MainWindow
             var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, user));
             if (presenter is null) return $"{stage} prompt-geometry=<row-not-realized>";
-            var text = presenter.GetVisualDescendants().OfType<TextBlock>()
-                .FirstOrDefault(t => t.Classes.Contains("promptPreview"));
-            var lines = text?.TextLayout?.TextLines.Count ?? -1;
-            return $"{stage} canFold={user.CanFold} visible={text?.IsEffectivelyVisible} " +
-                   $"layoutLines={lines} maxLines={text?.MaxLines} chars={user.Text.Length} " +
-                   $"bytes={Encoding.UTF8.GetByteCount(user.Text)}";
+            var bubble = presenter.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Classes.Contains("bubble") && b.Classes.Contains("user"));
+            var markdown = presenter.GetVisualDescendants().OfType<MarkdownView>().FirstOrDefault();
+            var foldButtons = presenter.GetVisualDescendants().OfType<Button>()
+                .Count(b => b.Classes.Contains("promptFold"));
+            var bubbleText = bubble is null ? "<none>" : $"{bubble.Bounds.Width:0.#}x{bubble.Bounds.Height:0.#}";
+            return $"{stage} bubble={bubbleText} markdownVisible={markdown?.IsEffectivelyVisible} " +
+                   $"shrink={markdown?.ShrinkToContent} foldButtons={foldButtons} " +
+                   $"chars={user.Text.Length} bytes={Encoding.UTF8.GetByteCount(user.Text)}";
         });
         report.AppendLine(line);
     }
@@ -2900,7 +2902,6 @@ public partial class MainWindow
         ToolRow tool => tool.FoldMode,
         ToolBatchRow batch => batch.IsOpen ? FoldMode.Expanded : FoldMode.Collapsed,
         TruncationRow truncation => truncation.IsOpen ? FoldMode.Expanded : FoldMode.Collapsed,
-        UserRow user => user.IsExpanded ? FoldMode.Expanded : FoldMode.Collapsed,
         _ => FoldMode.Collapsed,
     };
 

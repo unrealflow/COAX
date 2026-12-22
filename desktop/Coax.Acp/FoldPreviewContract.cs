@@ -30,12 +30,6 @@ public static class FoldPreviewContract
     /// </summary>
     public const int PreviewColumns = 48;
 
-    /// <summary>
-    /// 用户提示折叠的列宽预算：13px 正文字号下按窄气泡（520px 上限、900px 窗口）折算。
-    /// 气泡更宽时只会更早折叠，不会把实际超过 3 行的提示完整展开。
-    /// </summary>
-    public const int PromptColumns = 48;
-
     /// <summary>按工具类型裁剪预览正文。空正文返回空串。</summary>
     public static string For(string kind, string text) => For(kind, text, PreviewColumns);
 
@@ -92,31 +86,6 @@ public static class FoldPreviewContract
         return result;
     }
 
-    /// <summary>按列宽折算的视觉行数（长用户提示是否折叠、预览预算共用）。</summary>
-    public static int VisualLineCount(string text, int columns = PreviewColumns)
-    {
-        if (string.IsNullOrEmpty(text)) return 0;
-        if (columns < 1) columns = 1;
-        var count = 0;
-        var walker = new VisualLineWalker(text, columns);
-        while (walker.Next(out _, out _)) count++;
-        return count;
-    }
-
-    /// <summary>
-    /// 最多数到 <paramref name="limit"/> 行就停：判断「超过 3 行」不需要扫完整段正文。
-    /// 返回值大于等于 <paramref name="limit"/> 时只保证「至少这么多」。
-    /// </summary>
-    public static int CountVisualLinesUpTo(string text, int columns, int limit)
-    {
-        if (string.IsNullOrEmpty(text) || limit <= 0) return 0;
-        if (columns < 1) columns = 1;
-        var count = 0;
-        var walker = new VisualLineWalker(text, columns);
-        while (count < limit && walker.Next(out _, out _)) count++;
-        return count;
-    }
-
     /// <summary>Unicode 显示宽度：CJK / emoji 占 2 列，组合符占 0 列。</summary>
     public static int DisplayWidth(string text)
     {
@@ -136,27 +105,6 @@ public static class FoldPreviewContract
             i += consumed;
         }
         return width;
-    }
-
-    /// <summary>
-    /// 长提示折叠态：前 N 个视觉行。超出时最后一行按预算截到 `columns-2` 列后追加 `" …"`，
-    /// 省略号留在最后一行内（Grok user.rs 的 <c>wrap_prompt_lines</c>）。
-    /// </summary>
-    public static string HeadVisual(string text, int lines = 3, int columns = PromptColumns)
-    {
-        if (string.IsNullOrEmpty(text) || lines <= 0) return "";
-        if (columns < 8) columns = 8;
-        // 只物化前 lines+1 行：再多一行就足以判「超预算」，不必把后文全部折开。
-        var head = new List<string>(lines + 1);
-        var walker = new VisualLineWalker(text, columns);
-        while (head.Count <= lines && walker.Next(out var start, out var length))
-            head.Add(text.Substring(start, length));
-        if (head.Count <= lines) return string.Join("\n", head);
-
-        head.RemoveAt(head.Count - 1);
-        var budget = Math.Max(1, columns - 2);
-        head[lines - 1] = TrimToWidth(head[lines - 1], budget).TrimEnd() + " …";
-        return string.Join("\n", head);
     }
 
     private static string HeadTailVisual(string text, int first, int last, bool withCount, int columns)
@@ -388,22 +336,6 @@ public static class FoldPreviewContract
             _logicalStart = _next;
             _cursor = _next;
         }
-    }
-
-    private static string TrimToWidth(string line, int maxWidth)
-    {
-        var width = 0;
-        var i = 0;
-        var span = line.AsSpan();
-        while (i < span.Length)
-        {
-            if (Rune.DecodeFromUtf16(span[i..], out var rune, out var consumed) != OperationStatus.Done) break;
-            var cell = RuneWidth(rune);
-            if (width + cell > maxWidth) break;
-            width += cell;
-            i += consumed;
-        }
-        return line[..i];
     }
 
     private static int RuneWidth(Rune rune)

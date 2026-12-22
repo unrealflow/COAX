@@ -239,4 +239,126 @@ public sealed class ComposerViewModelTests
         composer.MarkAnnotationsSent();
         Assert.All(composer.Annotations.Items, a => Assert.Equal(DiffAnnotationState.Sent, a.State));
     }
+
+    private static CommandItem AgentCommand(string name, string description) =>
+        new(name, description, "agent");
+
+    [Fact]
+    public void SlashCommands_ShowAgentCommandsAndFilterByNameOrDescription()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([
+            AgentCommand("compact", "Compact the session history"),
+            AgentCommand("/review", "Review recent changes"),
+            AgentCommand("plan", "Show the current plan"),
+        ]);
+
+        composer.InputText = "/";
+        Assert.True(composer.SlashOpen);
+        Assert.Equal(["/compact", "/review", "/plan"], composer.SlashHits.Select(h => h.DisplayName));
+        Assert.True(composer.SlashHits[0].IsSelected);
+        Assert.Equal(0, composer.SlashIndex);
+
+        composer.InputText = "/view";
+        Assert.Single(composer.SlashHits);
+        Assert.Equal("review", composer.SlashHits[0].Name);
+
+        composer.InputText = "/hist";
+        Assert.Single(composer.SlashHits);
+        Assert.Equal("compact", composer.SlashHits[0].Name);
+
+        composer.InputText = "/zzz";
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+        Assert.False(composer.CommitSlashSelection());
+
+        composer.InputText = "hello /compact";
+        Assert.False(composer.SlashOpen);
+
+        composer.InputText = "/compact\nnext";
+        Assert.False(composer.SlashOpen);
+
+        composer.InputText = "/";
+        composer.SetAgentCommands([]);
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+    }
+
+    [Fact]
+    public void SlashCommands_StayClosedWhileBusy()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([AgentCommand("compact", "Compact")]);
+        host.IsBusy = true;
+        composer.InputText = "/";
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+
+        host.IsBusy = false;
+        composer.RefreshSlashCommands();
+        Assert.True(composer.SlashOpen);
+        Assert.Single(composer.SlashHits);
+    }
+
+    [Fact]
+    public void SlashCommands_ArrowSelectionClampsAndEnterAppliesSlashedName()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([
+            AgentCommand("compact", "Compact the session history"),
+            AgentCommand("review", "Review recent changes"),
+            AgentCommand("plan", "Show the current plan"),
+        ]);
+        composer.InputText = "/";
+
+        composer.MoveSlashSelection(-1);
+        Assert.Equal(0, composer.SlashIndex);
+        composer.MoveSlashSelection(1);
+        composer.MoveSlashSelection(1);
+        composer.MoveSlashSelection(1);
+        Assert.Equal(2, composer.SlashIndex);
+        composer.MoveSlashSelection(-5);
+        Assert.Equal(0, composer.SlashIndex);
+
+        composer.InputText = "/pla";
+        Assert.Single(composer.SlashHits);
+        composer.MoveSlashSelection(1);
+        Assert.Equal(0, composer.SlashIndex);
+        Assert.True(composer.CommitSlashSelection());
+
+        Assert.Equal("/plan ", composer.InputText);
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+    }
+
+    [Fact]
+    public void SlashCommands_CapAtTwentyAndEscapeCloses()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands(Enumerable.Range(0, 25)
+            .Select(i => AgentCommand("cmd" + i, "desc" + i)).ToList());
+        composer.InputText = "/";
+        Assert.Equal(20, composer.SlashHits.Count);
+        composer.CloseSlash();
+        Assert.False(composer.SlashOpen);
+        Assert.Equal(-1, composer.SlashIndex);
+        Assert.False(composer.CommitSlashSelection());
+    }
+
+    [Fact]
+    public void SlashCommands_ApplySlashNameNormalizesLeadingSlashAndDoesNotReopen()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([AgentCommand("compact", "Compact")]);
+        composer.InputText = "/comp";
+        composer.ApplySlashName("/compact");
+        Assert.Equal("/compact ", composer.InputText);
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+    }
 }

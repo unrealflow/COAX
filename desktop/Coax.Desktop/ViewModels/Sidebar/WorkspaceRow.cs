@@ -70,6 +70,7 @@ public sealed partial class WorkspaceRow : ObservableObject
     /// <summary>就地替换 agent 列表：行本身不重建，左栏的滚动位置与双击状态都留在原处。</summary>
     public void SetAgents(IEnumerable<SessionTabRow> agents)
     {
+        foreach (var existing in Agents) existing.IsWorkspaceCurrent = IsCurrent;
         // 会话行已就地复用：集合与顺序都没变的刷新直接返回，免得清空/回填触发
         // 一整套集合事件与左栏重排（忙碌态 / 未读变化会反复走到这里）。
         if (agents is IReadOnlyList<SessionTabRow> next && next.Count == Agents.Count)
@@ -87,6 +88,7 @@ public sealed partial class WorkspaceRow : ObservableObject
         Agents.Clear();
         foreach (var agent in agents)
         {
+            agent.IsWorkspaceCurrent = IsCurrent;
             agent.PropertyChanged += OnAgentPropertyChanged;
             Agents.Add(agent);
         }
@@ -150,6 +152,7 @@ public sealed partial class WorkspaceRow : ObservableObject
     {
         OnPropertyChanged(nameof(MetaText));
         OnPropertyChanged(nameof(Tip));
+        foreach (var agent in Agents) agent.IsWorkspaceCurrent = value;
     }
 
     partial void OnIsMissingChanged(bool value) => OnPropertyChanged(nameof(MetaText));

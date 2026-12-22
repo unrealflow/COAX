@@ -832,3 +832,10 @@ COAX 的 `Grid` 使用 `MinHeight=24`、`ColumnDefinitions="26,*,40"`、`ColumnS
   组行自身无法跨重建保持引用。
 - 本轮读数来自真实布局（`TranslatePoint` / `ScrollViewer.Offset/Extent`）与 20 张整窗截图；
   OCR 引擎在本机安装超时，未对截图做文字识别。
+
+### 11.6 后续变更（2026-12-21）：用户消息取消折叠并改为 Markdown + 按内容收缩
+
+本节 §5.4、P2 表格与 11.4 中关于「用户提示 `UserRow` 3 行折叠 / `PromptColumns=48` / `promptPreview` / `promptFold` 按钮」的记载已被后续决定取代：
+对标 ChatACP `UserRow` 后，用户消息改为完整 Markdown 渲染、不折叠，短消息气泡按内容收缩（`MarkdownView.ShrinkToContent`）。
+`PromptColumns` / `HeadVisual` / `TrimToWidth` / `VisualLineCount` 及相关样式与测试已删除。详见 `2026-12-21-user-bubble-shrink-no-fold.md`。
+

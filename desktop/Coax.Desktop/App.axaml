@@ -263,18 +263,9 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <!-- nx 的用户行正文同样走 markdown 渲染器（`l.jsx(vh,{text:a})`），
-                 行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版。
-                 长提示先折到 3 个视觉行，点「展开全文」看完整内容（user.rs 的 COLLAPSED_MAX_LINES）。 -->
-            <!-- 折叠预览直接喂完整正文，由控件按真实气泡宽度连续换行，再收在 3 行：
-                 与 Grok 的 `wrap_prompt_lines` 同口径，避免 60 列估算在窄气泡里折出断行。 -->
-            <SelectableTextBlock Classes="mdText promptPreview" Text="{Binding Text}"
-                                 IsVisible="{Binding IsPromptCollapsed}" Focusable="False"
-                                 TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
-            <ctl:MarkdownView Text="{Binding Text}" IsVisible="{Binding ShowFullText}" />
-            <Button Classes="miniBtn promptFold" Content="展开全文" HorizontalAlignment="Left"
-                    IsVisible="{Binding IsPromptCollapsed}" Command="{Binding ToggleFoldCommand}" />
-            <Button Classes="miniBtn promptFold" Content="收起" HorizontalAlignment="Left"
-                    IsVisible="{Binding IsPromptExpanded}" Command="{Binding ToggleFoldCommand}" />
+                 行内 code、列表、多段落在自己发出去的消息里与助手行保持同一排版；完整显示不折叠（对齐 ChatACP UserRow）。
+                 短消息按内容收缩：ShrinkToContent 让单行段落报告固有文本宽，外层右对齐 Border 才能收缩到内容宽。 -->
+            <ctl:MarkdownView Text="{Binding Text}" ShrinkToContent="True" />
             <!-- 目标提示只在 paused 与「active 但无载体」时出现（对齐 ChatACP nx 2607-2655）。 -->
             <TextBlock Classes="goalHint" Classes.paused="{Binding IsGoalPaused}"
                        Text="{Binding GoalHint}" IsVisible="{Binding ShowGoalHint}" />

@@ -333,9 +333,6 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
-  <Style Selector=":is(SelectableTextBlock).promptPreview">
-    <Setter Property="TextWrapping" Value="Wrap" />
-  </Style>
   <Style Selector="Grid.spineRow.finished">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>

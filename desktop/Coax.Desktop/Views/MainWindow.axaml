@@ -131,6 +131,22 @@
         <StackPanel Grid.Column="0" x:Name="SidebarRail" Width="56" Margin="0,6"
                     HorizontalAlignment="Center" Spacing="{StaticResource CoaxSpaceSm}"
                     IsVisible="{Binding SidebarRailShown}">
+          <!-- 命令面板 / 主题包 / 设置：低频入口，恢复为折叠 rail 顶部的独立图标按钮。 -->
+          <Button Classes="railBtn" AutomationProperties.AutomationId="paletteRailBtn"
+                  AutomationProperties.Name="命令面板" ToolTip.Tip="命令面板 (Ctrl+K)"
+                  Command="{Binding TogglePaletteCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
+          </Button>
+          <Button x:Name="ThemeButton" AutomationProperties.AutomationId="ThemeButton"
+                  AutomationProperties.Name="主题包" Classes="railBtn" ToolTip.Tip="主题包：切换配色与背景图"
+                  Command="{Binding ToggleThemeMenuCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
+          </Button>
+          <Button Classes="railBtn" AutomationProperties.AutomationId="settingsRailBtn"
+                  AutomationProperties.Name="设置" ToolTip.Tip="设置 (Ctrl+,)"
+                  Command="{Binding ToggleSettingsCommand}">
+            <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
+          </Button>
           <!-- X-01：一级导航来自单一 NavEntries 清单（与展开侧栏同一实例）。 -->
           <ItemsControl ItemsSource="{Binding NavEntries}" ItemTemplate="{StaticResource NavRailTemplate}">
             <ItemsControl.ItemsPanel>
@@ -255,6 +271,19 @@
                              Foreground="{DynamicResource CoaxAccent}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
+              <!-- 命令面板 / 主题包 / 设置：低频入口，恢复为与「文件」同排的独立图标按钮。 -->
+              <Button Classes="railBtn" AutomationProperties.Name="命令面板"
+                      ToolTip.Tip="命令面板 (Ctrl+K)" Command="{Binding TogglePaletteCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
+              </Button>
+              <Button Classes="railBtn" AutomationProperties.Name="主题包"
+                      ToolTip.Tip="主题包：切换配色与背景图" Command="{Binding ToggleThemeMenuCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
+              </Button>
+              <Button Classes="railBtn" AutomationProperties.Name="设置"
+                      ToolTip.Tip="设置 (Ctrl+,)" Command="{Binding ToggleSettingsCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
+              </Button>
             </StackPanel>
 
             <!-- X-01：与 rail 共用 NavEntries 实例（命令 / 图标 / 文案 / 角标只定义一次）。 -->
@@ -316,16 +345,13 @@
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
                           <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.8"
                                         Data="{StaticResource IconFolderTree}" />
-                          <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpace2xs}">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                              <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="{DynamicResource CoaxFsChrome}"
-                                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                              <Ellipse Grid.Column="1" Classes="wsRunDot" Width="6" Height="6"
-                                       IsVisible="{Binding HasRunning}" VerticalAlignment="Center" />
-                            </Grid>
-                            <TextBlock Classes="toolKind" Text="{Binding MetaText}"
-                                       TextTrimming="CharacterEllipsis" />
-                          </StackPanel>
+                          <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
+                                VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="{DynamicResource CoaxFsChrome}"
+                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Ellipse Grid.Column="1" Classes="wsRunDot" Width="6" Height="6"
+                                     IsVisible="{Binding HasRunning}" VerticalAlignment="Center" />
+                          </Grid>
                         </Grid>
                         <Button.ContextFlyout>
                           <MenuFlyout>
@@ -365,14 +391,14 @@
                         <DataTemplate x:DataType="vm:SessionTabRow">
                           <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsFilterVisible}">
                             <Button Grid.Column="0" Classes="rowBtn historyRow"
-                                    Classes.active="{Binding IsActive}"
+                                    Classes.active="{Binding IsSidebarActive}"
                                     AutomationProperties.AutomationId="{Binding LocalId, StringFormat='agent:{0}'}"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenAgentCommand}"
                                     CommandParameter="{Binding}" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Left" ToolTip.Tip="{Binding Tip}">
                               <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                                 <Ellipse Grid.Column="0" Classes="historyDot"
-                                         Classes.active="{Binding IsActive}" VerticalAlignment="Center" />
+                                         Classes.active="{Binding IsSidebarActive}" VerticalAlignment="Center" />
                                 <StackPanel Grid.Column="1" Spacing="{StaticResource CoaxSpace2xs}">
                                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
                                     <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
@@ -506,6 +532,52 @@
             </Border>
             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"
                         HorizontalAlignment="Right" VerticalAlignment="Center">
+              <!-- Automation 主回合后任务标记（对齐 ChatACP validation 闪电）：按当前会话显示最新状态；
+                   点击列出当前工作区生效的已启用主回合后任务。 -->
+              <Button x:Name="AutomationTurnButton" AutomationProperties.AutomationId="AutomationTurnButton"
+                      Classes="iconBtn hdrIcon automationTurnMarker"
+                      Classes.running="{Binding AutomationTurnRunning}"
+                      Classes.passed="{Binding AutomationTurnPassed}"
+                      Classes.failed="{Binding AutomationTurnFailed}"
+                      ToolTip.Tip="{Binding AutomationTurnTooltip}"
+                      AutomationProperties.Name="Automation 主回合后任务">
+                <ctl:CoaxIcon Data="{StaticResource IconZap}" />
+                <Button.Flyout>
+                  <Flyout Placement="BottomEdgeAlignedRight">
+                    <StackPanel Width="340" Spacing="{StaticResource CoaxSpaceSm}">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                        <ctl:CoaxIcon Grid.Column="0" Data="{StaticResource IconZap}" Width="14" Height="14" StrokeThickness="1.9"
+                                      Foreground="{DynamicResource CoaxAccent}" />
+                        <TextBlock Grid.Column="1" Classes="navPopoverTitle" Text="Automation · 主回合后任务"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Classes="fieldDesc" Text="{Binding AutomationTurnCountText}"
+                                   VerticalAlignment="Center" />
+                      </Grid>
+                      <TextBlock Classes="autoTurnSessionStatus" Classes.running="{Binding AutomationTurnSessionRunning}"
+                                 Classes.passed="{Binding AutomationTurnSessionPassed}"
+                                 Classes.failed="{Binding AutomationTurnSessionFailed}"
+                                 Text="{Binding AutomationTurnSessionStatusText}" TextWrapping="Wrap" />
+                      <TextBlock Classes="fieldDesc" Text="当前工作区没有启用的主回合后任务"
+                                 IsVisible="{Binding !HasAutomationTurnJobs}" TextWrapping="Wrap" />
+                      <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                    IsVisible="{Binding HasAutomationTurnJobs}">
+                        <ItemsControl ItemsSource="{Binding AutomationTurnJobs}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:AutomationTurnJobRow">
+                              <Border Classes="autoTurnJobRow" ToolTip.Tip="{Binding Tip}">
+                                <StackPanel Spacing="{StaticResource CoaxSpace2xs}">
+                                  <TextBlock Classes="autoTurnJobTitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Classes="fieldDesc" Text="{Binding Meta}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
               <Button x:Name="HistoryButton" AutomationProperties.AutomationId="HistoryButton" Classes="iconBtn hdrIcon" ToolTip.Tip="会话历史 (Ctrl+H)"
                       AutomationProperties.Name="会话历史"
                       Command="{Binding ToggleHistoryCommand}">
@@ -1098,6 +1170,32 @@
                         <TextBlock Grid.Column="1" Classes="mentionPath" Text="{Binding Path}"
                                    Margin="8,0,0,0" FontFamily="Cascadia Mono,Consolas,monospace"
                                    TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
+          <!-- 斜杠命令浮层：只展示当前会话 agent 上报的命令（对齐 ChatACP Composer slash palette）。 -->
+          <Border Grid.Row="1" x:Name="SlashPalette" Classes="mentionPop" MaxHeight="260" Margin="0,0,0,4"
+                  IsVisible="{Binding SlashOpen}"
+                  AutomationProperties.AutomationId="SlashPalette"
+                  AutomationProperties.Name="agent 命令">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding SlashHits}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SlashCommandHit">
+                    <Button Classes="rowBtn" Classes.selected="{Binding IsSelected}" Focusable="False"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApplySlashCommand}"
+                            CommandParameter="{Binding}">
+                      <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Grid.Column="0" Classes="slashName" Text="{Binding DisplayName}"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Classes="slashDesc" Text="{Binding Description}"
+                                   Margin="8,0,0,0" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   IsVisible="{Binding HasDescription}" />
                       </Grid>
                     </Button>
                   </DataTemplate>

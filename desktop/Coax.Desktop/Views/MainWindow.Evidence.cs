@@ -384,6 +384,22 @@ public partial class MainWindow : Window
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
+            // 输入框内联斜杠命令：只看当前会话 agent 命令，不唤起 COAX 全局命令面板。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_SLASH") == "1")
+            {
+                try
+                {
+                    await RunSlashPaletteProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => File.WriteAllText(
+                        Path.Combine(dir, "55e-slash-palette.probe.txt"),
+                        "[SP-ERR] " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace));
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
             // composer 键位：Enter 发送 / Shift+Enter 换行 / IME 组字不发送 / 空文本安全退出。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_COMPOSER") == "1")
             {

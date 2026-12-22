@@ -488,6 +488,12 @@ internal static class Program
             SessionId = promptSession;
         }
 
+        // [mock-commands]：在结算前先推一次 available_commands_update，供 slash 命令探针秒收命令表。
+        if (text.Contains("[mock-commands]", StringComparison.OrdinalIgnoreCase))
+        {
+            await CommandsAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
         // 终态回归：[mock-stop:end_turn|cancelled|error|fail] 直接按该 stopReason 结算，
         // 不跑工具剧本。WorkerPool / SessionController 的终态结算用它逐档验证。
         if (MockStopDirective(text) is { } forcedStop)

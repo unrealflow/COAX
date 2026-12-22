@@ -63,9 +63,7 @@ public partial class MainWindowViewModel
         SelectPaletteRow(-1);
         if (item.Source == "agent")
         {
-            _suppressPaletteAutoOpen = true;
-            try { InputText = "/" + item.Name + " "; }
-            finally { _suppressPaletteAutoOpen = false; }
+            Composer.ApplySlashName(item.Name);
             return;
         }
         RunAppCommand(item.Name);

@@ -122,23 +122,4 @@ public sealed class FoldPreviewContractTests
         Assert.Equal(3, FoldPreviewContract.WrapLines("a\n\nb").Count);
         Assert.Empty(FoldPreviewContract.WrapLines(""));
     }
-
-    [Fact]
-    public void LongPromptEllipsisStaysOnTheLastVisibleLine()
-    {
-        var text = string.Join(' ', Enumerable.Repeat("word", 120));
-        var preview = FoldPreviewContract.HeadVisual(text, lines: 3);
-        var lines = preview.Split('\n');
-        Assert.Equal(3, lines.Length);
-        Assert.EndsWith(" …", lines[2]);
-        Assert.DoesNotContain("…", lines[0]);
-    }
-
-    [Fact]
-    public void ShortPromptIsNotFolded()
-    {
-        var preview = FoldPreviewContract.HeadVisual("short prompt", lines: 3);
-        Assert.Equal("short prompt", preview);
-        Assert.Equal(1, FoldPreviewContract.VisualLineCount("short prompt"));
-    }
 }

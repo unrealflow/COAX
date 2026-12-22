@@ -1389,9 +1389,6 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         foreach (var row in runtime.Rows) row.GroupOpen = false;
         foreach (var thought in runtime.Rows.OfType<ThoughtRow>()) thought.SetFoldMode(mode);
         foreach (var tool in runtime.Rows.OfType<ToolRow>()) tool.SetFoldMode(mode);
-        // user.rs 的长提示同样参与 expand_all / collapse_all（只动可折叠的提示）。
-        foreach (var user in runtime.Rows.OfType<UserRow>())
-            if (user.CanFold) user.IsExpanded = expand;
         // 原地整理：展开后组成员都是 Expanded，verb run / truncation 自然不再成组。
         // 不清空 DisplayRows 重建：Reset 会让 ScrollViewer 的 extent 归零，阅读位置跳到顶部。
         NormalizeDisplayRuns(runtime.DisplayRows, runtime);

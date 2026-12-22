@@ -547,6 +547,7 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(SendTip));
         SendCommand.NotifyCanExecuteChanged();
+        Composer.RefreshSlashCommands();
     }
 
     partial void OnPaletteQueryChanged(string value) => RefreshPaletteHits();
@@ -605,12 +606,6 @@ public partial class MainWindowViewModel
     partial void OnInsUsageTrackWidthChanged(double value) => OnPropertyChanged(nameof(InsUsageFillWidth));
 
     partial void OnInsUsageUnknownChanged(bool value) => OnPropertyChanged(nameof(InsUsageFillWidth));
-
-    /// <summary>
-    /// 从面板选中 slash 命令后回填 “/name ” 时抑制自动展开：刚收起的面板不该被回填文本立刻重开，
-    /// 否则再按一次 Enter 会执行列表首项。
-    /// </summary>
-    private bool _suppressPaletteAutoOpen;
 
     /// <summary>取证专用：登记一条写盘事件并选中（等价一次真实 fs/write 后的 Diff 面板状态）。</summary>
     public void SeedChangeForEvidence(Coax.Acp.GrokFileWriteEvent evt)
@@ -1543,6 +1538,7 @@ public partial class MainWindowViewModel
         Composer.ReplaceModels(runtime.Session is { } session ? session.Models : [], runtime);
         ProjectCommands(runtime.Commands);
         SyncSessionAgent(runtime);
+        Composer.CloseSlash();
 
         RefreshTrajectory();
         runtime.Unread = 0;
@@ -1550,6 +1546,7 @@ public partial class MainWindowViewModel
         AtBottom = runtime.AtBottom;
         // 切到 / 切离一个正在回放的会话：浮条跟着当前会话走。
         UpdateReplayBanner();
+        RefreshAutomationTurnMarker();
     }
 
     /// <summary>
@@ -1741,6 +1738,7 @@ public partial class MainWindowViewModel
                     SessionText = "";
                     ActiveSessionTitle = "";
                     SetIdleStatus();
+                    RefreshAutomationTurnMarker();
                 }
             }
             RefreshSessionTabs();

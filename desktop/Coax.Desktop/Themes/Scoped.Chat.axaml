@@ -385,9 +385,6 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCode}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
-  <Style Selector=":is(SelectableTextBlock).promptPreview">
-    <Setter Property="TextWrapping" Value="Wrap" />
-  </Style>
   <Style Selector="Grid.spineRow.finished">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
   </Style>
@@ -1715,6 +1712,15 @@
   <Style Selector="TextBlock.mentionPath">
     <Setter Property="FontSize" Value="11.5" />
   </Style>
+  <Style Selector="TextBlock.slashName">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.slashDesc">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+  </Style>
   <!-- X-09：会话页签与建议胶囊焦点环。 -->
   <Style Selector="Button.chatTab">
     <Setter Property="FocusAdorner" Value="{x:Null}" />
@@ -1738,6 +1744,74 @@
   </Style>
   <Style Selector=".noMotion Button.msgGoal">
     <Setter Property="Transitions" Value="{x:Null}" />
+  </Style>
+  <!-- Automation 主回合后任务闪电标记（对齐 ChatACP validation-toggle：运行蓝 / 完成绿 / 出错红）；
+       状态按当前会话独立，图标颜色与浅底描边沿用三态语义色令牌。 -->
+  <Style Selector="Button.iconBtn.automationTurnMarker">
+    <Setter Property="Opacity" Value="0.78" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.running">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxRunningBg08}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.running:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxRunning16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxRunningBorder}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.running ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.passed">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg10}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.passed:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxOkBg14}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxOkBorder45}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.passed ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.failed">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg12}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.failed:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg18}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder45}" />
+  </Style>
+  <Style Selector="Button.iconBtn.automationTurnMarker.failed ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
+  <Style Selector="Border.autoTurnJobRow">
+    <Setter Property="Padding" Value="8,5" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="Margin" Value="0,0,0,4" />
+  </Style>
+  <Style Selector="TextBlock.autoTurnJobTitle">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.autoTurnSessionStatus">
+    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.autoTurnSessionStatus.running">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxRunning}" />
+  </Style>
+  <Style Selector="TextBlock.autoTurnSessionStatus.passed">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
+  </Style>
+  <Style Selector="TextBlock.autoTurnSessionStatus.failed">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
   </Style>
 </Styles>
 

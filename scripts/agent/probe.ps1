@@ -59,6 +59,8 @@ $scenarios = [ordered]@{
     'sessions'         = @{ Env = 'COAX_PROBE_SESSIONS';            Value = '1'; Autorun = '列出当前目录文件' }
     'visual'           = @{ Env = 'COAX_PROBE_VISUAL';              Value = '1'; Autorun = '列出当前目录文件' }
     'a11y'             = @{ Env = 'COAX_PROBE_A11Y';                Value = '1'; Autorun = '列出当前目录文件' }
+    # 输入框内联斜杠命令：agent 自身命令浮层、不唤起全局命令面板、键盘/过滤/应用/Ctrl+K。
+    'slash'            = @{ Env = 'COAX_PROBE_SLASH';             Value = '1'; Autorun = '' }
     'ui-surface'       = @{ Env = 'COAX_PROBE_UI';                  Value = '1'; Autorun = '' }
     'agent-terminals'  = @{ Env = 'COAX_PROBE_AGENT_TERMINALS';     Value = '1'; Autorun = '列出当前目录文件' }
     'terminal-pages'   = @{ Env = 'COAX_PROBE_TERMINAL_PAGES';      Value = '1'; Autorun = '列出当前目录文件' }

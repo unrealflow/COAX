@@ -51,16 +51,15 @@ public sealed class B3_8UiRefactorTests
         var nav = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Nav.cs");
         Assert.Contains("public IReadOnlyList<NavEntry> NavEntries", nav);
         Assert.Contains("if (_navEntries is not null) return;", nav);
-        Assert.Contains("_navEntries = [_navPalette, _navTheme, _navSettings, _navAutomation, _navTodo, _navChannels, _navSuper];", nav);
-        foreach (var id in new[] { "\"palette\"", "\"theme\"", "\"settings\"", "\"automation\"", "\"todo\"", "\"channels\"", "\"super\"" })
+        Assert.Contains("_navEntries = [_navAutomation, _navTodo, _navChannels, _navSuper];", nav);
+        foreach (var id in new[] { "\"automation\"", "\"todo\"", "\"channels\"", "\"super\"" })
             Assert.Contains($"Id = {id},", nav);
-        foreach (var rail in new[] { "paletteRailBtn", "ThemeButton", "settingsRailBtn", "automationRailBtn", "todoRailBtn", "channelsRailBtn", "superRailBtn" })
+        foreach (var rail in new[] { "automationRailBtn", "todoRailBtn", "channelsRailBtn", "superRailBtn" })
             Assert.Contains($"RailAutomationId = \"{rail}\"", nav);
-        foreach (var row in new[] { "paletteNav", "themeNav", "settingsNav", "automationNavBtn", "todoNav", "channelsNav", "superEntryBtn" })
+        foreach (var row in new[] { "automationNavBtn", "todoNav", "channelsNav", "superEntryBtn" })
             Assert.Contains($"RowAutomationId = \"{row}\"", nav);
         foreach (var command in new[]
                  {
-                     "TogglePaletteCommand", "ToggleThemeMenuCommand", "ToggleSettingsCommand",
                      "ToggleAutomationPageCommand", "ToggleTodoPageCommand", "ToggleChannelsPageCommand",
                      "ActivateSuperAgentCommand",
                  })
@@ -79,6 +78,12 @@ public sealed class B3_8UiRefactorTests
         Assert.Contains("AutomationProperties.AutomationId=\"{Binding RowAutomationId}\"", resources);
         Assert.Contains("ToolTip.Tip=\"{Binding ToolTip}\"", resources);
         Assert.Contains("Command=\"{Binding Command}\"", resources);
+        // palette / theme / settings stay as low-frequency icon buttons in rail and expanded sidebar.
+        foreach (var cmd in new[] { "TogglePaletteCommand", "ToggleThemeMenuCommand", "ToggleSettingsCommand" })
+            Assert.Equal(2, Regex.Matches(xaml, Regex.Escape($"Command=\"{{Binding {cmd}}}\"")).Count);
+        Assert.Contains("AutomationProperties.AutomationId=\"paletteRailBtn\"", xaml);
+        Assert.Contains("x:Name=\"ThemeButton\"", xaml);
+        Assert.Contains("AutomationProperties.AutomationId=\"settingsRailBtn\"", xaml);
         // 顶栏只保留会话级动作；自动化页入口不再出现在 ChatHeader。
         Assert.DoesNotContain("automationBtn", xaml);
         Assert.Contains("AutomationProperties.AutomationId=\"HistoryButton\"", xaml);

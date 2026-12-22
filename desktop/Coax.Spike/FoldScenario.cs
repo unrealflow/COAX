@@ -86,12 +86,6 @@ internal static class FoldScenario
         }
         if (Reference.WrapLines(text).Count != FoldPreviewContract.WrapLines(text).Count)
             failures.Add($"fold: WrapLines count mismatch len={text.Length}");
-        if (Reference.HeadVisual(text, 3) != FoldPreviewContract.HeadVisual(text, 3))
-            failures.Add($"fold: HeadVisual mismatch len={text.Length}");
-        var expectedCanFold = Reference.VisualLineCount(text) > 3;
-        var actualCanFold = FoldPreviewContract.CountVisualLinesUpTo(text, FoldPreviewContract.PromptColumns, 4) > 3;
-        if (expectedCanFold != actualCanFold)
-            failures.Add($"fold: CanFold mismatch len={text.Length}");
     }
 
     private static string Escape(string value) =>
@@ -155,7 +149,6 @@ internal static class FoldScenario
     private static class Reference
     {
         private const int PreviewColumns = 48;
-        private const int PromptColumns = 48;
         private const int ReadHeadLines = 5, ReadTailLines = 3, ExecuteHeadLines = 2, ExecuteTailLines = 3, DefaultHeadLines = 3;
 
         public static string For(string kind, string text) => For(kind, text, PreviewColumns);
@@ -172,8 +165,6 @@ internal static class FoldScenario
             };
         }
 
-        public static int VisualLineCount(string text) => WrapLines(text, PromptColumns).Count;
-
         public static List<string> WrapLines(string text, int columns = PreviewColumns)
         {
             var result = new List<string>();
@@ -188,19 +179,6 @@ internal static class FoldScenario
             }
             if (start < text.Length) AppendWrapped(result, text[start..], columns);
             return result;
-        }
-
-        public static string HeadVisual(string text, int lines, int columns = PromptColumns)
-        {
-            if (string.IsNullOrEmpty(text) || lines <= 0) return "";
-            if (columns < 8) columns = 8;
-            var wrapped = WrapLines(text, columns);
-            if (wrapped.Count <= lines) return string.Join("\n", wrapped);
-            var head = new List<string>(lines);
-            for (var i = 0; i < lines; i++) head.Add(wrapped[i]);
-            var budget = Math.Max(1, columns - 2);
-            head[lines - 1] = TrimToWidth(head[lines - 1], budget).TrimEnd() + " …";
-            return string.Join("\n", head);
         }
 
         private static string HeadTailVisual(string text, int first, int last, bool withCount, int columns)
@@ -262,22 +240,6 @@ internal static class FoldScenario
                 start = lastSpace > start ? lastSpace + 1 : i;
                 while (start < end && line[start] == ' ') start++;
             }
-        }
-
-        private static string TrimToWidth(string line, int maxWidth)
-        {
-            var width = 0;
-            var i = 0;
-            var span = line.AsSpan();
-            while (i < span.Length)
-            {
-                if (Rune.DecodeFromUtf16(span[i..], out var rune, out var consumed) != OperationStatus.Done) break;
-                var cell = RuneWidth(rune);
-                if (width + cell > maxWidth) break;
-                width += cell;
-                i += consumed;
-            }
-            return line[..i];
         }
 
         private static int RuneWidth(Rune rune)

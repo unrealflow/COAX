@@ -51,10 +51,8 @@
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
         <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
                       Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
-        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-          <TextBlock Text="{Binding Name}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold" />
-          <TextBlock Classes="toolKind" Text="{Binding Sub}" />
-        </StackPanel>
+        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         <Border Grid.Column="2" IsVisible="{Binding BadgeVisible}"
                 Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
                 Padding="6,1" VerticalAlignment="Center">

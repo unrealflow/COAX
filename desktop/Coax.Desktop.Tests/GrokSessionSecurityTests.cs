@@ -210,10 +210,11 @@ public sealed class GrokSessionSecurityTests : IDisposable
     }
 
     [Fact]
-    public void UseShell_Policy_Defaults_Deny_And_Allows_Only_With_Explicit_Strategy()
+    public void UseShell_Policy_Defaults_To_Shell_When_Omitted_And_Rejects_Explicit_Shell_Without_Strategy()
     {
-        Assert.True(GrokTerminalPolicy.TryResolveUseShell(null, allowShell: false, out var direct, out _));
-        Assert.False(direct);
+        // Grok CLI omits `shell` and sends the full command line in `command`; keep the legacy shell path.
+        Assert.True(GrokTerminalPolicy.TryResolveUseShell(null, allowShell: false, out var omitted, out _));
+        Assert.True(omitted);
         Assert.True(GrokTerminalPolicy.TryResolveUseShell(false, allowShell: false, out var noShell, out _));
         Assert.False(noShell);
         Assert.False(GrokTerminalPolicy.TryResolveUseShell(true, allowShell: false, out _, out var denied));
@@ -238,7 +239,7 @@ public sealed class GrokSessionSecurityTests : IDisposable
                 ReverseAsync(session, GrokProtocol.TerminalCreate, shellRequest));
             Assert.Contains("shell=true", error.Message);
 
-            // 省略 shell 按 argv 直接执行，不受 shell 策略影响。
+            // 省略 shell 沿用 Grok 的 shell 命令行契约（PowerShell 执行），不受显式 shell=true 策略影响。
             var omitted = (JsonObject)(await ReverseAsync(session, GrokProtocol.TerminalCreate, new JsonObject
             {
                 ["command"] = "cmd.exe",
@@ -349,6 +350,30 @@ public sealed class GrokSessionSecurityTests : IDisposable
         await ReverseAsync(session, GrokProtocol.TerminalRelease, new JsonObject { ["terminalId"] = id });
         await ReverseAsync(session, GrokProtocol.TerminalRelease,
             new JsonObject { ["terminalId"] = sub["terminalId"]!.GetValue<string>() });
+    }
+
+    [Fact]
+    public async Task Terminal_Create_Omitted_Shell_Runs_PowerShell_Command_Line()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var session = NewSession();
+        var created = (JsonObject)(await ReverseAsync(session, GrokProtocol.TerminalCreate, new JsonObject
+        {
+            ["command"] = "Write-Output COAX-SHELL-OK; Get-Location",
+        }))!;
+        var id = created["terminalId"]!.GetValue<string>();
+        var status = (JsonObject)(await ReverseAsync(session, GrokProtocol.TerminalWaitForExit, new JsonObject
+        {
+            ["terminalId"] = id,
+            ["timeoutMs"] = 15_000,
+        }))!;
+        Assert.Equal(0, status["exitCode"]?.GetValue<int>());
+        var output = (JsonObject)(await ReverseAsync(session, GrokProtocol.TerminalOutput,
+            new JsonObject { ["terminalId"] = id }))!;
+        var text = output["output"]?.GetValue<string>() ?? "";
+        Assert.Contains("COAX-SHELL-OK", text);
+        Assert.Contains(Path.GetFileName(_root), text, StringComparison.OrdinalIgnoreCase);
+        await ReverseAsync(session, GrokProtocol.TerminalRelease, new JsonObject { ["terminalId"] = id });
     }
 
     [Fact]

@@ -923,7 +923,7 @@ public partial class MainWindow
             await Dispatcher.UIThread.InvokeAsync(() => b38Vm.SidebarFilter = "");
             await Task.Delay(150);
             var filterRestored = await Dispatcher.UIThread.InvokeAsync(() => !b38Vm.Sidebar.FilterEmpty);
-            var navOk = navState.Count >= 2 && navState.Entries >= 7 && filterEmpty && filterRestored;
+            var navOk = navState.Count >= 2 && navState.Entries >= 4 && filterEmpty && filterRestored;
             lines.Add($"[UI] nav-source lists={navState.Count} entries={navState.Entries} " +
                       $"filterEmpty={filterEmpty} restored={filterRestored} ok={navOk}");
         }

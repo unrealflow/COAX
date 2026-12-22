@@ -623,7 +623,7 @@ public partial class MainWindow : Window
             row.IsSelected = true;
         }
         if (row is AssistantRow assistant) _rawTarget = assistant;
-        if (row is ThoughtRow or ToolRow or ToolBatchRow or TruncationRow or UserRow)
+        if (row is ThoughtRow or ToolRow or ToolBatchRow or TruncationRow)
             _foldTarget = row;
     }
 
@@ -653,7 +653,6 @@ public partial class MainWindow : Window
             case ToolRow tool: tool.CycleFold(); return true;
             case ToolBatchRow batch: batch.IsOpen = !batch.IsOpen; return true;
             case TruncationRow truncation: truncation.IsOpen = !truncation.IsOpen; return true;
-            case UserRow user: user.IsExpanded = !user.IsExpanded; return true;
             default: return false;
         }
     }
@@ -690,7 +689,7 @@ public partial class MainWindow : Window
     private void OnTranscriptMenuFoldRow(TranscriptRow? row)
     {
         if (row is null) return;
-        if (row is not (ThoughtRow or ToolRow or ToolBatchRow or TruncationRow or UserRow))
+        if (row is not (ThoughtRow or ToolRow or ToolBatchRow or TruncationRow))
         {
             _vm?.ShowToast("这一行没有可折叠的内容");
             return;
@@ -724,7 +723,6 @@ public partial class MainWindow : Window
                 break;
             case ToolBatchRow batch: batch.IsOpen = mode == FoldMode.Expanded; break;
             case TruncationRow truncation: truncation.IsOpen = mode == FoldMode.Expanded; break;
-            case UserRow user: user.IsExpanded = mode == FoldMode.Expanded; break;
         }
     }
 
@@ -739,7 +737,6 @@ public partial class MainWindow : Window
             {
                 ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
                 ToolRow tool => tool.IsFoldable && tool.FoldMode == FoldMode.Collapsed,
-                UserRow user => user.CanFold && !user.IsExpanded,
                 _ => false,
             });
             var workerMode = workerExpand ? FoldMode.Expanded : FoldMode.Collapsed;
@@ -749,7 +746,6 @@ public partial class MainWindow : Window
                 {
                     case ThoughtRow thought: thought.SetFoldMode(workerMode); break;
                     case ToolRow tool: tool.SetFoldMode(workerMode); break;
-                    case UserRow user: user.IsExpanded = workerExpand; break;
                 }
             }
             return;
@@ -760,8 +756,6 @@ public partial class MainWindow : Window
         {
             ThoughtRow thought => thought.FoldMode == FoldMode.Collapsed,
             ToolRow tool => tool.IsFoldable && tool.FoldMode == FoldMode.Collapsed,
-            // 长用户提示也参与 expand_all / collapse_all（Grok 把它们算进可折叠条目）。
-            UserRow user => user.CanFold && !user.IsExpanded,
             _ => false,
         });
         vm.SetAllFolds(expand);
@@ -1341,6 +1335,19 @@ public partial class MainWindow : Window
                     return;
                 }
                 if (ShortcutTable.Is(e, ShortcutId.Dismiss)) { _vm.CloseMention(); e.Handled = true; return; }
+            }
+            else if (gateBox is not null && !IsWorkerComposer(gateBox) && !_vm.PaletteOpen
+                && _vm.SlashOpen && _vm.SlashHits.Count > 0)
+            {
+                if (e.Key == Key.Up) { _vm.MoveSlashSelection(-1); e.Handled = true; return; }
+                if (e.Key == Key.Down) { _vm.MoveSlashSelection(1); e.Handled = true; return; }
+                if (e.Key == Key.Enter || e.Key == Key.Return || e.Key == Key.Tab)
+                {
+                    _vm.CommitSlashSelection();
+                    e.Handled = true;
+                    return;
+                }
+                if (ShortcutTable.Is(e, ShortcutId.Dismiss)) { _vm.CloseSlash(); e.Handled = true; return; }
             }
             else if (_vm.PaletteOpen && _vm.PaletteHits.Count > 0)
             {

@@ -623,6 +623,7 @@ public partial class MainWindowViewModel
         // 在新工作区里继续显示；输入历史也按工作区清空，↑ 不会取到另一块仓库的回合。
         PaletteOpen = false;
         if (MentionOpen) MentionOpen = false;
+        Composer.CloseSlash();
         if (GoalOpen) GoalOpen = false;
         if (HistoryOpen) HistoryOpen = false;
         HistoryWorkerId = null;
@@ -637,6 +638,7 @@ public partial class MainWindowViewModel
         QueueWorkspaceRuntimeProjection();
         // 停在该工作区的源代码管理页时补一次扫描。
         if (ShowSourceControlPanel) _ = SourceControl.RefreshAsync();
+        RefreshAutomationTurnMarker();
         if (StartTrace.Enabled) StartTrace.Mark($"workspace.state.surface {stateClock.Elapsed.TotalMilliseconds:0.0}");
     }
 #pragma warning restore MVVMTK0034
@@ -662,6 +664,7 @@ public partial class MainWindowViewModel
             PlanEntries = [];
             PlanSummary = "";
             Composer.ClearModels();
+            ProjectCommands([]);
             ModelText = "";
             RefreshSessionTabs();
             RefreshTrajectory();

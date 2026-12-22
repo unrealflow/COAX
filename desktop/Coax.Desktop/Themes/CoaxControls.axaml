@@ -292,11 +292,6 @@
 
   <!-- `r` 原始 markdown：等宽、可选中，保留源文本的换行。 -->
 
-  <!-- 长用户提示折叠态：与正文同排版，尾部由文本里的 `…` 表示。 -->
-
-  <Style Selector="Button.miniBtn.promptFold">
-    <Setter Property="Margin" Value="0,4,0,0" />
-  </Style>
   <Style Selector="TextBlock.truncationLine">
     <Setter Property="Margin" Value="0,1,0,1" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted65}" />
@@ -1637,10 +1632,15 @@
        `.history-dot`：7×7 圆、底 fg 18%、左右外边距 2/4，active = ok 底 + 3px ok 16% 光环。 -->
   <Style Selector="Button.rowBtn.historyRow">
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
-    <Setter Property="Padding" Value="8,6" />
+    <Setter Property="Padding" Value="7,5" />
+    <!-- 未选中行预留同宽透明描边：选中态切到可见描边时行高与宽度不跳动。 -->
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
   <Style Selector="Button.rowBtn.historyRow.active">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
+    <!-- 选中会话：沿用 Chat 用户消息气泡的绿色描边 + 底色，便于一眼区分当前会话。 -->
+    <Setter Property="Background" Value="{DynamicResource CoaxUserBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxUserBorder}" />
   </Style>
   <!-- 载入 / 免重放续接在本工作区没有 agent 时不可点（MainWindowViewModel.CanLoadSession）。 -->
   <Style Selector="Button.rowBtn.historyRow:disabled">

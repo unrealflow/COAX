@@ -360,7 +360,6 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         _text = text;
         _flushed = text.Length;
         _ansi.Reset(text);
-        UpdateFold();
         // 无图行不分配集合：会话回放大头是文本行，空集合按行累计也是可观的固定开销（M5）。
         if (images is { Count: > 0 }) _images = new ObservableCollection<ImageAttachment>(images);
     }
@@ -492,52 +491,7 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
         GoalHint = hint;
     }
 
-    // ── 长提示折叠（Grok 的 user.rs：视觉行超过 3 行时折到 3 行 + `…`）──
-
-    /// <summary>Grok 的 <c>COLLAPSED_MAX_LINES</c>：折叠态最多 3 个视觉行。</summary>
-    public const int CollapsedMaxLines = 3;
-
-    private bool _canFold;
-    private string _foldPreview = "";
-
-    /// <summary>估算视觉行数（按 60 列折算）超过 3 行才允许折叠。</summary>
-    public bool CanFold => _canFold;
-
-    public string FoldPreview => _foldPreview;
-
-    [ObservableProperty]
-    private bool _isExpanded;
-
-    /// <summary>折叠态只显示前三行预览；短提示与展开态走完整 Markdown。</summary>
-    public bool ShowFullText => !CanFold || IsExpanded;
-
-    public bool IsPromptCollapsed => CanFold && !IsExpanded;
-
-    public bool IsPromptExpanded => CanFold && IsExpanded;
-
-    [RelayCommand]
-    private void ToggleFold() => IsExpanded = !IsExpanded;
-
-    partial void OnIsExpandedChanged(bool value)
-    {
-        OnPropertyChanged(nameof(ShowFullText));
-        OnPropertyChanged(nameof(IsPromptCollapsed));
-        OnPropertyChanged(nameof(IsPromptExpanded));
-    }
-
-    /// <summary>按当前正文重算可折叠性与折叠预览（流式补字后同样生效）。</summary>
-    private void UpdateFold()
-    {
-        // 属性 FoldPreview 遮蔽了同名静态类，这里显式限定到类型。
-        // 列宽按窄气泡预算（CJK 计 2 列），气泡更宽时只会更早折叠，不会漏折。
-        // 只数到第 4 行：判断「超过 3 行」不必扫完整段正文。
-        _canFold = global::Coax.Desktop.ViewModels.FoldPreview.VisualLineCountUpTo(
-            Text, CollapsedMaxLines + 1, FoldPreviewContract.PromptColumns) > CollapsedMaxLines;
-        _foldPreview = _canFold
-            ? global::Coax.Desktop.ViewModels.FoldPreview.HeadVisual(
-                Text, CollapsedMaxLines, FoldPreviewContract.PromptColumns)
-            : Text;
-    }
+    // ── 长提示折叠已移除：对齐 ChatACP UserRow，用户消息始终完整渲染 Markdown，不再按 3 行折叠。 ──
 
     public override int EstimatedChars => Text.Length;
 
@@ -554,14 +508,8 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
     partial void OnTextChanged(string value)
     {
-        UpdateFold();
         OnPropertyChanged(nameof(HasText));
         OnPropertyChanged(nameof(CanBeGoal));
-        OnPropertyChanged(nameof(CanFold));
-        OnPropertyChanged(nameof(FoldPreview));
-        OnPropertyChanged(nameof(ShowFullText));
-        OnPropertyChanged(nameof(IsPromptCollapsed));
-        OnPropertyChanged(nameof(IsPromptExpanded));
     }
 }
 
@@ -1006,18 +954,6 @@ public static class StreamingMarkdown
 internal static class FoldPreview
 {
     public static string For(string kind, string text) => FoldPreviewContract.For(kind, text);
-
-    /// <summary>按列宽折算的视觉行数（长用户提示是否折叠）。</summary>
-    public static int VisualLineCount(string text, int columns = FoldPreviewContract.PreviewColumns) =>
-        FoldPreviewContract.VisualLineCount(text, columns);
-
-    /// <summary>最多数到 <paramref name="limit"/> 个视觉行；判「超过 N 行」不必扫全文。</summary>
-    public static int VisualLineCountUpTo(string text, int limit, int columns = FoldPreviewContract.PreviewColumns) =>
-        FoldPreviewContract.CountVisualLinesUpTo(text, columns, limit);
-
-    /// <summary>长提示折叠态：前 N 个视觉行，超出时省略号留在最后一行内（Grok 的 `wrap_prompt_lines`）。</summary>
-    public static string HeadVisual(string text, int lines = 3, int columns = FoldPreviewContract.PreviewColumns) =>
-        FoldPreviewContract.HeadVisual(text, lines, columns);
 }
 
 // ───────────────────────────── 思考行 ─────────────────────────────

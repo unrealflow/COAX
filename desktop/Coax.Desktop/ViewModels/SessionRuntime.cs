@@ -1444,6 +1444,24 @@ public sealed partial class SessionTabRow : ObservableObject
     [ObservableProperty]
     private bool _isActive;
 
+    private bool _isWorkspaceCurrent;
+
+    /// <summary>该行所属工作区是否是当前工作区（由左栏 WorkspaceRow 维护）。</summary>
+    public bool IsWorkspaceCurrent
+    {
+        get => _isWorkspaceCurrent;
+        set
+        {
+            if (SetProperty(ref _isWorkspaceCurrent, value))
+                OnPropertyChanged(nameof(IsSidebarActive));
+        }
+    }
+
+    /// <summary>左栏绿框只给当前 Chat 面板展示的那条会话：当前工作区的活动会话。</summary>
+    public bool IsSidebarActive => IsActive && _isWorkspaceCurrent;
+
+    partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(IsSidebarActive));
+
     /// <summary>X-07：左栏过滤后本会话行是否可见（由所属 <see cref="WorkspaceRow.ApplyFilter"/> 维护）。</summary>
     [ObservableProperty]
     private bool _isFilterVisible = true;

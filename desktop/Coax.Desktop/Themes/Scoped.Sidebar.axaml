@@ -6,16 +6,14 @@
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="0.13" />
-    <!-- nx `.brand-text{line-height:1.15}`：13×1.15 = 15，行盒收紧后页头才是 42 高。 -->
-    <Setter Property="LineHeight" Value="15" />
+    <!-- 行高走字体自然度量：固定 LineHeight 小于 CJK 字体自然行盒时会裁掉字形下半截。 -->
   </Style>
   <Style Selector="TextBlock.brandSubtitle">
     <!-- nx `.brand-text .subtitle{font-size:10px;letter-spacing:.06em}`。 -->
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="0.6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
-    <!-- 同上：10×1.15 = 11.5。 -->
-    <Setter Property="LineHeight" Value="11.5" />
+    <!-- 同上：不设固定行高，随 CoaxFsBadge 缩放后的字体自然行盒渲染。 -->
   </Style>
   <Style Selector="TextBlock.agentLabel">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />

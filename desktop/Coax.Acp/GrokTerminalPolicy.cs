@@ -31,13 +31,19 @@ public static class GrokTerminalPolicy
     };
 
     /// <summary>
-    /// <c>useShell</c> 裁决：缺省按 argv 直接执行；仅显式策略（<paramref name="allowShell"/>）放行
-    /// <c>shell=true</c>，未放行时返回 false 并给出拒绝原因。
+    /// <c>useShell</c> 裁决：省略 <c>shell</c> 时沿用 Grok CLI 的既有契约（<c>command</c> 是整条
+    /// shell 命令行，经系统 shell 执行）；显式 <c>shell=true</c> 仅在 <paramref name="allowShell"/>
+    /// 放行时接受；<c>shell=false</c> 按 argv 直接执行。
     /// </summary>
     public static bool TryResolveUseShell(bool? requestedShell, bool allowShell, out bool useShell,
         out string? error)
     {
         error = null;
+        if (requestedShell is null)
+        {
+            useShell = true;
+            return true;
+        }
         if (requestedShell == true && !allowShell)
         {
             useShell = false;

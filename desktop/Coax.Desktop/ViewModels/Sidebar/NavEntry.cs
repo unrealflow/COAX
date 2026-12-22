@@ -21,8 +21,6 @@ public sealed partial class NavEntry : ObservableObject
 
     public required string Name { get; init; }
 
-    public required string Sub { get; init; }
-
     /// <summary><c>Themes/CoaxIcons.axaml</c> 的资源键，由 <c>IconKeyConverter</c> 解成 Geometry。</summary>
     public required string IconKey { get; init; }
 

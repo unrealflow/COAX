@@ -372,8 +372,23 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
                 var line = BuildCommandLine(command, args);
                 if (OperatingSystem.IsWindows())
                 {
-                    psi.FileName = Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe";
-                    psi.Arguments = "/d /s /c " + line;
+                    // Grok CLI sends the full shell command line in `command` (no args) and expects
+                    // PowerShell on Windows. Use pwsh → Windows PowerShell → cmd fallback.
+                    var (shellPath, isPowerShell) = ResolveWindowsShell();
+                    if (isPowerShell)
+                    {
+                        psi.FileName = shellPath;
+                        psi.ArgumentList.Add("-NoProfile");
+                        psi.ArgumentList.Add("-NonInteractive");
+                        psi.ArgumentList.Add("-Command");
+                        psi.ArgumentList.Add(line +
+                            "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }");
+                    }
+                    else
+                    {
+                        psi.FileName = shellPath;
+                        psi.Arguments = "/d /s /c " + line;
+                    }
                 }
                 else
                 {
@@ -400,6 +415,48 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
 
         /// <summary>接上窗口级注册表句柄（必须在 <see cref="Start"/> 之前调用）。</summary>
         public void AttachHandle(IAgentTerminalHandle handle) => _handle = handle;
+
+        private static (string Path, bool IsPowerShell) ResolveWindowsShell()
+        {
+            var programFiles = Environment.GetEnvironmentVariable("ProgramFiles")
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe"),
+                         Path.Combine(programFiles, "PowerShell", "7-preview", "pwsh.exe"),
+                         string.IsNullOrEmpty(programFilesX86)
+                             ? ""
+                             : Path.Combine(programFilesX86, "PowerShell", "7", "pwsh.exe"),
+                         FindOnPath("pwsh.exe") ?? "",
+                     })
+            {
+                if (candidate.Length > 0 && File.Exists(candidate)) return (candidate, true);
+            }
+            var systemRoot = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
+            var windowsPowerShell = Path.Combine(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (File.Exists(windowsPowerShell)) return (windowsPowerShell, true);
+            return (Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe", false);
+        }
+
+        private static string? FindOnPath(string exe)
+        {
+            var path = Environment.GetEnvironmentVariable("PATH");
+            if (string.IsNullOrEmpty(path)) return null;
+            foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var candidate = Path.Combine(dir.Trim().Trim('"'), exe);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (Exception)
+                {
+                    // 忽略非法 PATH 项
+                }
+            }
+            return null;
+        }
 
         private static string BuildCommandLine(string command, IReadOnlyList<string> args)
         {

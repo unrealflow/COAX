@@ -2400,9 +2400,10 @@ public partial class MainWindow : Window
             Add("[CK11] worker composer 未实例化（工作台关闭）→ 跳过");
         }
 
-        // 12) slash 命令面板优先门（ChatACP Composer.tsx:236-250）：面板打开时 ↑/↓ 只移高亮，
-        //     Enter/Tab 执行高亮项；Enter 不能落到「发送」。选中后回填 “/name ” 也不得把面板重开。
-        async Task<(bool Handled, string Text, int PaletteIndex, bool PaletteOpen, int MentionIndex, bool MentionOpen)>
+        // 12) slash 命令：输入框内联展示 agent 自身命令（对齐 ChatACP Composer slash palette），
+        //     不得唤起 COAX 全局命令面板；↑/↓ 边缘钳制、Enter 应用为 "/name "、Esc 关闭。
+        async Task<(bool Handled, string Text, int PaletteIndex, bool PaletteOpen, int MentionIndex,
+            bool MentionOpen, int SlashIndex, bool SlashOpen, int SlashHits)>
             PressGateAsync(Key key)
         {
             var handled = false;
@@ -2411,6 +2412,9 @@ public partial class MainWindow : Window
             var po = false;
             var mi = -1;
             var mo = false;
+            var si = -1;
+            var so = false;
+            var sh = 0;
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 composer.Focus();
@@ -2428,11 +2432,15 @@ public partial class MainWindow : Window
                 po = vm.PaletteOpen;
                 mi = vm.MentionIndex;
                 mo = vm.MentionOpen;
+                si = vm.SlashIndex;
+                so = vm.SlashOpen;
+                sh = vm.SlashHits.Count;
             });
-            return (handled, text, pi, po, mi, mo);
+            return (handled, text, pi, po, mi, mo, si, so, sh);
         }
 
         var rowCount0 = vm.Rows.Count;
+        for (var wait = 0; wait < 60 && vm.Commands.Count == 0; wait++) await Task.Delay(50);
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             composer.Text = "";
@@ -2440,39 +2448,52 @@ public partial class MainWindow : Window
             composer.Focus();
         });
         await Task.Delay(120);
+        var commandCount = vm.Commands.Count;
         var paletteOpen0 = vm.PaletteOpen;
-        var paletteHits0 = vm.PaletteHits.Count;
-        var paletteSel0 = paletteHits0 > 0 && vm.PaletteIndex == 0 && vm.PaletteHits[0].IsSelected;
+        var slashOpen0 = vm.SlashOpen;
+        var slashHits0 = vm.SlashHits.Count;
+        var slashSel0 = slashHits0 > 0 && vm.SlashIndex == 0 && vm.SlashHits[0].IsSelected;
+        var slashFirst = slashHits0 > 0 ? vm.SlashHits[0].DisplayName : "<none>";
+        if (!ProbeSummary.Fast)
+        {
+            await ShotAsync(dir, "55d-slash-palette");
+            await DumpTreeAsync(dir, "55d-slash-palette");
+            await DumpStylesAsync(dir, "55d-slash-palette");
+        }
         var gateDown = await PressGateAsync(Key.Down);
         var gateUp = await PressGateAsync(Key.Up);
-        await Dispatcher.UIThread.InvokeAsync(() => vm.PaletteQuery = "compact");
+        await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "/comp");
         await Task.Delay(80);
-        var filtered = vm.PaletteHits.Count;
-        var enterTarget = filtered == 1 ? vm.PaletteHits[0] : null;
-        var enterSource = enterTarget?.Source ?? "<none>";
-        if (enterTarget is not null)
-        {
-            var gateEnter = await PressGateAsync(Key.Enter);
-            await Task.Delay(120);
-            Add($"[CK12] palette open={paletteOpen0} hits={paletteHits0} sel0={paletteSel0} " +
-                $"down handled={gateDown.Handled} idx={gateDown.PaletteIndex} " +
-                $"up handled={gateUp.Handled} idx={gateUp.PaletteIndex} " +
-                $"filtered={filtered} src={enterSource} enter handled={gateEnter.Handled} " +
-                $"openAfter={vm.PaletteOpen} text='{vm.InputText}' expect='/compact ' " +
-                $"match={vm.InputText == "/compact "} rows {rowCount0}->{vm.Rows.Count}");
-        }
-        else
-        {
-            Add($"[CK12] palette open={paletteOpen0} hits={paletteHits0} sel0={paletteSel0} " +
-                $"down handled={gateDown.Handled} idx={gateDown.PaletteIndex} " +
-                $"up handled={gateUp.Handled} idx={gateUp.PaletteIndex} " +
-                $"filtered={filtered} → Enter 跳过（过滤后命中不是 1 条）");
-        }
+        var filtered = vm.SlashHits.Count;
+        var gateEnter = await PressGateAsync(Key.Enter);
+        await Task.Delay(120);
+        Add($"[CK12] agentCmds={commandCount} paletteOpen={paletteOpen0} slashOpen={slashOpen0} " +
+            $"hits={slashHits0} first={slashFirst} sel0={slashSel0} " +
+            $"down handled={gateDown.Handled} idx={gateDown.SlashIndex} " +
+            $"up handled={gateUp.Handled} idx={gateUp.SlashIndex} " +
+            $"filtered={filtered} enter handled={gateEnter.Handled} " +
+            $"openAfter={vm.SlashOpen} paletteAfter={vm.PaletteOpen} text='{vm.InputText}' " +
+            $"match={vm.InputText == "/compact "} rows {rowCount0}->{vm.Rows.Count}");
         await Dispatcher.UIThread.InvokeAsync(() => { composer.Text = ""; vm.InputText = "/"; });
         await Task.Delay(80);
         var gateEsc = await PressGateAsync(Key.Escape);
-        Add($"[CK12b] palette escape handled={gateEsc.Handled} openAfter={gateEsc.PaletteOpen} " +
-            $"expect=closed");
+        Add($"[CK12b] slash escape handled={gateEsc.Handled} openAfter={vm.SlashOpen} " +
+            $"paletteAfter={vm.PaletteOpen} expect=closed");
+        await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "/zzz");
+        await Task.Delay(80);
+        var noMatchHits = vm.SlashHits.Count;
+        var noMatchOpen = vm.SlashOpen;
+        var noMatchPalette = vm.PaletteOpen;
+        var noMatchCommit = vm.CommitSlashSelection();
+        Add($"[CK12c] no-match hits={noMatchHits} slashOpen={noMatchOpen} paletteOpen={noMatchPalette} " +
+            $"commit={noMatchCommit} expect=no-panel");
+        await Dispatcher.UIThread.InvokeAsync(() => { composer.Text = ""; vm.InputText = ""; });
+        await Task.Delay(60);
+        await Dispatcher.UIThread.InvokeAsync(() => vm.TogglePaletteCommand.Execute(null));
+        await Task.Delay(60);
+        var shortcutPalette = vm.PaletteOpen;
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ClosePalette());
+        Add($"[CK12d] ctrlK palette={shortcutPalette} afterClose={vm.PaletteOpen}");
 
         // 13) @ 提及浮层优先门：↑/↓ 移高亮、Enter 采用候选，都不进历史、不发送。
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -2501,6 +2522,154 @@ public partial class MainWindow : Window
 
         await ShotAsync(dir, "55-composer-keys");
         WriteProbe(dir, "55-composer-keys.probe.txt", lines);
+    }
+
+
+    /// <summary>
+    /// 斜杠命令探针（<c>COAX_PROBE_SLASH=1</c>）：Chat 输入框以 "/" 开头时只展示当前会话 agent 上报的命令浮层，
+    /// 不唤起 COAX 全局命令面板；覆盖展示、过滤、↑/↓ 钳制、Enter 应用、Esc 关闭、无匹配不拦截与 Ctrl+K 保留。
+    /// 报告写 <c>55e-slash-palette.probe.txt</c>，断言行由 ProbeSummary 汇总。
+    /// </summary>
+    private async Task RunSlashPaletteProbeAsync(string dir)
+    {
+        for (var i = 0; i < 120 && _vm is null; i++) await Task.Delay(100);
+        var vm = _vm;
+        var lines = new List<string>();
+        void Check(string name, bool ok, string detail) =>
+            lines.Add($"slash.{name}.assert.ok {(ok ? "pass" : "fail")} {detail}");
+        if (vm is null)
+        {
+            Check("vm", false, "vm=<null>");
+            WriteProbe(dir, "55e-slash-palette.probe.txt", lines);
+            return;
+        }
+        var composer = this.FindControl<TextBox>("ComposerInput");
+        if (composer is null)
+        {
+            Check("composer", false, "composer=<none>");
+            WriteProbe(dir, "55e-slash-palette.probe.txt", lines);
+            return;
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeNewSessionAsync());
+        await vm.ProbeWaitReadyAsync(20000);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            vm.InputText = "[mock-commands][mock-stop:end_turn]";
+        });
+        await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+        var commandCount = 0;
+        for (var wait = 0; wait < 100 && commandCount == 0; wait++)
+        {
+            await Task.Delay(50);
+            commandCount = await Dispatcher.UIThread.InvokeAsync(() => vm.Commands.Count);
+        }
+        Check("commands", commandCount > 0, $"count={commandCount}");
+        if (commandCount == 0)
+        {
+            WriteProbe(dir, "55e-slash-palette.probe.txt", lines);
+            return;
+        }
+        await vm.ProbeWaitReadyAsync(10000);
+
+        async Task<(bool Handled, string Text, int Index, bool Open, int Hits, bool PaletteOpen)>
+            PressAsync(Key key)
+        {
+            var handled = false;
+            var text = "";
+            var si = -1;
+            var so = false;
+            var sh = 0;
+            var po = false;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                composer.Focus();
+                var args = new KeyEventArgs
+                {
+                    RoutedEvent = InputElement.KeyDownEvent,
+                    Key = key,
+                    KeyModifiers = KeyModifiers.None,
+                    Source = composer,
+                };
+                composer.RaiseEvent(args);
+                handled = args.Handled;
+                text = composer.Text ?? "";
+                si = vm.SlashIndex;
+                so = vm.SlashOpen;
+                sh = vm.SlashHits.Count;
+                po = vm.PaletteOpen;
+            });
+            return (handled, text, si, so, sh, po);
+        }
+
+        var rowsBefore = await Dispatcher.UIThread.InvokeAsync(() => vm.Rows.Count);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            composer.Text = "";
+            vm.InputText = "/";
+            composer.Focus();
+        });
+        await Task.Delay(120);
+        var open = await Dispatcher.UIThread.InvokeAsync(() =>
+            (SlashOpen: vm.SlashOpen, Hits: vm.SlashHits.Count, PaletteOpen: vm.PaletteOpen,
+                Index: vm.SlashIndex, First: vm.SlashHits.Count > 0 ? vm.SlashHits[0].DisplayName : "",
+                Sel0: vm.SlashHits.Count > 0 && vm.SlashHits[0].IsSelected));
+        Check("open", open.SlashOpen && open.Hits > 0 && !open.PaletteOpen,
+            $"slashOpen={open.SlashOpen} hits={open.Hits} paletteOpen={open.PaletteOpen}");
+        Check("display", open.First == "/compact" && open.Index == 0 && open.Sel0,
+            $"first={open.First} idx={open.Index} sel0={open.Sel0}");
+        if (!ProbeSummary.Fast)
+        {
+            await ShotAsync(dir, "55e-slash-palette");
+            await DumpTreeAsync(dir, "55e-slash-palette");
+            await DumpStylesAsync(dir, "55e-slash-palette");
+        }
+        var down1 = await PressAsync(Key.Down);
+        var down2 = await PressAsync(Key.Down);
+        var up = await PressAsync(Key.Up);
+        var up2 = await PressAsync(Key.Up);
+        Check("nav", down1.Handled && down1.Index == 1 && down2.Index == 2
+            && up.Index == 1 && up2.Index == 0 && up2.Open && up2.Hits > 0,
+            $"down={down1.Index}/{down2.Index} up={up.Index}/{up2.Index} open={up2.Open}");
+
+        await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "/comp");
+        await Task.Delay(80);
+        var filtered = await Dispatcher.UIThread.InvokeAsync(() => vm.SlashHits.Count);
+        var filterName = await Dispatcher.UIThread.InvokeAsync(() =>
+            vm.SlashHits.Count > 0 ? vm.SlashHits[0].DisplayName : "");
+        var enter = await PressAsync(Key.Enter);
+        await Task.Delay(120);
+        var rowsAfter = await Dispatcher.UIThread.InvokeAsync(() => vm.Rows.Count);
+        Check("apply", filtered == 1 && filterName == "/compact" && enter.Handled
+            && enter.Text == "/compact " && !enter.Open && !enter.PaletteOpen && rowsAfter == rowsBefore,
+            $"filtered={filtered} first={filterName} handled={enter.Handled} text='{enter.Text}' " +
+            $"openAfter={enter.Open} palette={enter.PaletteOpen} rows={rowsBefore}->{rowsAfter}");
+
+        await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "/");
+        await Task.Delay(80);
+        var esc = await PressAsync(Key.Escape);
+        Check("escape", esc.Handled && !esc.Open && !esc.PaletteOpen,
+            $"handled={esc.Handled} slashOpen={esc.Open} palette={esc.PaletteOpen}");
+
+        await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "/zzz");
+        await Task.Delay(80);
+        var noMatch = await Dispatcher.UIThread.InvokeAsync(() =>
+            (SlashOpen: vm.SlashOpen, Hits: vm.SlashHits.Count, PaletteOpen: vm.PaletteOpen,
+                Commit: vm.CommitSlashSelection()));
+        Check("nomatch", !noMatch.SlashOpen && noMatch.Hits == 0 && !noMatch.PaletteOpen && !noMatch.Commit,
+            $"slashOpen={noMatch.SlashOpen} hits={noMatch.Hits} palette={noMatch.PaletteOpen} commit={noMatch.Commit}");
+
+        await Dispatcher.UIThread.InvokeAsync(() => { composer.Text = ""; vm.InputText = ""; });
+        await Task.Delay(60);
+        await Dispatcher.UIThread.InvokeAsync(() => vm.TogglePaletteCommand.Execute(null));
+        await Task.Delay(60);
+        var shortcutOpen = await Dispatcher.UIThread.InvokeAsync(() => vm.PaletteOpen);
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ClosePalette());
+        var afterClose = await Dispatcher.UIThread.InvokeAsync(() => vm.PaletteOpen);
+        Check("ctrlk", shortcutOpen && !afterClose, $"open={shortcutOpen} afterClose={afterClose}");
+
+        await ShotAsync(dir, "55e-slash-final");
+        WriteProbe(dir, "55e-slash-palette.probe.txt", lines);
     }
 
     private async Task RunVisualProbeAsync(string dir)

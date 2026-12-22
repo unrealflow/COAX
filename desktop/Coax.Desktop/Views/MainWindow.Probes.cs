@@ -709,6 +709,7 @@ public partial class MainWindow : Window
         "statusHalo", "statusDot", "donutTrack", "donutArc", "sendBtn", "msgGoal",
         "selectChevron", "paneTab", "paneApp", "paneMain", "panelSep",
         "historyPopover", "historyRow", "historyDot", "backdropGlass",
+        "mentionPop", "slashName", "slashDesc",
         "configLabel", "configInput",
         "navTitle", "navRail", "navItem", "navRow", "rowBtn", "rowAvatar", "rowDot",
         "dutyRail", "dutyBadge", "dutyPill",

@@ -92,6 +92,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(HasDraft));
         _host.NotifyCanSendChanged();
+        RefreshSlashCommands();
         RefreshMentions(value);
     }
 
@@ -112,6 +113,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _effortId = s.ActiveSession?.EffortId ?? s.EffortId;
         _composerCompact = s.ComposerCompact;
         _mentionOpen = false;
+        ResetSlashState();
         _mentionSeq = s.MentionSeq;
         _turnTokens = s.TurnTokens;
 #pragma warning restore MVVMTK0034
@@ -122,6 +124,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectedReasoningEffort));
         OnPropertyChanged(nameof(ComposerCompact));
         OnPropertyChanged(nameof(MentionOpen));
+        OnPropertyChanged(nameof(SlashOpen));
         OnPropertyChanged(nameof(PendingImages));
         OnPropertyChanged(nameof(HasPendingImages));
         OnPropertyChanged(nameof(ImageCountText));
@@ -145,6 +148,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         InputText = runtime?.DraftText ?? "";
         if (MentionOpen) MentionOpen = false;
+        CloseSlash();
         OnPropertyChanged(nameof(PendingImages));
         OnPropertyChanged(nameof(HasPendingImages));
         OnPropertyChanged(nameof(ImageCountText));
@@ -880,6 +884,107 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             if (runtime.Queue.Remove(message) && ReferenceEquals(runtime, _host.ActiveSession)) RefreshQueued();
         }
+    }
+
+    // ── 斜杠命令（agent 上报的 available_commands_update；对齐 ChatACP Composer slash palette）──
+    private readonly List<SlashCommandEntry> _agentCommands = [];
+    private bool _suppressSlashRefresh;
+
+    private readonly record struct SlashCommandEntry(string Name, string Description);
+
+    public ObservableCollection<SlashCommandHit> SlashHits { get; } = [];
+
+    public int SlashIndex { get; private set; } = -1;
+
+    [ObservableProperty]
+    private bool _slashOpen;
+
+    public void SetAgentCommands(IReadOnlyList<CommandItem> commands)
+    {
+        _agentCommands.Clear();
+        foreach (var c in commands)
+        {
+            var name = BareCommandName(c.Name);
+            if (name.Length == 0) continue;
+            _agentCommands.Add(new SlashCommandEntry(name, c.Description ?? ""));
+        }
+        RefreshSlashCommands();
+    }
+
+    internal static string BareCommandName(string? name) =>
+        (name ?? "").Trim().TrimStart('/');
+
+    internal void RefreshSlashCommands()
+    {
+        var value = InputText ?? "";
+        var candidate = !_suppressSlashRefresh && !_host.IsBusy
+            && value.StartsWith('/') && !value.Contains('\n');
+        SlashHits.Clear();
+        if (candidate && _agentCommands.Count > 0)
+        {
+            var query = value.Trim()[1..].ToLowerInvariant();
+            IEnumerable<SlashCommandEntry> matched = _agentCommands;
+            if (query.Length > 0)
+            {
+                matched = matched.Where(c =>
+                    c.Name.ToLowerInvariant().Contains(query, StringComparison.Ordinal)
+                    || c.Description.ToLowerInvariant().Contains(query, StringComparison.Ordinal));
+            }
+            foreach (var c in matched.Take(20))
+                SlashHits.Add(new SlashCommandHit(c.Name, c.Description));
+        }
+        SelectSlashRow(SlashHits.Count > 0 ? 0 : -1);
+        SlashOpen = SlashHits.Count > 0;
+    }
+
+    public void MoveSlashSelection(int delta)
+    {
+        if (SlashHits.Count == 0) return;
+        var next = SlashIndex < 0 ? 0 : Math.Clamp(SlashIndex + delta, 0, SlashHits.Count - 1);
+        SelectSlashRow(next);
+    }
+
+    public bool CommitSlashSelection()
+    {
+        if (SlashIndex < 0 || SlashIndex >= SlashHits.Count) return false;
+        ApplySlashName(SlashHits[SlashIndex].Name);
+        return true;
+    }
+
+    public void CloseSlash()
+    {
+        SlashOpen = false;
+        SelectSlashRow(-1);
+    }
+
+    private void ResetSlashState()
+    {
+        SlashHits.Clear();
+        SlashOpen = false;
+        SelectSlashRow(-1);
+    }
+
+    private void SelectSlashRow(int index)
+    {
+        SlashIndex = index;
+        for (var i = 0; i < SlashHits.Count; i++) SlashHits[i].IsSelected = i == index;
+    }
+
+    public void ApplySlashName(string name)
+    {
+        var bare = BareCommandName(name);
+        if (bare.Length == 0) return;
+        _suppressSlashRefresh = true;
+        try { InputText = "/" + bare + " "; }
+        finally { _suppressSlashRefresh = false; }
+        ResetSlashState();
+    }
+
+    [RelayCommand]
+    private void ApplySlash(SlashCommandHit? hit)
+    {
+        if (hit is null) return;
+        ApplySlashName(hit.Name);
     }
 
     // ── @ 文件提及（对标 ZCode composer 的 @文件/技能提及）──

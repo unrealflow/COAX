@@ -110,6 +110,24 @@ public sealed partial class MentionHit(string kind, string path) : ObservableObj
     private bool _isSelected;
 }
 
+/// <summary>
+/// 斜杠命令浮层的一条 agent 命令（对齐 ChatACP Composer slash palette：显示 "/name" + 描述）。
+/// 可选中：浮层里的 ↑/↓ 由 <see cref="MainWindowViewModel.SlashIndex"/> 回写 <see cref="IsSelected"/>。
+/// </summary>
+public sealed partial class SlashCommandHit(string name, string description) : ObservableObject
+{
+    public string Name { get; } = name;
+
+    public string Description { get; } = description;
+
+    public string DisplayName => "/" + Name;
+
+    public bool HasDescription => Description.Length > 0;
+
+    [ObservableProperty]
+    private bool _isSelected;
+}
+
 /// <summary>Inspector 详情卡里的一行键值（nx `.ins-kv` / `.ins-kv-key` / `.ins-kv-val`）。</summary>
 public sealed record InsKvRow(string Key, string Value);
 
@@ -1125,6 +1143,14 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public void CloseMention() => Composer.CloseMention();
     public string MentionPath(string path) => Composer.MentionPath(path);
 
+    public ObservableCollection<SlashCommandHit> SlashHits => Composer.SlashHits;
+    public int SlashIndex => Composer.SlashIndex;
+    public bool SlashOpen { get => Composer.SlashOpen; set => Composer.SlashOpen = value; }
+    public IRelayCommand<SlashCommandHit?> ApplySlashCommand => Composer.ApplySlashCommand;
+    public void MoveSlashSelection(int delta) => Composer.MoveSlashSelection(delta);
+    public bool CommitSlashSelection() => Composer.CommitSlashSelection();
+    public void CloseSlash() => Composer.CloseSlash();
+
     public double ContextDonutPercent => Composer.ContextDonutPercent;
     public bool ContextDonutOk => Composer.ContextDonutOk;
     public bool ContextDonutWarn => Composer.ContextDonutWarn;
@@ -1313,9 +1339,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         // 草稿按会话记：setter 每敲一次就同步到当前会话，切换标签 / 工作区时不丢也不串。
         if (!_applyingState && ChatSurface is { } draftOwner) draftOwner.DraftText = value;
-        // 输入以 “/” 开头时自动展开命令面板（对齐 ChatACP 的 slash palette）。
-        if (!_suppressPaletteAutoOpen && value.StartsWith('/') && !PaletteOpen) OpenPalette();
-        else if (value.Length == 0 && PaletteOpen && PaletteHits.Count == 0) PaletteOpen = false;
     }
 
     // ── 终端：唯一可多实例的 kind（每条页签一份独立 PTY，集合与命令见 WorkbenchViewModel） ──
@@ -2056,6 +2079,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Post(() =>
         {
             RefreshAutomationBadge();
+            RefreshAutomationTurnMarker();
             if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
         });
     }

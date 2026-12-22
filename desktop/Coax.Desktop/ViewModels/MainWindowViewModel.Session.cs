@@ -1334,6 +1334,7 @@ public partial class MainWindowViewModel
     {
         Commands.Clear();
         foreach (var c in commands) Commands.Add(c);
+        Composer.SetAgentCommands(commands);
         RefreshPaletteHits();
     }
 
