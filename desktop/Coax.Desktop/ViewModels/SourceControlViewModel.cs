@@ -57,6 +57,15 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     /// <summary>目录的显式开合（用户点过的）：未记录的目录按「折叠到首个分叉」的默认值。</summary>
     private readonly Dictionary<string, bool> _folderOpen = new(StringComparer.OrdinalIgnoreCase);
 
+    private const string StagedGroupKey = "staged";
+    private const string UnstagedGroupKey = "unstaged";
+    private const string StagedGroupTitle = "暂存的更改";
+    private const string UnstagedGroupTitle = "更改";
+
+    /// <summary>Group expand state; kept across refreshes.</summary>
+    private bool _stagedGroupOpen = true;
+    private bool _unstagedGroupOpen = true;
+
     private Func<string, string, Task>? _promptAccept;
 
     /// <summary>提示浮层的代次：后台枚举回来时比对，丢弃已被取消 / 被新提示替换的结果。</summary>
@@ -97,6 +106,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             _changes = null;
         }
         Changes.Clear();
+        FlatItems.Clear();
         TreeRows.Clear();
         CommitGraphRows.Clear();
         CommitGraphVisible = false;
@@ -107,6 +117,9 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     }
 
     public ObservableCollection<ChangeEntry> Changes { get; } = [];
+
+    /// <summary>List-view rows: SourceControlGroupRow headers followed by ChangeEntry rows.</summary>
+    public ObservableCollection<object> FlatItems { get; } = [];
 
     /// <summary>树视图的扁平行序列（目录 + 文件，按层级缩进）。</summary>
     public ObservableCollection<SourceControlNode> TreeRows { get; } = [];
@@ -214,7 +227,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(ShowTree));
         OnPropertyChanged(nameof(ViewToggleTip));
         OnPropertyChanged(nameof(ViewAsListHeader));
-        RebuildTree();
+        RebuildRows();
     }
 
     partial void OnBranchChanged(string value) => OnPropertyChanged(nameof(HasBranch));
@@ -227,7 +240,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(SortByPath));
         OnPropertyChanged(nameof(SortByStatus));
         ApplySort();
-        RebuildTree();
+        RebuildRows();
     }
 
     /// <summary>点行：宿主把 Diff 面板切到本页的变更集并选中该条。</summary>
@@ -307,11 +320,31 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         foreach (var change in snapshot.Changes)
         {
             var full = SourceControlService.FullPath(root, change.RelativePath);
-            var folder = Path.GetDirectoryName(change.RelativePath)?.Replace('\\', '/') ?? "";
-            var entry = ChangeEntry.Pending(full, change.Code, folder, change.RelativePath.Replace('\\', '/'));
-            if (snapshot.Stats.TryGetValue(change.RelativePath, out var stat))
-                entry.ApplyStat(stat.Added, stat.Removed);
-            Changes.Add(entry);
+            var folder = Path.GetDirectoryName(change.RelativePath)?.Replace(Path.DirectorySeparatorChar, '/') ?? "";
+            var relative = change.RelativePath.Replace(Path.DirectorySeparatorChar, '/');
+            var code = change.Code;
+            var untracked = code == "??";
+            var conflict = IsConflict(code);
+            var x = code.Length > 0 ? code[0] : ' ';
+            var y = code.Length > 1 ? code[1] : ' ';
+            // VS Code parity: X column goes to Staged Changes, Y column / untracked goes to Changes.
+            // MM / AM files appear once in each group with their own stats and diff.
+            var staged = !untracked && !conflict && IsStagedColumn(x);
+            var worktree = untracked || conflict || IsWorktreeColumn(y) || (!staged && !untracked);
+            if (staged)
+            {
+                var entry = ChangeEntry.Pending(full, code, folder, relative, staged: true);
+                if (snapshot.StagedStats.TryGetValue(change.RelativePath, out var stat))
+                    entry.ApplyStat(stat.Added, stat.Removed);
+                Changes.Add(entry);
+            }
+            if (worktree)
+            {
+                var entry = ChangeEntry.Pending(full, code, folder, relative, staged: false);
+                if (snapshot.WorktreeStats.TryGetValue(change.RelativePath, out var stat))
+                    entry.ApplyStat(stat.Added, stat.Removed);
+                Changes.Add(entry);
+            }
         }
 
         var observed = AppendObservedChanges(root, snapshot);
@@ -333,7 +366,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                     : observed > 0
                         ? $"{Changes.Count} 个变更（{observed} 个 Git 未覆盖）"
                         : $"{Changes.Count} 个变更";
-        RebuildTree();
+        RebuildRows();
         ChangesRebuilt?.Invoke(Changes);
         OnPropertyChanged(nameof(HasChanges));
         OnPropertyChanged(nameof(ShowFlat));
@@ -360,7 +393,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             if (entry.DiffReady || entry.GitPath.Length == 0) continue;
             if (entry.StatsReady && entry.Added + entry.Removed > maxChangedLines) continue;
             prefetched++;
-            await LoadDiffAsync(entry, staged: false);
+            await LoadDiffAsync(entry, staged: entry.IsStaged);
         }
     }
 
@@ -439,7 +472,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     }
 
     /// <summary>按需生成一条 diff（线程池）；同一文件重复点只跑一次。</summary>
-    public Task EnsureDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: false);
+    public Task EnsureDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: entry.IsStaged);
 
     /// <summary>F5：<c>file diff --staged</c> 强制取索引快照（index vs HEAD），复用同一渲染路径。</summary>
     public Task EnsureStagedDiffAsync(ChangeEntry entry) => LoadDiffAsync(entry, staged: true);
@@ -497,12 +530,24 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     }
 
     [RelayCommand]
+    private void ToggleGroup(string? key)
+    {
+        if (key == StagedGroupKey) _stagedGroupOpen = !_stagedGroupOpen;
+        else if (key == UnstagedGroupKey) _unstagedGroupOpen = !_unstagedGroupOpen;
+        else return;
+        RebuildRows();
+    }
+
+    private static string FolderKey(string group, string path) =>
+        group.Length == 0 ? path : group + "/" + path;
+
+    [RelayCommand]
     private void ToggleFolder(SourceControlNode? node)
     {
         if (node is not { IsFolder: true }) return;
         // 记下用户对这一个目录的显式选择；默认值随「首个分叉」规则重算。
-        _folderOpen[node.Path] = !node.IsExpanded;
-        RebuildTree();
+        _folderOpen[FolderKey(node.GroupKey, node.Path)] = !node.IsExpanded;
+        RebuildRows();
     }
 
     [RelayCommand]
@@ -1035,14 +1080,18 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         ShowConfirm("丢弃更改", $"恢复 {entry.FileName} 到 HEAD；未跟踪文件会被删除。",
             async () =>
             {
-                // 已暂存的新文件（A / AM）先移出 index，再按未跟踪文件删除。
-                if (code != "??" && code.StartsWith('A'))
+                if (entry.IsStaged)
                 {
+                    // Staged entry: reset index to HEAD; staged additions are cleaned from the worktree,
+                    // other entries are restored to HEAD (index + worktree).
                     var reset = await GitAsync(["reset", "HEAD", "--", entry.GitPath]);
                     if (!reset.Ok) return;
-                    await RunAndRefresh(["clean", "-f", "--", entry.GitPath]);
+                    await RunAndRefresh(code.Length > 0 && code[0] == 'A'
+                        ? ["clean", "-f", "--", entry.GitPath]
+                        : ["checkout", "HEAD", "--", entry.GitPath]);
                     return;
                 }
+                // Changes group: untracked files are deleted; tracked files restore to index.
                 await RunAndRefresh(code == "??"
                     ? ["clean", "-f", "--", entry.GitPath]
                     : ["checkout", "--", entry.GitPath]);
@@ -1181,8 +1230,17 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         foreach (var entry in sorted) Changes.Add(entry);
     }
 
+    private static bool IsStagedColumn(char x) => x is 'A' or 'M' or 'D' or 'R' or 'C' or 'T';
+
+    private static bool IsWorktreeColumn(char y) => y is 'A' or 'M' or 'D' or 'T' or 'U';
+
+    private static bool IsConflict(string code) =>
+        code == "DD" || code == "AA" || code == "UU" ||
+        (code.Length == 2 && (code[0] == 'U' || code[1] == 'U'));
+
     private int CompareEntries(ChangeEntry a, ChangeEntry b)
     {
+        if (a.IsStaged != b.IsStaged) return a.IsStaged ? -1 : 1;
         var primary = SortMode switch
         {
             "path" => string.Compare(a.DisplayPath, b.DisplayPath, StringComparison.OrdinalIgnoreCase),
@@ -1194,21 +1252,65 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             : string.Compare(a.DisplayPath, b.DisplayPath, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Rebuild both list and tree display rows (group headers + entries).</summary>
+    private void RebuildRows()
+    {
+        RebuildFlat();
+        RebuildTree();
+    }
+
+    private void RebuildFlat()
+    {
+        FlatItems.Clear();
+        if (Changes.Count == 0) return;
+        var staged = Changes.Where(e => e.IsStaged).ToList();
+        var unstaged = Changes.Where(e => !e.IsStaged).ToList();
+        if (staged.Count > 0)
+        {
+            FlatItems.Add(new SourceControlGroupRow(StagedGroupKey, StagedGroupTitle, staged.Count, _stagedGroupOpen));
+            if (_stagedGroupOpen)
+                foreach (var entry in staged) FlatItems.Add(entry);
+        }
+        if (unstaged.Count > 0)
+        {
+            FlatItems.Add(new SourceControlGroupRow(UnstagedGroupKey, UnstagedGroupTitle, unstaged.Count, _unstagedGroupOpen));
+            if (_unstagedGroupOpen)
+                foreach (var entry in unstaged) FlatItems.Add(entry);
+        }
+    }
+
     /// <summary>
-    /// 把 <see cref="Changes"/> 投影成按目录分组的扁平行。
-    /// 默认展开规则（折叠到首个分叉）：从工作区往下，目录只有一个子项时继续展开（单链）；
-    /// 到第一个有多个子项的目录就停住 —— 该目录本身展开（显示它的子项），子目录再往下默认收起。
-    /// 工作区 A/B/C 都有改动时，初始只显示 A/B/C 三个目录；只有 A 有改动时，显示 A 下的 A1/A2/A3。
+    /// Tree view: one directory tree per group (staged / changes), each headed by a collapsible group row.
+    /// Default expand rule per group: single-child chains expand until the first branching directory.
+    /// Emitting keeps the historical default (fold to first fork): A/B/C all changed shows only A/B/C.
     /// </summary>
     private void RebuildTree()
     {
         TreeRows.Clear();
         if (!IsTreeView || Changes.Count == 0) return;
+        AddGroupTree(StagedGroupKey, StagedGroupTitle, Changes.Where(e => e.IsStaged).ToList(), _stagedGroupOpen);
+        AddGroupTree(UnstagedGroupKey, UnstagedGroupTitle, Changes.Where(e => !e.IsStaged).ToList(), _unstagedGroupOpen);
+    }
+
+    private void AddGroupTree(string groupKey, string title, List<ChangeEntry> entries, bool open)
+    {
+        if (entries.Count == 0) return;
+        TreeRows.Add(new SourceControlNode
+        {
+            Name = title,
+            Path = groupKey,
+            GroupKey = groupKey,
+            Depth = 0,
+            IsGroup = true,
+            FileCount = entries.Count,
+            IsExpanded = open,
+        });
+        if (!open) return;
 
         var root = new FolderNode("", "");
-        foreach (var entry in Changes)
+        foreach (var entry in entries)
         {
-            var path = entry.TreePath.Replace('\\', '/');
+            var path = entry.TreePath.Replace(Path.DirectorySeparatorChar, '/');
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var folder = root;
             for (var i = 0; i < segments.Length - 1; i++)
@@ -1224,9 +1326,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         }
 
         var rows = new List<SourceControlNode>();
-        Emit(root, 0, Children(root) > 1);
+        Emit(root, 1, Children(root) > 1);
         foreach (var row in rows) TreeRows.Add(row);
-        return;
 
         static int Children(FolderNode dir) => dir.Folders.Count + dir.Files.Count;
 
@@ -1234,11 +1335,12 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         {
             foreach (var child in dir.Folders.Values)
             {
-                var expanded = _folderOpen.TryGetValue(child.Path, out var open) ? open : !stopped;
+                var expanded = _folderOpen.TryGetValue(FolderKey(groupKey, child.Path), out var isOpen) ? isOpen : !stopped;
                 rows.Add(new SourceControlNode
                 {
                     Name = child.Name,
                     Path = child.Path,
+                    GroupKey = groupKey,
                     Depth = depth,
                     IsFolder = true,
                     FileCount = Count(child),
@@ -1252,6 +1354,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                 {
                     Name = file.FileName,
                     Path = file.DisplayPath,
+                    GroupKey = groupKey,
                     Depth = depth,
                     Entry = file,
                 });

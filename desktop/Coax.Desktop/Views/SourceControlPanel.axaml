@@ -208,24 +208,40 @@
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Panel>
-        <!-- 列表：文件名 + 相对目录（VS Code 的 View as List）。 -->
-        <ItemsControl x:Name="ChangeList" ItemsSource="{Binding Changes}" IsVisible="{Binding ShowFlat}">
+        <!-- List view: Staged Changes / Changes group headers followed by file rows. -->
+        <ItemsControl x:Name="ChangeList" ItemsSource="{Binding FlatItems}" IsVisible="{Binding ShowFlat}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
               <StackPanel />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
+          <ItemsControl.DataTemplates>
+            <DataTemplate x:DataType="vm:SourceControlGroupRow">
+              <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Key, StringFormat='scm-group:{0}'}"
+                      ToolTip.Tip="{Binding Title}"
+                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleGroupCommand}"
+                      CommandParameter="{Binding Key}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                  <ctl:CoaxIcon Grid.Column="0" Classes="ftArrow"
+                                Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                  <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding Title}"
+                             TextTrimming="CharacterEllipsis" />
+                  <Border Grid.Column="2" Classes="scmGroupCount">
+                    <TextBlock Classes="scmGroupCountText" Text="{Binding CountText}" />
+                  </Border>
+                </Grid>
+              </Button>
+            </DataTemplate>
             <DataTemplate x:DataType="svc:ChangeEntry">
               <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-list:{0}'}" ToolTip.Tip="{Binding Path}"
                       Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                       CommandParameter="{Binding}">
                 <Button.ContextFlyout>
                   <MenuFlyout>
-                    <MenuItem Header="暂存更改" IsVisible="{Binding GitActionable}"
+                    <MenuItem Header="暂存更改" IsVisible="{Binding CanStage}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                               CommandParameter="{Binding}" />
-                    <MenuItem Header="取消暂存" IsVisible="{Binding GitActionable}"
+                    <MenuItem Header="取消暂存" IsVisible="{Binding CanUnstage}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                               CommandParameter="{Binding}" />
                     <MenuItem Header="丢弃更改…" IsVisible="{Binding GitActionable}"
@@ -253,10 +269,10 @@
                 </Grid>
               </Button>
             </DataTemplate>
-          </ItemsControl.ItemTemplate>
+          </ItemsControl.DataTemplates>
         </ItemsControl>
 
-        <!-- 树：目录可折叠，行按层级缩进；默认只展开到首个分叉。 -->
+        <!-- Tree view: one directory tree per group, headed by a collapsible group row. -->
         <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
@@ -266,6 +282,20 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:SourceControlNode">
               <Panel>
+                <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-group:{0}'}"
+                        IsVisible="{Binding IsGroup}" ToolTip.Tip="{Binding Name}"
+                        Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleGroupCommand}"
+                        CommandParameter="{Binding Path}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                    <ctl:CoaxIcon Grid.Column="0" Classes="ftArrow"
+                                  Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                    <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding Name}"
+                               TextTrimming="CharacterEllipsis" />
+                    <Border Grid.Column="2" Classes="scmGroupCount">
+                      <TextBlock Classes="scmGroupCountText" Text="{Binding CountText}" />
+                    </Border>
+                  </Grid>
+                </Button>
                 <Button Classes="ftRow dir" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFolder}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
@@ -281,16 +311,16 @@
                                VerticalAlignment="Center" />
                   </Grid>
                 </Button>
-                <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding !IsFolder}"
+                <Button Classes="ftRow" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFile}"
                         ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
                         CommandParameter="{Binding Entry}">
                   <Button.ContextFlyout>
                     <MenuFlyout>
-                      <MenuItem Header="暂存更改" IsVisible="{Binding Entry.GitActionable}"
+                      <MenuItem Header="暂存更改" IsVisible="{Binding Entry.CanStage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="取消暂存" IsVisible="{Binding Entry.GitActionable}"
+                      <MenuItem Header="取消暂存" IsVisible="{Binding Entry.CanUnstage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
                       <MenuItem Header="丢弃更改…" IsVisible="{Binding Entry.GitActionable}"

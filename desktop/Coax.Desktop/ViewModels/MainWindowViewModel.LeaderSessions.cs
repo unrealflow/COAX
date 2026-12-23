@@ -27,7 +27,8 @@ public partial class MainWindowViewModel
             ListLeaderSessionsAsync,
             CloseLeaderSessionFromPanelAsync,
             !Program.UseMockAgent && Program.UseLeader,
-            CloseLocalLeaderSessionAsync);
+            CloseLocalLeaderSessionAsync,
+            (sid, cwd) => LeaderSessionClaimDisplay.Describe(sid, cwd));
         _leaderSessions.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is not nameof(LeaderSessionsStatusBarItem.IsPanelOpen)) return;
@@ -43,8 +44,17 @@ public partial class MainWindowViewModel
         StatusBar.Register(_leaderSessions);
     }
 
-    private Task<IReadOnlyList<GrokLeaderSession>?> ListLeaderSessionsAsync() =>
-        GrokLeaderControl.ListSessionsAsync(BuildLeaderControlOptions(), GrokSession.LeaderListTimeoutMs);
+    private Task<IReadOnlyList<GrokLeaderSession>?> ListLeaderSessionsAsync()
+    {
+        // 私有 leader 尚未启动时不去探测共享 leader：直接按「没有会话」返回。
+        if (!Program.UseMockAgent && Program.UseLeader
+            && string.IsNullOrWhiteSpace(Program.LeaderPipe) && string.IsNullOrWhiteSpace(Program.LeaderSocket)
+            && !GrokPrivateLeaderSupervisor.Shared.IsReady)
+        {
+            return Task.FromResult<IReadOnlyList<GrokLeaderSession>?>([]);
+        }
+        return GrokLeaderControl.ListSessionsAsync(BuildLeaderControlOptions(), GrokSession.LeaderListTimeoutMs);
+    }
 
     private async Task<string> CloseLeaderSessionFromPanelAsync(string sessionId)
     {

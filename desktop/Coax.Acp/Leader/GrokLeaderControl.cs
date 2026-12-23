@@ -12,6 +12,13 @@ public sealed class GrokLeaderControlOptions
     public IReadOnlyDictionary<string, string>? Env { get; init; }
     public string? HomeDir { get; init; }
     public bool IncludeBoundPipes { get; init; } = true;
+    /// <summary>
+    /// 私有 leader 模式：只连 <see cref="PrivateEndpoint"/>（COAX supervisor 拉起的私有 leader）
+    /// 或显式 <see cref="LeaderPipe"/> / <see cref="LeaderSocket"/>，不探测 / 接入本机共享 leader。
+    /// </summary>
+    public bool PrivateOnly { get; init; }
+    /// <summary>私有 leader 端点（管道地址或 socket 路径）；null 表示没有可用的私有 leader。</summary>
+    public string? PrivateEndpoint { get; init; }
     public int ConnectTimeoutMs { get; init; } = 12_000;
     public string ClientName { get; init; } = "coax-desktop";
     public string ClientVersion { get; init; } = "0.1.0";
@@ -166,11 +173,50 @@ public static class GrokLeaderControl
                 : options.ExecutablePath!;
             var env = BuildEnv(options.Env);
             var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
-            var candidates = await GrokLeaderDiscovery.DiscoverEndpointsAsync(
-                executable, options.LeaderPipe, options.LeaderSocket, env,
-                TimeSpan.FromMilliseconds(Math.Max(200, Math.Min(options.ConnectTimeoutMs, remaining))),
-                ct, homeDir: options.HomeDir, includeBoundPipes: options.IncludeBoundPipes, log: log)
-                .ConfigureAwait(false);
+            IReadOnlyList<LeaderEndpointCandidate> candidates;
+            if (options.PrivateOnly)
+            {
+                // 私有模式：控制连接只面向 COAX 自己的私有 leader（或显式 pipe / socket），
+                // 不探测 / 接入本机共享 leader（也不跑 grok leader list / 管道枚举）。
+                var selected = new List<LeaderEndpointCandidate>();
+                var explicitPipe = (options.LeaderPipe ?? "").Trim();
+                if (explicitPipe.Length > 0)
+                {
+                    // 显式管道：只这一个候选（不追加默认 socket / 枚举）。
+                    var candidatesExplicit = GrokLeaderEndpoint.LeaderEndpointCandidates(
+                        explicitPipe, null, options.HomeDir, includeBoundPipes: false);
+                    if (candidatesExplicit.Count > 0) selected.Add(candidatesExplicit[0]);
+                }
+                var explicitSocket = (options.LeaderSocket ?? "").Trim();
+                if (explicitSocket.Length > 0)
+                {
+                    var resolved = GrokLeaderEndpoint.ExpandHome(explicitSocket, options.HomeDir);
+                    var address = OperatingSystem.IsWindows()
+                        ? GrokLeaderEndpoint.LeaderPipePath(resolved)
+                        : resolved;
+                    if (!selected.Any(c => c.Address == address))
+                        selected.Add(new LeaderEndpointCandidate(address, "leaderSocket"));
+                }
+                if (options.PrivateEndpoint is { Length: > 0 } privateEndpoint)
+                {
+                    var address = OperatingSystem.IsWindows()
+                                  && !privateEndpoint.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
+                                  && !privateEndpoint.StartsWith("//./pipe/", StringComparison.OrdinalIgnoreCase)
+                        ? GrokLeaderEndpoint.LeaderPipePath(privateEndpoint)
+                        : privateEndpoint;
+                    if (!selected.Any(c => c.Address == address))
+                        selected.Add(new LeaderEndpointCandidate(address, "privateLeader"));
+                }
+                candidates = selected;
+            }
+            else
+            {
+                candidates = await GrokLeaderDiscovery.DiscoverEndpointsAsync(
+                    executable, options.LeaderPipe, options.LeaderSocket, env,
+                    TimeSpan.FromMilliseconds(Math.Max(200, Math.Min(options.ConnectTimeoutMs, remaining))),
+                    ct, homeDir: options.HomeDir, includeBoundPipes: options.IncludeBoundPipes, log: log)
+                    .ConfigureAwait(false);
+            }
             foreach (var candidate in candidates)
             {
                 var left = (int)(deadline - Environment.TickCount64);

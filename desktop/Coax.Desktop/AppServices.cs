@@ -48,7 +48,12 @@ public static class AppServices
             StopMemoryGuard = () => sp.GetRequiredService<MemoryGuardHost>().Stop(),
             StopAutomationCron = () => sp.GetRequiredService<AutomationCronHost>().Stop(),
             ShutdownQuickOpen = QuickOpenService.Shutdown,
-            ShutdownHostTransport = Coax.Acp.AcpHostTransport.Shutdown,
+            // 会话收尾之后再停 ACP 宿主与 COAX 私有 leader：leader 先于会话被杀会触发无谓的重连。
+            ShutdownHostTransport = () =>
+            {
+                Coax.Acp.AcpHostTransport.Shutdown();
+                Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown();
+            },
             WaitToolOutput = Program.WaitForToolOutputReleases,
         });
         // 领域工厂：带运行时参数（cwd / 端口 / 会话）的对象一律经工厂构造，每工作区 / 每会话一份。

@@ -63,17 +63,18 @@ public partial class ChangeEntry : ObservableObject
     /// 在点开该文件时才生成。扫描期把每个变更文件都 diff 一遍（最多 120 条 × 2 MB 的 LCS）
     /// 会把 CPU 与 GC 打满，是面板「卡死」的来源。
     /// </summary>
-    private ChangeEntry(string absolutePath, string gitCode, string gitFolder, string gitPath)
+    private ChangeEntry(string absolutePath, string gitCode, string gitFolder, string gitPath, bool staged = false)
     {
         Path = absolutePath;
         GitCode = gitCode;
         GitFolder = gitFolder;
         GitPath = gitPath;
+        IsStaged = staged;
         _diffReady = false;
     }
 
-    public static ChangeEntry Pending(string absolutePath, string gitCode, string gitFolder, string gitPath) =>
-        new(absolutePath, gitCode, gitFolder, gitPath);
+    public static ChangeEntry Pending(string absolutePath, string gitCode, string gitFolder, string gitPath, bool staged = false) =>
+        new(absolutePath, gitCode, gitFolder, gitPath, staged);
 
     /// <summary>在后台算好的 diff 结果：± 计数与 hunk 视图。写后正文与扁平行视图按需重建。</summary>
     public sealed record DiffPayload(
@@ -315,6 +316,9 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>相对仓库根的路径（/ 分隔；源代码管理树按它分层）。</summary>
     public string GitPath { get; init; } = "";
 
+    /// <summary>True for the staged group (X column), false for the changes group (Y column).</summary>
+    public bool IsStaged { get; init; }
+
     /// <summary>相对仓库根的目录（源代码管理列表的第二行）；空 = 仓库根。</summary>
     public string GitFolder { get; init; } = "";
 
@@ -326,10 +330,20 @@ public partial class ChangeEntry : ObservableObject
     {
         "" => IsNew ? "A" : "M",
         "??" => "U",
-        _ when GitCode.Contains('D') => "D",
-        _ when GitCode.Contains('A') => "A",
-        _ => "M",
+        _ => SideLetter(),
     };
+
+    private string SideLetter()
+    {
+        var ch = IsStaged ? GitCode[0] : GitCode.Length > 1 ? GitCode[1] : ' ';
+        return ch switch
+        {
+            'A' => "A",
+            'D' => "D",
+            '?' => "U",
+            _ => "M",
+        };
+    }
 
     public bool GitIsNew => GitLetter is "U" or "A";
 
@@ -364,6 +378,10 @@ public partial class ChangeEntry : ObservableObject
 
     /// <summary>暂存 / 取消暂存 / 丢弃是 git 行内动作；台账条目没有 git 路径，不提供。</summary>
     public bool GitActionable => GitPath.Length > 0;
+
+    public bool CanStage => GitActionable && !IsStaged;
+
+    public bool CanUnstage => GitActionable && IsStaged;
 
     public bool IsNew => GitCode.Length > 0 ? GitLetter is "U" or "A" : !ExistedBefore || (BaselineKnown && _before is null);
 

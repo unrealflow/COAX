@@ -191,6 +191,9 @@ public partial class MainWindow : Window
     /// </summary>
     public void AttachViewModel(MainWindowViewModel vm)
     {
+        // 窗口隐藏后再显示会再次触发 Opened；已接管过 VM 时保持同一实例，
+        // 不重复构造也不替换 DataContext（否则覆盖层模板仍绑在旧 VM 上）。
+        if (_vm is not null) return;
         // 诊断用打点（`COAX_START_TRACE` 才落盘）：整树绑定刷新发生在 SetValue 内部，
         // 与 VM 构造、Hook 分三段归属，启动预算超支时能直接看是哪段。
         StartTrace.Mark("vm.dc.begin");

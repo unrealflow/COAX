@@ -3722,6 +3722,9 @@
                           <TextBlock Classes="leaderRowMeta" Text="{Binding Activity}" />
                           <TextBlock Classes="leaderRowId" Text="{Binding ShortId}" />
                         </StackPanel>
+                        <TextBlock Classes="leaderRowClaim" Classes.claimed="{Binding HasClaim}"
+                                   Text="{Binding Claim}" TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding Claim}" />
                       </StackPanel>
                       <Button Grid.Column="1" Classes="miniBtn leaderCloseBtn" Content="关闭"
                               AutomationProperties.AutomationId="{Binding SessionId, StringFormat='leaderClose:{0}'}"

@@ -971,11 +971,29 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     private DateTime? _startedAt;
     private DateTime? _endedAt;
 
+    /// <summary>
+    /// 运行时最新尾部窗口上限：正文触及单行字符上限后，后续分片只进这个有界窗口，
+    /// 供运行中的尾部预览使用；<see cref="Text"/> 仍保持「前 40K + 截断标记」不变。
+    /// </summary>
+    private const int TailWindowChars = 16 * 1024;
+
+    /// <summary>尾部窗口超限时回落到保留量（行首对齐优先），避免每来一片都重建清洗状态。</summary>
+    private const int TailTrimKeepChars = 12 * 1024;
+
+    /// <summary>尾部窗口行首对齐的最大回看字符数。</summary>
+    private const int TailLineLookbackChars = 512;
+
+    private System.Text.StringBuilder? _tailRaw;
+    private IncrementalAnsiText? _tailAnsi;
+    private string _tailText = "";
+    private bool _tailDirty;
+
     public ThoughtRow(string text, bool timed = true)
     {
         text = AnsiText.Strip(text);
         if (text.Length > StreamCap.MaxChars)
         {
+            SeedTail(text[StreamCap.MaxChars..]);
             text = text[..StreamCap.MaxChars] + StreamCap.Marker;
             _truncated = true;
         }
@@ -983,6 +1001,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         _flushed = text.Length;
         _ansi.Reset(text);
         if (timed) _startedAt = DateTime.UtcNow;
+        if (_truncated) FlushTail();
     }
 
     /// <inheritdoc />
@@ -996,20 +1015,47 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _flushed = _stream.Length;
             _ansi.Reset(Text);
         }
-        StreamCap.Append(_stream, chunk, ref _truncated);
+        if (_truncated)
+        {
+            AppendTail(chunk);
+            return;
+        }
+        var room = StreamCap.MaxChars - _stream.Length;
+        if (chunk.Length <= room)
+        {
+            _stream.Append(chunk);
+            return;
+        }
+        if (room > 0)
+        {
+            _stream.Append(chunk, 0, room);
+            AppendTail(chunk[room..]);
+        }
+        else
+        {
+            AppendTail(chunk);
+        }
+        _truncated = true;
+        _stream.Append(StreamCap.Marker);
     }
 
     /// <inheritdoc />
     public void FlushStreaming()
     {
-        if (_stream is not { } stream || stream.Length == _flushed) return;
-        _flushed = stream.Length;
-        var text = _ansi.Update(stream, Text);
-        // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
-        // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
-        if (text is null) return;
-        _fenceAppendPending = true;
-        Text = text;
+        var tailChanged = FlushTail();
+        if (_stream is { } stream && stream.Length != _flushed)
+        {
+            _flushed = stream.Length;
+            var text = _ansi.Update(stream, Text);
+            // 同长不代表同内容：ANSI 序列跨片补齐、截断标记替换都会得到等长的新串，
+            // 按长度提前返回会把这一片丢掉（界面停在旧文本上，收尾时才跳一下）。
+            if (text is not null)
+            {
+                _fenceAppendPending = true;
+                Text = text;
+            }
+        }
+        if (tailChanged) NotifyPreviewChanged();
     }
 
     /// <inheritdoc />
@@ -1019,6 +1065,85 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         FlushStreaming();
         _stream = null;
         _flushed = 0;
+    }
+
+    /// <summary>把已截断正文的尾部（或续写分片）记进运行时最新窗口。</summary>
+    private void AppendTail(string chunk)
+    {
+        if (chunk.Length == 0) return;
+        if (chunk.Length > TailWindowChars)
+        {
+            // 单一片就超出窗口：只保留最后一段，旧内容与清洗状态一并丢弃。
+            var start = chunk.Length - TailTrimKeepChars;
+            var nextLine = chunk.IndexOf('\n', start);
+            if (nextLine >= 0 && nextLine - start <= TailLineLookbackChars) start = nextLine + 1;
+            _tailRaw?.Clear();
+            _tailAnsi = null;
+            _tailText = "";
+            _previewMarkdown = null;
+            chunk = chunk[start..];
+        }
+        _tailRaw ??= new System.Text.StringBuilder(TailWindowChars + 64);
+        _tailRaw.Append(chunk);
+        if (_tailRaw.Length > TailWindowChars) TrimTail();
+        _tailDirty = true;
+    }
+
+    /// <summary>用已清洗的文本重置尾部窗口（构造截断 / 合并吸收用）。</summary>
+    private void SeedTail(string text)
+    {
+        if (text.Length == 0) return;
+        _tailRaw = null;
+        _tailAnsi = null;
+        _tailText = "";
+        AppendTail(text);
+    }
+
+    private void TrimTail()
+    {
+        if (_tailRaw is not { } raw) return;
+        var drop = raw.Length - TailTrimKeepChars;
+        if (drop <= 0) return;
+        var window = Math.Min(raw.Length - drop, TailLineLookbackChars);
+        var nextLine = raw.ToString(drop, window).IndexOf('\n');
+        var start = nextLine >= 0 ? drop + nextLine + 1 : drop;
+        raw.Remove(0, start);
+        _tailAnsi = null;
+        _tailText = "";
+        _previewMarkdown = null;
+    }
+
+    /// <summary>增量清洗尾部窗口；返回预览源是否有变化。</summary>
+    private bool FlushTail()
+    {
+        if (!_tailDirty || _tailRaw is not { } raw) return false;
+        _tailDirty = false;
+        if (_tailAnsi is null)
+        {
+            _tailAnsi = new IncrementalAnsiText();
+            _tailAnsi.Reset("");
+            _tailText = "";
+        }
+        var next = _tailAnsi.Update(raw, _tailText);
+        if (string.Equals(next, _tailText, StringComparison.Ordinal)) return false;
+        _tailText = next ?? "";
+        _previewMarkdown = null;
+        return true;
+    }
+
+    private void ClearTail()
+    {
+        _tailRaw = null;
+        _tailAnsi = null;
+        _tailText = "";
+        _tailDirty = false;
+        _previewMarkdown = null;
+    }
+
+    private void NotifyPreviewChanged()
+    {
+        OnPropertyChanged(nameof(PreviewMarkdown));
+        OnPropertyChanged(nameof(DisplayMarkdown));
     }
 
     [ObservableProperty]
@@ -1077,6 +1202,8 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         // 结束的这一段不再追加：落盘分片并释放累积缓冲，正文只留 Text 一份。
         // 后续迟到分片会经过 AppendStreaming 从 Text 重建缓冲。
         EndStreaming();
+        // 尾部窗口只服务运行中的预览；结束时释放，预览回落到 Text 的既有切片。
+        ClearTail();
         // Grok finish_running_with_time：已展开的保持，其余套用粘性思考态（默认忽略手动折叠）。
         FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
         OnPropertyChanged(nameof(HeadText));
@@ -1090,7 +1217,11 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     {
         if (ReferenceEquals(this, next)) return;
         next.EndStreaming();
-        var merged = Text + next.Text;
+        next.FlushTail();
+        FlushTail();
+        var leftWasTruncated = _truncated;
+        var leftText = Text;
+        var merged = leftText + next.Text;
         if (merged.Length > StreamCap.MaxChars)
         {
             merged = merged[..StreamCap.MaxChars] + StreamCap.Marker;
@@ -1101,6 +1232,16 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         // 合并后的 Text 是权威正文：缓冲直接丢掉，下次追加再从 Text 重建。
         _stream = null;
         _flushed = 0;
+        // 尾部窗口接续两段的尾部（已截断的一侧取它自己的窗口），
+        // 保证合并刚跨过上限、或任一侧早已截断时，运行态预览仍是合并后的最新内容。
+        if (_truncated || next._truncated)
+        {
+            var leftTail = leftWasTruncated ? _tailText : leftText;
+            var rightTail = next._truncated ? next._tailText : next.Text;
+            ClearTail();
+            SeedTail(string.Concat(leftTail, rightTail));
+            FlushTail();
+        }
         if (next._startedAt is { } nextStart && (_startedAt is null || nextStart < _startedAt))
             _startedAt = nextStart;
         if (next._endedAt is { } nextEnd && (_endedAt is null || nextEnd > _endedAt))
@@ -1112,6 +1253,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             if (FoldMode == FoldMode.Collapsed) FoldMode = FoldMode.Preview;
         }
         OnPropertyChanged(nameof(HeadText));
+        if (_truncated) NotifyPreviewChanged();
     }
 
     /// <summary>新分片并入已结束的行时恢复运行态：表头回到「思考中」，收尾时重新计时。</summary>
@@ -1152,7 +1294,8 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         get
         {
             if (_previewMarkdown is { } cached) return cached;
-            _previewMarkdown = BuildPreviewMarkdown(Text);
+            var source = IsPreview && _truncated && _tailText.Length > 0 ? _tailText : Text;
+            _previewMarkdown = BuildPreviewMarkdown(source);
             return _previewMarkdown;
         }
     }

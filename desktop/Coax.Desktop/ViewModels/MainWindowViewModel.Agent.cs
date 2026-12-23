@@ -1399,11 +1399,19 @@ public partial class MainWindowViewModel
         return outcome;
     }
 
+    /// <summary>
+    /// 控制连接 / 面板使用的 leader 选项：leader 开启时只面向 COAX 私有 leader（已就绪时带端点，
+    /// 未就绪时 PrivateOnly + 空端点 → 控制调用按「未启动」返回，不探测共享 leader）。
+    /// </summary>
     private static GrokLeaderControlOptions BuildLeaderControlOptions() => new()
     {
         ExecutablePath = Program.AgentPath,
         LeaderPipe = Program.LeaderPipe,
         LeaderSocket = Program.LeaderSocket,
+        PrivateOnly = !Program.UseMockAgent && Program.UseLeader,
+        PrivateEndpoint = !Program.UseMockAgent && Program.UseLeader
+            ? GrokPrivateLeaderSupervisor.Shared.TryGetRunningPipeAddress()
+            : null,
     };
 
     /// <summary>关闭一个运行时的连接与归属（不碰页签 / 选中态）：先让 leader 关闭会话，再释放归属并停连接。</summary>
@@ -1912,10 +1920,13 @@ public partial class MainWindowViewModel
             TerminalSink = AgentTerminals,
             TerminalWorkspaceId = workspace.WorkspaceId,
             TerminalWorkspaceName = WorkspaceRuntime.WorkspaceLabel(workspace.Cwd),
-            // leader 共享后端只对 grok 系生效；verbatim 预设（kimi/codex）不认这条通道。
+            // 私有 leader 只对 grok 系生效；verbatim 预设（kimi/codex）不认这条通道。
             LeaderEnabled = !verbatim && !Program.UseMockAgent && Program.UseLeader,
             LeaderPipe = Program.LeaderPipe,
             LeaderSocket = Program.LeaderSocket,
+            LeaderSupervisor = !verbatim && !Program.UseMockAgent && Program.UseLeader
+                ? Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared
+                : null,
             // §4-7：agent 进程由 Coax.AcpHost 持有；宿主缺失时 GrokSession 自己回退 stdio。
             HostTransport = AcpHostTransport.Available,
             Log = message => Post(() => AddLog(message, "agent")),

@@ -120,13 +120,22 @@ public partial class App : Application
             var window = new MainWindow();
             desktop.MainWindow = window;
             StartTrace.Mark("window.created");
-            window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            // Opened 每次 Show() 都会再发（托盘恢复、第二实例转发），VM 只能在首次显示后接管一次；
+            // 否则窗口只是隐藏后再显示，也会再建一份完整 VM 并把窗口 DataContext 换掉，
+            // 覆盖层模板里已绑定的浮层仍指向旧 VM，状态栏按钮点击后浮层不出现。
+            var vmAttached = false;
+            window.Opened += (_, _) =>
             {
-                StartTrace.Mark("vm.ctor.begin");
-                var vm = Services.GetRequiredService<MainViewModelFactory>().Create(cwd, Program.AutoRunPrompt);
-                StartTrace.Mark("vm.ctor.done");
-                window.AttachViewModel(vm);
-            }, Avalonia.Threading.DispatcherPriority.Background);
+                if (vmAttached) return;
+                vmAttached = true;
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    StartTrace.Mark("vm.ctor.begin");
+                    var vm = Services.GetRequiredService<MainViewModelFactory>().Create(cwd, Program.AutoRunPrompt);
+                    StartTrace.Mark("vm.ctor.done");
+                    window.AttachViewModel(vm);
+                }, Avalonia.Threading.DispatcherPriority.Background);
+            };
             Program.ScheduleExit();
         }
 

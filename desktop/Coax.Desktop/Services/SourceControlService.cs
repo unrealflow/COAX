@@ -33,7 +33,8 @@ public sealed record RepoSnapshot(
     bool IsRepo,
     string Branch,
     IReadOnlyList<GitChange> Changes,
-    IReadOnlyDictionary<string, GitStat> Stats,
+    IReadOnlyDictionary<string, GitStat> StagedStats,
+    IReadOnlyDictionary<string, GitStat> WorktreeStats,
     string? Error,
     bool Truncated = false);
 
@@ -172,15 +173,18 @@ public static class SourceControlService
     public static RepoSnapshot ReadSnapshot(string root, int max = MaxEntries)
     {
         if (!IsRepo(root))
-            return new RepoSnapshot(false, "", [], new Dictionary<string, GitStat>(), "当前工作区不是 git 仓库");
+            return new RepoSnapshot(false, "", [], new Dictionary<string, GitStat>(),
+                new Dictionary<string, GitStat>(), "当前工作区不是 git 仓库");
 
         var status = RunResult(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], 8000);
         if (!status.Ok)
-            return new RepoSnapshot(true, Branch(root), [], new Dictionary<string, GitStat>(), "读取 git 状态失败");
+            return new RepoSnapshot(true, Branch(root), [], new Dictionary<string, GitStat>(),
+                new Dictionary<string, GitStat>(), "读取 git 状态失败");
 
         var (changes, truncated) = ParseStatus(status.Stdout, max);
-        var stats = ReadNumStat(root);
-        return new RepoSnapshot(true, Branch(root), changes, stats, null, truncated);
+        var stagedStats = ReadNumStat(root, cached: true);
+        var worktreeStats = ReadNumStat(root, cached: false);
+        return new RepoSnapshot(true, Branch(root), changes, stagedStats, worktreeStats, null, truncated);
     }
 
     public static IReadOnlyList<GitChange> ReadStatus(string root, int timeoutMs = 5000) =>
@@ -227,10 +231,12 @@ public static class SourceControlService
     }
 
     /// <summary>HEAD → 工作树的逐文件行数（一次 git 进程；未跟踪文件不在里面）。</summary>
-    private static IReadOnlyDictionary<string, GitStat> ReadNumStat(string root)
+    private static IReadOnlyDictionary<string, GitStat> ReadNumStat(string root, bool cached)
     {
         var map = new Dictionary<string, GitStat>(StringComparer.OrdinalIgnoreCase);
-        var result = RunResult(root, ["diff", "HEAD", "--numstat", "--no-renames", "-z"], 8000);
+        var result = cached
+            ? RunResult(root, ["diff", "--cached", "--numstat", "--no-renames", "-z"], 8000)
+            : RunResult(root, ["diff", "--numstat", "--no-renames", "-z"], 8000);
         if (!result.Ok) return map;
         var output = result.Stdout;
         var i = 0;
@@ -269,7 +275,13 @@ public static class SourceControlService
         try
         {
             var full = FullPath(root, change.RelativePath);
-            string? before = change.Code == "??" ? null : Run(root, ["show", "HEAD:" + change.RelativePath], 8000);
+            var untracked = change.Code == "??";
+            // Staged group: HEAD -> index; Changes group: index -> working tree.
+            string? before = untracked
+                ? null
+                : staged
+                    ? Run(root, ["show", "HEAD:" + change.RelativePath], 8000)
+                    : Run(root, ["show", ":" + change.RelativePath], 8000);
 
             string after;
             if (staged)

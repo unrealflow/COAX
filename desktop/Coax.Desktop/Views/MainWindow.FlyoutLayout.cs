@@ -38,7 +38,7 @@ public partial class MainWindow : Window
     {
         if (_vm is null) return;
         var clock = Stopwatch.StartNew();
-        if (this.FindControl<ContentControl>("OverlayHost") is not { } host || host.Content is not null)
+        if (this.FindControl<ContentControl>("OverlayHost") is not { } host || ReferenceEquals(host.Content, _vm))
         {
             RecordSettingsOpenInflate(0, 0, clock.Elapsed.TotalMilliseconds);
             return;

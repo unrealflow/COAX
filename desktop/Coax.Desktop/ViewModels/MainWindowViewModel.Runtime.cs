@@ -65,27 +65,36 @@ public partial class MainWindowViewModel
         {
             var full = Path.IsPathRooted(path) ? path : Path.Combine(_state.Cwd, path);
             var relative = path.Replace('\\', '/');
-            target = files.FirstOrDefault(e =>
-                string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase));
+            target = staged
+                ? files.FirstOrDefault(e => e.IsStaged &&
+                    (string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase)))
+                : files.FirstOrDefault(e => !e.IsStaged &&
+                    (string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase)))
+                  ?? files.FirstOrDefault(e =>
+                      string.Equals(e.Path, full, StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(e.GitPath, relative, StringComparison.OrdinalIgnoreCase));
             // 指定 path 时 --staged 仍然是过滤条件：该文件没有暂存改动就不打开。
             if (target is not null && staged && !IsStaged(target)) target = null;
         }
         else
         {
-            target = staged ? files.FirstOrDefault(IsStaged) : files.FirstOrDefault();
+            target = staged
+                ? files.FirstOrDefault(IsStaged)
+                : files.FirstOrDefault(e => !e.IsStaged) ?? files.FirstOrDefault();
         }
         if (target is null) return false;
         Details.ShowPaneTab(DetailsTabsViewModel.SourceControlTabIndex);
         OpenSourceControlDiff(target);
         // 选中条目不会自动取内容：按 --staged 语义显式加载（已加载的工作树 diff 对暂存请求要重取）。
-        _ = staged ? SourceControl.EnsureStagedDiffAsync(target) : SourceControl.EnsureDiffAsync(target);
+        // Load on demand with the group semantics: EnsureDiffAsync dispatches by IsStaged.
+        _ = SourceControl.EnsureDiffAsync(target);
         return true;
     }
 
     /// <summary>git porcelain 的 index 列（XY 的第一位）非空且不是未跟踪。</summary>
-    private static bool IsStaged(ChangeEntry entry) =>
-        entry.GitCode.Length > 0 && entry.GitCode[0] != ' ' && entry.GitCode[0] != '?';
+    private static bool IsStaged(ChangeEntry entry) => entry.IsStaged;
 
     /// <summary>F5 / PF2: open the diff pane for a prepared entry (probe feeds a synthetic 5k-line diff).</summary>
     internal bool CliShowDiffEntry(ChangeEntry? entry)
@@ -730,6 +739,9 @@ public partial class MainWindowViewModel
             LeaderEnabled = !Program.UseMockAgent && Program.UseLeader,
             LeaderPipe = Program.LeaderPipe,
             LeaderSocket = Program.LeaderSocket,
+            LeaderSupervisor = !Program.UseMockAgent && Program.UseLeader
+                ? Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared
+                : null,
             MaxWorkers = _agentsConfig.GetInt("workers", "maxWorkers") ?? 0,
             WorkersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true,
             AllowWorkerSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false,

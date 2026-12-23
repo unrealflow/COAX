@@ -262,6 +262,7 @@ internal static class Program
         // A1 终端宿主相反：正常退出保留独立宿主（无会话时 30 分钟自行结束），重开窗口可接回；
         // 只有取证运行在进程退出时清理，避免探针中途失败留下无人接管的 shell。
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RunProcessExitCleanup();
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => StopPrivateLeaderQuietly();
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
         finally
         {
@@ -291,8 +292,16 @@ internal static class Program
         }
         catch (Exception) { /* 组合根尚未建立 */ }
         Coax.Acp.AcpHostTransport.Shutdown();
+        StopPrivateLeaderQuietly();
         QuickOpenService.Shutdown();
         WaitForToolOutputReleases();
+    }
+
+    /// <summary>进程级兜底：终止 COAX 私有 leader（JobObject 已能在强杀时兜底，这里重复置幂等）。</summary>
+    private static void StopPrivateLeaderQuietly()
+    {
+        try { Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown(); }
+        catch (Exception) { /* 退出期竞态 */ }
     }
 
     /// <summary>退出路径有界等待后台工具正文释放（裁剪路径仍异步登记）；超时记录剩余数后继续退出。</summary>

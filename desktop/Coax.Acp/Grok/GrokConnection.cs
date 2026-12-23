@@ -236,6 +236,10 @@ internal sealed class GrokConnection
     {
         try
         {
+            // 私有 leader 模式：只走本进程 supervisor 拉起的私有端点，不探测 / 接入共享 leader。
+            if (_owner.Options.LeaderSupervisor is { } supervisor)
+                return await TryAttachPrivateLeaderAsync(supervisor, ct).ConfigureAwait(false);
+
             // 先逐个尝试已有候选端点；全都连不上且开了 autoStart 时，detached 拉起并
             // 250ms 轮询同一组候选直到预算耗尽（ChatACP §5.4 step 5）。
             var env = BuildLeaderEnv();
@@ -276,6 +280,49 @@ internal sealed class GrokConnection
             _leaderAttached = false;
             return false;
         }
+    }
+
+    /// <summary>
+    /// 私有 leader 接入：显式 pipe / socket 优先（诊断 / 测试），否则确保 supervisor 拉起的私有 leader 就绪。
+    /// 沙箱 profile 请求下不接 leader（回退 stdio）。
+    /// </summary>
+    private async Task<bool> TryAttachPrivateLeaderAsync(
+        GrokPrivateLeaderSupervisor supervisor, CancellationToken ct)
+    {
+        var env = BuildLeaderEnv();
+        if (GrokLeaderDiscovery.RequestedSandboxProfile(env) is not null)
+        {
+            Emit("[leader] 沙箱 profile 请求下不启用私有 leader，回退 stdio");
+            return false;
+        }
+        var explicitCandidate = ExplicitLeaderCandidate(env);
+        if (explicitCandidate is not null)
+            return await TryAttachEndpointAsync(explicitCandidate, ct).ConfigureAwait(false) == true;
+
+        var pipe = await supervisor.EnsureStartedAsync(new GrokPrivateLeaderStartOptions
+        {
+            Executable = LeaderExecutable,
+            Env = env,
+            Cwd = _owner.Options.Cwd,
+            StartTimeoutMs = _owner.Options.LeaderStartTimeoutMs,
+            Log = _owner.Options.Log,
+        }, ct).ConfigureAwait(false);
+        return await TryAttachEndpointAsync(
+            new LeaderEndpointCandidate(pipe, "privateLeader"), ct).ConfigureAwait(false) == true;
+    }
+
+    /// <summary>显式管道 / 显式 socket：只这一个候选；都没配时返回 null（走私有 supervisor）。</summary>
+    private LeaderEndpointCandidate? ExplicitLeaderCandidate(IReadOnlyDictionary<string, string> env)
+    {
+        if (!string.IsNullOrWhiteSpace(_owner.Options.LeaderPipe)
+            || !string.IsNullOrWhiteSpace(_owner.Options.LeaderSocket))
+        {
+            return GrokLeaderEndpoint.LeaderEndpointCandidates(
+                _owner.Options.LeaderPipe, _owner.Options.LeaderSocket,
+                _owner.Options.LeaderDiscoveryHome,
+                includeBoundPipes: false).FirstOrDefault();
+        }
+        return null;
     }
 
     private async Task<bool?> TryAttachEndpointAsync(LeaderEndpointCandidate? endpoint, CancellationToken ct)
@@ -337,16 +384,36 @@ internal sealed class GrokConnection
         return env;
     }
 
-    private Task<IReadOnlyList<LeaderEndpointCandidate>> DiscoverLeaderEndpointsAsync(CancellationToken ct) =>
-        GrokLeaderDiscovery.DiscoverEndpointsAsync(
+    private async Task<IReadOnlyList<LeaderEndpointCandidate>> DiscoverLeaderEndpointsAsync(CancellationToken ct)
+    {
+        if (_owner.Options.LeaderSupervisor is { } supervisor)
+        {
+            var env = BuildLeaderEnv();
+            if (GrokLeaderDiscovery.RequestedSandboxProfile(env) is not null) return [];
+            var explicitCandidate = ExplicitLeaderCandidate(env);
+            if (explicitCandidate is not null) return [explicitCandidate];
+            var pipe = await supervisor.EnsureStartedAsync(new GrokPrivateLeaderStartOptions
+            {
+                Executable = LeaderExecutable,
+                Env = env,
+                Cwd = _owner.Options.Cwd,
+                StartTimeoutMs = _owner.Options.LeaderStartTimeoutMs,
+                Log = _owner.Options.Log,
+            }, ct).ConfigureAwait(false);
+            return [new LeaderEndpointCandidate(pipe, "privateLeader")];
+        }
+
+        return await GrokLeaderDiscovery.DiscoverEndpointsAsync(
             LeaderExecutable, _owner.Options.LeaderPipe, _owner.Options.LeaderSocket, BuildLeaderEnv(),
             TimeSpan.FromMilliseconds(Math.Max(500, _owner.Options.LeaderConnectTimeoutMs)), ct,
             homeDir: _owner.Options.LeaderDiscoveryHome,
             includeBoundPipes: _owner.Options.LeaderDiscoveryIncludeBoundPipes,
-            log: _owner.Options.Log);
+            log: _owner.Options.Log).ConfigureAwait(false);
+    }
 
     private bool CanAutoStartLeader(IReadOnlyDictionary<string, string>? env = null) =>
         _owner.Options.LeaderAutoStart && _owner.Options.CommandOverride is null
+        && _owner.Options.LeaderSupervisor is null
         && GrokLeaderDiscovery.RequestedSandboxProfile(env ?? BuildLeaderEnv()) is null;
 
     private Task InitializeAsync(CancellationToken ct) => InitializeCoreAsync(_client, ct);

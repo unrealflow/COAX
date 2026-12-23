@@ -39,6 +39,9 @@ public sealed class WorkerPoolOptions
     /// <summary>显式 leader socket 路径（<c>~/.grok/leader.sock</c>）；null → 默认路径推导。</summary>
     public string? LeaderSocket { get; init; }
 
+    /// <summary>COAX 私有 leader supervisor（非空时 worker 只连私有 leader，不探测共享 leader）。</summary>
+    public Coax.Acp.Leader.GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
+
     /// <summary>
     /// 是否给 worker agent 传 <c>--always-approve</c>（B1-A：缺省 <c>false</c>）。
     /// worker 的自动批准由 <c>WorkerPool</c> 注入的 PermissionSelector 承担，不依赖该 flag。
@@ -521,6 +524,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 LeaderEnabled = !verbatim && _options.LeaderEnabled,
                 LeaderPipe = _options.LeaderPipe,
                 LeaderSocket = _options.LeaderSocket,
+                LeaderSupervisor = verbatim ? null : _options.LeaderSupervisor,
                 // worker 的写身份：duty 门闩在 Core WritePipeline 内执行（designer/reviewer 只读）。
                 FsRole = "worker",
                 FsDuty = slot.Duty,

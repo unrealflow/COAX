@@ -17,6 +17,14 @@ public sealed class SourceControlNode
 
     public bool IsFolder { get; init; }
 
+    /// <summary>Group header row (Staged Changes / Changes).</summary>
+    public bool IsGroup { get; init; }
+
+    /// <summary>Group namespace: staged / unstaged.</summary>
+    public string GroupKey { get; init; } = "";
+
+    public bool IsFile => !IsFolder && !IsGroup;
+
     /// <summary>目录下（含子目录）的文件数。</summary>
     public int FileCount { get; init; }
 
@@ -29,4 +37,10 @@ public sealed class SourceControlNode
     public double IndentWidth => Depth * 12;
 
     public string CountText => FileCount.ToString();
+}
+
+/// <summary>List-view group header row.</summary>
+public sealed record SourceControlGroupRow(string Key, string Title, int Count, bool IsExpanded)
+{
+    public string CountText => Count.ToString();
 }

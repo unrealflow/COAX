@@ -2097,6 +2097,23 @@
   <Style Selector="Button.ftRow.selected">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
   </Style>
+  <Style Selector="Button.ftRow.scmGroup">
+    <Setter Property="Margin" Value="0,2,0,0" />
+    <Setter Property="Padding" Value="3,3" />
+  </Style>
+  <Style Selector="Border.scmGroupCount">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="6,0" />
+    <Setter Property="MinWidth" Value="18" />
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.scmGroupCountText">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
   <Style Selector="TextBlock.scmLetter">
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
     <Setter Property="FontSize" Value="12" />

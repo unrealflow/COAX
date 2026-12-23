@@ -1458,6 +1458,13 @@
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
+  <Style Selector="TextBlock.leaderRowClaim">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="TextBlock.leaderRowClaim.claimed">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
   <Style Selector="TextBlock.leaderEmpty">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />

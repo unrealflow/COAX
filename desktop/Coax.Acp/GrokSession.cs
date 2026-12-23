@@ -142,6 +142,12 @@ public sealed class GrokSessionOptions
     /// <summary>是否把本机已绑定的 grok-leader 管道算进候选（诊断 / 自检可关）。</summary>
     public bool LeaderDiscoveryIncludeBoundPipes { get; init; } = true;
 
+    /// <summary>
+    /// COAX 进程私有的 leader supervisor：非空时 leader 连接只走它拉起的私有端点和进程，
+    /// 不再探测 / 接入共享 leader。桌面端见 <see cref="GrokPrivateLeaderSupervisor.Shared"/>。
+    /// </summary>
+    public GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
+
     public Action<string>? Log { get; init; }
     public TranscriptRecorder? Transcript { get; init; }
 
@@ -200,6 +206,7 @@ public sealed class GrokSessionOptions
         LeaderStartTimeoutMs = LeaderStartTimeoutMs,
         LeaderDiscoveryHome = LeaderDiscoveryHome,
         LeaderDiscoveryIncludeBoundPipes = LeaderDiscoveryIncludeBoundPipes,
+        LeaderSupervisor = LeaderSupervisor,
         Log = log,
         Transcript = Transcript,
     };

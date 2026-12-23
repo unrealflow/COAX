@@ -222,7 +222,7 @@ public static class AccessibilityNames
     /// <summary>Declared dynamic id prefixes (path / name values may legitimately end with #digits).</summary>
     private static readonly string[] DeclaredIdPrefixes =
     [
-        "quickopen:", "scm-list:", "scm-tree:", "file:", "viewerTab:", "viewerTabClose:",
+        "quickopen:", "scm-list:", "scm-tree:", "scm-group:", "file:", "viewerTab:", "viewerTabClose:",
         "wsrail:", "workspace:", "agent:", "tab:", "tab2:", "session:", "mainPanel:",
         "todo:", "turn:", "turn-open:", "channel:", "channel-toggle:", "channel-test:",
         "channel-edit:", "job:", "job-toggle:", "job-run:", "job-edit:",

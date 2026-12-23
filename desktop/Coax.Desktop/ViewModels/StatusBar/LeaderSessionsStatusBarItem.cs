@@ -4,27 +4,33 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
 using Coax.Acp.Leader;
+using Coax.Desktop.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Coax.Desktop.ViewModels;
 
-/// <summary>leader 面板里的一行：标题、cwd、activity 与短 sessionId。</summary>
+/// <summary>leader 面板里的一行：标题、cwd、activity、Claim 程序与短 sessionId。</summary>
 public sealed class LeaderSessionRow
 {
-    public LeaderSessionRow(GrokLeaderSession session)
+    public LeaderSessionRow(GrokLeaderSession session, LeaderSessionClaimInfo? claim = null)
     {
         SessionId = session.SessionId;
         Title = string.IsNullOrWhiteSpace(session.Title) ? "(未命名会话)" : session.Title!;
         Cwd = session.Cwd ?? "";
         Activity = string.IsNullOrWhiteSpace(session.Activity) ? "—" : session.Activity!;
         ShortId = session.SessionId.Length <= 8 ? session.SessionId : session.SessionId[..8];
+        var info = claim ?? LeaderSessionClaimInfo.None;
+        Claim = info.Text;
+        HasClaim = info.Claimed;
     }
 
     public string SessionId { get; }
     public string Title { get; }
     public string Cwd { get; }
     public string Activity { get; }
+    public string Claim { get; }
+    public bool HasClaim { get; }
     public string ShortId { get; }
 }
 
@@ -37,6 +43,7 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
 {
     private Func<Task<IReadOnlyList<GrokLeaderSession>?>> _listSessions;
     private Func<string, Task<string>> _closeSession;
+    private Func<string, string?, LeaderSessionClaimInfo> _describeClaim;
     private readonly Func<string, Task>? _onLocalClosed;
     private bool _available;
 
@@ -44,11 +51,13 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
         Func<Task<IReadOnlyList<GrokLeaderSession>?>> listSessions,
         Func<string, Task<string>> closeSession,
         bool available,
-        Func<string, Task>? onLocalClosed = null)
+        Func<string, Task>? onLocalClosed = null,
+        Func<string, string?, LeaderSessionClaimInfo>? describeClaim = null)
         : base("leader", "Grok Leader 会话", StatusBarAlignment.Right, 200)
     {
         _listSessions = listSessions;
         _closeSession = closeSession;
+        _describeClaim = describeClaim ?? ((_, _) => LeaderSessionClaimInfo.None);
         _available = available;
         _onLocalClosed = onLocalClosed;
         Command = new RelayCommand(TogglePanel);
@@ -153,7 +162,7 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
             else
             {
                 foreach (var session in list.Where(s => s.Resident).OrderByDescending(s => s.LastChangeUnixMs ?? 0))
-                    Sessions.Add(new LeaderSessionRow(session));
+                    Sessions.Add(new LeaderSessionRow(session, _describeClaim(session.SessionId, session.Cwd)));
             }
         }
         catch (Exception ex)

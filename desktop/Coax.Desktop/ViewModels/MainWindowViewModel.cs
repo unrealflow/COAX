@@ -2445,7 +2445,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (!ReferenceEquals(_diffFilesOverride, scm.Changes)) return;
         if (SelectedDiffFile is not { } selected) return;
         // git 条目按仓库相对路径匹配；台账补进来的条目没有 GitPath，按绝对路径匹配。
-        static string KeyOf(ChangeEntry entry) => entry.GitPath.Length > 0 ? entry.GitPath : entry.Path;
+        static string KeyOf(ChangeEntry entry) =>
+            (entry.IsStaged ? "staged:" : "unstaged:") + (entry.GitPath.Length > 0 ? entry.GitPath : entry.Path);
         var key = KeyOf(selected);
         var fresh = scm.Changes.FirstOrDefault(c =>
             string.Equals(KeyOf(c), key, StringComparison.OrdinalIgnoreCase));

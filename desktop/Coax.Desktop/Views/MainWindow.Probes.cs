@@ -712,7 +712,7 @@ public partial class MainWindow : Window
         "mentionPop", "slashName", "slashDesc",
         "statusBar", "statusBarBtn", "statusBarText", "statusBarIcon",
         "leaderPopover", "leaderCount", "leaderRow", "leaderRowTitle", "leaderRowMeta", "leaderRowId",
-        "leaderEmpty", "leaderError", "leaderStatus", "leaderCloseBtn",
+        "leaderRowClaim", "leaderEmpty", "leaderError", "leaderStatus", "leaderCloseBtn",
         "configLabel", "configInput",
         "navTitle", "navRail", "navItem", "navRow", "rowBtn", "rowAvatar", "rowDot",
         "dutyRail", "dutyBadge", "dutyPill",
