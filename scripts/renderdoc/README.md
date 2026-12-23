@@ -24,7 +24,7 @@
 | 脚本 | 作用 | 输入 / 输出环境变量 |
 |---|---|---|
 | `rdc_summarize.py` | 帧统计、draw 列表、pass 分组、纹理 / buffer 估算、debug 消息 | 读 `COAX_RDC_PATH`；写 `COAX_RDC_REPORT`（默认 `%TEMP%\coax-renderdoc\rdc-summary.json`） |
-| `rdc_passes.py` | 按 RT / depth 聚合 pass，附 SRV、视口、三角形数与 shader 数 | 读 `COAX_RDC_PATH`；写 `COAX_RDC_REPORT`（默认 `...\rdc-passes.json`） |
+| `rdc_passes.py` | 按 RT / depth 资源 ID 聚合 pass（同名离屏目标按 ID 区分），附 SRV、视口、三角形数与 shader 数 | 读 `COAX_RDC_PATH`；写 `COAX_RDC_REPORT`（默认 `...\rdc-passes.json`） |
 | `rdc_rt_stats.py` | 离屏阴影层 / `ConvolveGaussian` 目标的像素 alpha / RGB 统计 | 读 `COAX_RDC_PATH`；写 `COAX_RDC_REPORT`（默认 `...\rdc-rt-stats.json`） |
 | `rdc_counters.py` | `EventGPUDuration` 计数器耗时排行（读 `.d`） | 读 `COAX_RDC_PATH`；写 `COAX_RDC_REPORT`（默认 `...\rdc-counters.json`） |
 | `rdc_last_rt.py` | 导出最后一帧 draw 的输出 RT 原始像素（`.raw`）+ 元数据（`.json`） | 读 `COAX_RDC_PATH` 与 `COAX_RDC_OUT`（输出前缀，默认 `...\last-rt`） |

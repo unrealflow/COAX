@@ -30,7 +30,7 @@
 - `MarkdownView` 合并 token、裁剪绘制、缓存布局与高度，降低 `code-block` 分配与绘制耗时。
 - 设置页后续卡片延迟挂载，`settings-scroll` 首开滚动峰值下降（仍余 2 帧长帧）。
 - TurnHistory 基线采集不再阻塞发送链路，失败 / 超时不缓存错误结果、清理步骤可重试（第 16 轮收口）。第 18 轮口径：`EndTurnWorkTimeoutMs=5000`，探测 / gate / 清理各 1200ms，延后清理 5s 重试、冷却日志 30s 节流；影子仓库校验分 `Valid / Corrupt / Indeterminate` 三态（环境类 fatal 归 Indeterminate、不删除），删除前解析 junction / symlink 做根内守卫；git 输出截断 / 读失败按不完整处理，不用于缓存或删 meta。
-- 收尾用 `scripts/renderdoc/run-capture.ps1` 抓帧（`coax-gpu-final.rdc`，聊天回复已显示的首屏）：pass 共 5 个，仅 1 个 512×128 离屏 pass（15 draws，旧版为 10+ 个阴影 layer pass）。不同时刻截屏（回复显示前后）的 draw 总数不可直接等同，离屏层数量才是可比口径。
+- 收尾用 `scripts/renderdoc/run-capture.ps1` 抓帧（`coax-gpu-final.rdc`，聊天回复已显示的首屏）：共 102 draw（+Present），按 RT/depth 资源 ID 连续段分组为 14 个 pass——离屏层 15 draw 分 10 段、落在 5 张 Skia 目标（4×512×128 + 1×512×256），主 pass 83 draw，合成 3 段 4 draw；`EventGPUDuration` 合计约 0.47 ms（旧版为 10+ 个阴影 layer pass）。不同时刻截屏（回复显示前后）的 draw 总数不可直接等同，离屏层数量才是可比口径。
 - GPU 侧开销已压到低水位：GPU 3D 峰值 3–6%，专用显存峰值 60–74 MB；收尾采样 WS 峰值约 464–471 MB、Private 约 406–410 MB。
 
 ## 4. 改动 → 前后数值
@@ -51,14 +51,14 @@
 | 收尾 memory 行（ANGLE） | WS / Priv / Heap / LOH / Frag / LiveHeap / Threads | — | 469.2 / 410.4 / 93.1 / 16.0 / 4.5 / 80.6 / 173 | 应用 memory 日志 |
 | 软件光栅低内存模式（A/B） | `privMB` / `wsMB` / LOH / `gcFrag` / threads | ANGLE 406–410 / 464–471 / 16 / 4.5 / 173 | 311.7 / 430.9 / 74 / 53.4 / 37 | `sample-proc.ps1` |
 | `diff-5k` 门禁 | pass / total | — | ANGLE 14/14；software 12/14（2 项失败） | `probe.ps1 shot diff5k` |
-| 收尾抓帧（回复已显示的首屏） | pass 数 / 512×128 离屏 pass | 旧版 10+ 个阴影 layer pass | 5 个 pass，仅 1 个 512×128 离屏 pass（15 draws） | `run-capture.ps1` + `coax-gpu-final.rdc` |
+| 收尾抓帧（回复已显示的首屏） | draws / 离屏层 / pass / GPU 耗时 | 旧版 10+ 个阴影 layer pass | 102 draw（+Present）；离屏层 15 draw 分 10 段、5 张 Skia 目标（4×512×128 + 1×512×256）；主 pass 83 draw；合成 3 段 4 draw；`EventGPUDuration` 合计约 0.47 ms | `run-capture.ps1` + `coax-gpu-final.rdc`（`rdc_passes.py` 按 RT/depth 资源 ID 分组，`rdc_counters.py`） |
 
 补充：`software` 下 `fmax` 与 ANGLE 基本持平，但 `DP1d` / `DP3` 两项滚动指标超阈值（见 §5）；
 软件光栅的 LOH（74 MB）与 `gcFrag`（53.4 MB）显著高于 ANGLE（16 MB / 4.5 MB），
 说明低内存模式省下的 Private 约有 95 MB，但托管堆 / 碎片形态不同，需按场景权衡。
 
 不同时刻截屏（聊天回复显示前后）draw 总数不可直接等同，离屏层数量才是可比口径：
-`coax-gpu-final.rdc` 的 5 个 pass 中仅 1 个 512×128 离屏 pass（15 draws），旧版为 10+ 个阴影 layer pass。
+`coax-gpu-final.rdc` 共 102 draw（+Present）、14 个 pass（离屏层 15 draw 分 10 段、5 张 Skia 目标 4×512×128 + 1×512×256；主 pass 83 draw；合成 3 段 4 draw），`EventGPUDuration` 合计约 0.47 ms；旧版为 10+ 个阴影 layer pass。
 
 ### 4.1 收尾最终构建复测（ANGLE）
 

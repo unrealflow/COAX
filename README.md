@@ -14,6 +14,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 | `server/thirdparty/` | MCP 脚本（`*mcp.mjs`），由 Core 的 `AgentManager` 运行时加载 |
 | `server/tests/TestAgent/` | Core 测试用的 echo-agent 假 agent |
 | `docs/design/` | 设计文档（按待实现 / 已完成 / 废弃分类；索引见 `docs/design/README.md`） |
+| `docs/rendering.md` | COAX 与 Avalonia 当前渲染管线的解释文档（渲染后端、合成模式、离屏层与抓帧） |
 
 旧版遗留（Vue 3 SPA 浏览器面板、ASP.NET 宿主 `/api/*` RPC + SSE、WorkerCli 通知通道）已随
 「彻底重构，不保留任何历史包袱」移除。

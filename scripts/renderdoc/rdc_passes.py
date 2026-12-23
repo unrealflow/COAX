@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """RenderDoc 离线 pass 聚合（RT / depth / SRV / 视口 / 三角形）。
 
+按 RT 资源 ID + depth 资源 ID 做连续段分组；同名离屏目标（如多张
+Skia_ResourceAllocatorRegister）按资源 ID 区分，rt / depth 字段仍为显示名。
 读取 COAX_RDC_PATH / COAX_RDC_REPORT；输出 JSON 到 COAX_RDC_REPORT。
 """
 import os
@@ -81,9 +83,11 @@ try:
             ctl.SetFrameEvent(a.eventId, True)
             ps = ctl.GetPipelineState()
             outs = [o for o in ps.GetOutputTargets() if str(o.view) != 'ResourceId::0']
+            draw_rts = [str(resolve(o.view)) for o in outs]
             rt = ','.join(rname(o.view) for o in outs) or 'none'
             ds = ps.GetDepthTarget()
-            depth = rname(ds.view) if str(ds.view) != 'ResourceId::0' else ''
+            depth_id = str(resolve(ds.view)) if str(ds.view) != 'ResourceId::0' else ''
+            depth = rname(ds.view) if depth_id else ''
             srvs = []
             for u in ps.GetReadOnlyResources(rd.ShaderStage.Pixel, True):
                 d = u.descriptor
@@ -94,7 +98,8 @@ try:
             blend = bool(blends[0].enabled) if blends else False
             vp = ps.GetViewport(0)
             rows.append({
-                'eid': a.eventId, 'rt': rt, 'depth': depth, 'srvs': sorted(set(srvs)), 'blend': blend,
+                'eid': a.eventId, 'rt': rt, 'depth': depth, 'draw_rts': draw_rts, 'depth_id': depth_id,
+                'srvs': sorted(set(srvs)), 'blend': blend,
                 'vp': "%dx%d" % (round(vp.width), round(vp.height)),
                 'tris': (a.numIndices // 3) * max(1, a.numInstances),
                 'vs': str(ps.GetShader(rd.ShaderStage.Vertex)),
@@ -106,9 +111,11 @@ try:
     for d in rows:
         if 'error' in d:
             continue
-        key = d['rt'] + '|' + d['depth']
+        key = ','.join(d['draw_rts']) + '|' + d['depth_id']
         if not passes or passes[-1]['key'] != key:
-            passes.append({'key': key, 'rt': d['rt'], 'depth': d['depth'], 'eid0': d['eid'], 'eid1': d['eid'],
+            passes.append({'key': key, 'rt': d['rt'], 'depth': d['depth'],
+                           'rt_ids': d['draw_rts'], 'depth_id': d['depth_id'],
+                           'eid0': d['eid'], 'eid1': d['eid'],
                            'draws': 0, 'tris': 0, 'blend': 0, 'vp': d['vp'], 'srvs': set(), 'shaders': set(),
                            'drawids': []})
         p = passes[-1]
