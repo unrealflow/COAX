@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-23。目录按状态划分，126 篇文档：待实现 0 篇、已完成 105 篇、废弃 21 篇。
+> 最后整理：2026-12-23。目录按状态划分，127 篇文档：待实现 0 篇、已完成 106 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 0 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 105 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 106 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -28,10 +28,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（105）
+## 3. 已完成（106）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-23-vulkan-render-backend-evaluation.md` | Vulkan 渲染后端评估（`COAX_RENDER=vulkan`）：9 个探针场景 75 项断言全绿、布局树/样式转储与 ANGLE 完全一致、截图 MAE 0.0029–0.0314；采样 CPU 持平、线程 48 vs 173、GPU 3D 峰值 7% vs 2–3%；私有提交峰值 542–564 MB vs 428–433 MB、共享显存 67 MB vs 5 MB；`image-attach` 3/3 次 143–396 ms GC 暂停（ANGLE 3–9 ms）；结论：保持 ANGLE 默认，Vulkan 保留实验开关 | 已完成（2026-12-23 归档）：PerfProbe Vulkan r1–r3 vs ANGLE v2–v3；探针 ui-surface 30/30、a11y 11/11、md-cards 5/5、wallpaper 2/2、visual 1/1、selection 2/2、diff-5k 14/14、panes 6/6、keys 4/4；chat-column / agent-terminals / source-control 两侧同为 exit=2（脚本或夹具问题）；未验真实回合与 RenderDoc Vulkan 抓帧 |
 | `done/2026-12-23-gpu-render-perf-optimization.md` | GPU 渲染与性能优化收尾：Unreal Insights GPU 维度映射 + RenderDoc 离线解析 + PerfProbe / 进程采样；首帧 draw 100→22、字体逐键通知改批量、stream-append 批处理、MarkdownView 合并 token / 裁剪绘制 / 缓存、settings 延迟挂载、TurnHistory 基线不阻塞发送；默认渲染后端保持 ANGLE | 已完成（2026-12-23 归档）：`font-switch` actMs 1389.5→374.6、gt100 4→0；`stream-append` actMs 108.6→6.4；`code-block` allocMB 6.6→4.2；`diff-5k` ANGLE 14/14、software 12/14（DP1d / DP3 超阈值）；收尾 `privMB=410.4 wsMB=469.2 LOH=16.0 gcFrag=4.5 threads=173`；工具脚本入仓 `scripts/renderdoc/`；遗留见该文 §6 |
 | `done/2026-12-22-vendor-log-classification-and-session-info-wire-prefix.md` | vendor 日志标红与上下文窗口线名：vendor / permission 不再按类别标红，vendor 协议通知降为 debug，真实失败归 error；ACP 扩展方法补前导下划线（`_x.ai/session/info` 等） | 真实 grok 1.0.116 探测：`x.ai/session/info` 回 -32601 / `_x.ai/session/info` 返回 400k；`update_mcp_servers` 同样；build 0/0；单测 23/23；mock `context-window` 探针 ok=True |
 | `done/2026-12-22-turn-history-delta-snapshot.md` | 大仓库发送卡住根治：影子仓库只跟踪真实 git status 报告有变更的文本文件，干净仓库影子索引为空；写前内容与差异按 meta 的 gitHead / statuses 三方合并，恢复只改写差异路径并跳过 skipped；清理后 HEAD 回到 unborn，复用提交前校验存在性；删除全部旧影子仓库，不保留旧版兼容 | 实测真实 status 1.7 s / 110 B / 2 条（旧影子 status 12.8 s / 20 MB / 216k 条）；影子树首轮 2 个文件、回合后 3 个，objects 86 KB；`TurnHistoryServiceTests` 25/25；build 0/0；bugfix mock 回合产出 base/end 与 meta；真机 `-Live` 未验 |

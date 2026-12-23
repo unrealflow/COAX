@@ -148,6 +148,7 @@ Avalonia 的 Skia 渲染器负责把视觉树画进当前渲染目标；**带模
 
 ## 9. 常见疑问
 
+- **Vulkan 后端（`COAX_RENDER=vulkan`）**：走 `Avalonia.Vulkan`（`vulkan-1.dll`）的 Skia Vulkan 渲染，未注册 WinUIComposition，使用传统 swapchain / HWND 表面（见 §3.2）。同构建评估：功能探针全过、界面截图与 ANGLE 视觉一致、CPU 占用持平、线程数 48 vs 173；但私有提交峰值高约 110–139 MB（542–564 vs 428–433 MB）、共享显存 67 vs 5 MB，且 `image-attach` 出现 143–396 ms GC 暂停长帧。结论为保持 ANGLE 默认，Vulkan 保留为实验开关（详见 `docs/design/done/2026-12-23-vulkan-render-backend-evaluation.md`）。
 - **“ANGLE” 是什么？** 不是独立渲染器：它是把 OpenGL ES 调用翻译为 Direct3D 11 的层；COAX 默认让 Avalonia 的 GL 渲染走 ANGLE，从而落在 D3D11 与 NVIDIA 驱动上，抓帧看到的 API 是 D3D11。
 - **`RedirectionSurface` 等于软件渲染吗？** 不等。它只决定“窗口表面如何呈现”（经典 HWND 重定向位图 vs WinUI 合成表面）；ANGLE + RedirectionSurface 仍然用 GPU 绘制。
 - **软件光栅模式**：`COAX_RENDER=software` 时 Skia 在 CPU 上光栅化并走 `FramebufferManager`；GPU 占用为 0、线程数明显更少、同构建实测约省 95 MB 私有提交，但 `diff-5k` 滚动两项指标超阈值，因此保持为可选低内存模式，默认仍是 ANGLE（详见 `docs/design/done/2026-12-23-gpu-render-perf-optimization.md`）。
