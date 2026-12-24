@@ -1725,6 +1725,16 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             var offset = slice.OffsetOf(i);
             for (var r = Math.Max(from, firstKept); r < to; r++) scratch.Rows[r].SourceOffset = offset;
         }
+        // 这一页里的子代理旁观条目随行搬回真实会话：更早页的链接行点开仍能选中只读会话。
+        // 只搬行还在窗口里的条目；被丢掉的页头条目跟着 scratch 一起释放。
+        if (scratch.SubagentSpectators.Count > 0)
+        {
+            var kept = new HashSet<TranscriptRow>(rows);
+            foreach (var pair in scratch.SubagentSpectators)
+            {
+                if (kept.Contains(pair.Value.Row)) runtime.SubagentSpectators.TryAdd(pair.Key, pair.Value);
+            }
+        }
         runtime.TranscriptPageEnd = runtime.TranscriptCursor;
         runtime.TranscriptCursor = slice.OffsetOf(cut);
         var uiMs = uiWatch.Elapsed.TotalMilliseconds;

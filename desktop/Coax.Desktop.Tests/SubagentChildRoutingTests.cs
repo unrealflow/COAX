@@ -159,6 +159,50 @@ public sealed class SubagentChildRoutingTests
         }
     }
 
+    [Fact]
+    public async Task ViewModel_Spawn_Tool_Frame_Adds_No_Tool_Row_And_Live_Input_Comes_From_Child()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "coax-subspawn-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        MainWindowViewModel? vm = null;
+        await using var session = NewSession(dir);
+        try
+        {
+            var ui = new SynchronousUiDispatcher();
+            vm = new MainWindowViewModel(cwd: dir, ui: ui, scheduler: new ManualUiScheduler());
+            var runtime = new SessionRuntime(ui)
+            {
+                LocalId = "subagent-spawn",
+                Workspace = vm.State,
+                Session = session,
+            };
+            runtime.SetSessionId("parent-1");
+            SetSessionId(session, "parent-1");
+            vm.RegisterRuntime(vm.State, runtime);
+            vm.HookSession(runtime);
+
+            // spawn 工具帧只做识别：不建普通工具行，也不暂存 prompt（实时输入由子会话回显）。
+            vm.ApplyUpdate(runtime, GrokUpdate.Parse(SpawnToolFrame("call-spawn", "核对输入")));
+            Assert.Empty(runtime.Rows);
+            Assert.Empty(runtime.PendingSubagentSpawns);
+
+            session.OnNotification(GrokProtocol.SessionNotification, SpawnNote("sub-a", "child-a", "核对输入"));
+            var row = Assert.Single(runtime.Rows.OfType<ToolRow>());
+            Assert.True(row.IsSubagentLink);
+
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "user_message_chunk", "核对输入"));
+            var messages = runtime.SubagentSpectators["child-a"].Model.BuildMessages();
+            var input = Assert.Single(messages);
+            Assert.Equal("user", input.Role);
+            Assert.Equal("核对输入", input.Text);
+        }
+        finally
+        {
+            vm?.DetachSharedEvents();
+            try { Directory.Delete(dir, true); } catch (Exception) { /* 临时目录 */ }
+        }
+    }
+
     private static GrokSession NewSession(string dir) => new(new GrokSessionOptions
     {
         Cwd = dir,
@@ -200,6 +244,26 @@ public sealed class SubagentChildRoutingTests
             ["tool_call_count"] = 1,
             ["tokens_used"] = 1_000,
             ["output"] = output,
+        },
+    };
+
+    private static JsonObject SpawnToolFrame(string toolCallId, string description) => new()
+    {
+        ["sessionId"] = "parent-1",
+        ["update"] = new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call",
+            ["toolCallId"] = toolCallId,
+            ["title"] = "spawn_subagent",
+            ["rawInput"] = new JsonObject
+            {
+                ["description"] = description,
+                ["prompt"] = "子代理任务",
+            },
+            ["_meta"] = new JsonObject
+            {
+                ["x.ai/tool"] = new JsonObject { ["name"] = "spawn_subagent", ["kind"] = "task" },
+            },
         },
     };
 

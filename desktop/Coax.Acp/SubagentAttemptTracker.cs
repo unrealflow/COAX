@@ -85,6 +85,9 @@ public sealed class SubagentAttemptTracker
     public string? CurrentAttempt(string subagentId) =>
         _children.TryGetValue(subagentId, out var child) ? child.Current : null;
 
+    /// <summary>清空全部归并状态（换会话载入 / 释放行时，事件序号与 attempt 不再有跨会话含义）。</summary>
+    public void Reset() => _children.Clear();
+
     /// <summary>某个 attempt 的阶段（诊断 / 单测）。</summary>
     public SubagentAttemptPhase? PhaseOf(string subagentId, string attemptId)
     {

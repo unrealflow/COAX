@@ -22,6 +22,8 @@ public enum GrokUpdateKind
     AutoCompactCompleted,
     /// <summary>压缩检查点标记（checkpoint_id / checkpoint_file）：磁盘摘要的定位锚。</summary>
     CompactionCheckpoint,
+    /// <summary>子代理生命周期（<c>subagent_spawned</c> / <c>subagent_progress</c> / <c>subagent_finished</c>）。</summary>
+    SubagentLifecycle,
 }
 
 /// <summary>
@@ -59,7 +61,8 @@ public sealed record GrokUpdate(
     IReadOnlyList<JsonObject> Commands,
     JsonObject Payload,
     JsonObject Meta,
-    GrokCompaction? Compaction = null)
+    GrokCompaction? Compaction = null,
+    SubagentEvent? Subagent = null)
 {
     public static GrokUpdate Parse(JsonObject parameters)
     {
@@ -110,7 +113,12 @@ public sealed record GrokUpdate(
         }
 
         GrokCompaction? compaction = null;
-        var kind = ToKind(raw);
+        // 子代理生命周期走在会话更新通道（磁盘档案实测方法名为 `_x.ai/session/update`）：
+        // 归一成事件后交给会话层，历史回放才能重建链接行与旁观条目。
+        SubagentEvent? subagent = raw is "subagent_spawned" or "subagent_progress" or "subagent_finished"
+            ? SubagentEvent.Parse(parameters)
+            : null;
+        var kind = subagent is not null ? GrokUpdateKind.SubagentLifecycle : ToKind(raw);
         if (kind is GrokUpdateKind.AutoCompactCompleted or GrokUpdateKind.CompactionCheckpoint)
         {
             compaction = new GrokCompaction(
@@ -122,7 +130,7 @@ public sealed record GrokUpdate(
                 update);
         }
 
-        return new GrokUpdate(kind, raw, sessionId, text, tool, commands, update, meta, compaction);
+        return new GrokUpdate(kind, raw, sessionId, text, tool, commands, update, meta, compaction, subagent);
     }
 
     public static GrokUpdateKind ToKind(string raw) => raw switch

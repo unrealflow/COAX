@@ -106,8 +106,8 @@ public sealed class SubagentTimelineModel
     private string _progress = "";
     private string _result = "";
 
-    /// <summary>子代理的原始任务描述（spawn 通知里的 description）。</summary>
-    public string Description { get; set; } = "";
+    /// <summary>子代理的原始任务描述（spawn 通知 / spawn 工具帧里的 description）。</summary>
+    public string Description { get; private set; } = "";
 
     /// <summary>子代理类型（general-purpose / explore …）。</summary>
     public string SubagentType { get; set; } = "";
@@ -124,6 +124,16 @@ public sealed class SubagentTimelineModel
     public int Revision { get; private set; }
 
     public bool AppendInput(string? chunk) => AppendText(SubagentTimelineKind.Input, chunk);
+
+    /// <summary>补写 / 修正描述；有变化才自增 <see cref="Revision"/>，旁观列表标签随之重建。</summary>
+    public bool SetDescription(string? text)
+    {
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.Length == 0 || string.Equals(trimmed, Description, StringComparison.Ordinal)) return false;
+        Description = trimmed;
+        Revision++;
+        return true;
+    }
 
     public bool AppendThought(string? chunk) => AppendText(SubagentTimelineKind.Thought, chunk);
 

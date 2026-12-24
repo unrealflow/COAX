@@ -141,6 +141,21 @@ public sealed class SubagentTimelineTests
         Assert.Equal("Subagent", SubagentTimelineModel.LabelOf(null, null));
     }
 
+    [Fact]
+    public void Description_Update_Bumps_Revision_Only_On_Change()
+    {
+        var model = new SubagentTimelineModel();
+        Assert.True(model.SetDescription("核对折叠预览"));
+        Assert.Equal("核对折叠预览", model.Description);
+        var revision = model.Revision;
+        // 同值 / 空值不推进：旁观列表不因重复的 spawn 帧反复重建。
+        Assert.False(model.SetDescription(" 核对折叠预览 "));
+        Assert.False(model.SetDescription(null));
+        Assert.Equal(revision, model.Revision);
+        Assert.True(model.SetDescription("旁观会话实测"));
+        Assert.Equal(revision + 1, model.Revision);
+    }
+
     private static GrokToolCall ToolCall(string id, string? name, string? kind, string? status, string? path) =>
         new(id, name, kind, status, name, null, path, new JsonObject());
 

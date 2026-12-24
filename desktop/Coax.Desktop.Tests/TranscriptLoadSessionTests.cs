@@ -140,6 +140,77 @@ public sealed class TranscriptLoadSessionTests
         }
     }
 
+    [Fact]
+    public async Task LoadAsync_Rebuilds_Subagent_Link_And_Spectator_Input_From_Archive()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "coax-load-subagent-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        MainWindowViewModel? vm = null;
+        GrokSession? session = null;
+        try
+        {
+            var ui = new SynchronousUiDispatcher();
+            var workScheduler = new UiWorkScheduler(ui);
+            vm = new MainWindowViewModel(cwd: dir, ui: ui, scheduler: new ManualUiScheduler());
+            var home = Path.Combine(dir, "home");
+            WriteSubagentFixture(home, vm.Cwd, TargetSessionId);
+            var previousHome = GrokSessionDisk.HomeOverride;
+            GrokSessionDisk.HomeOverride = home;
+            try
+            {
+                var duplex = new FakeDuplex { Responder = req => Response(req) };
+                session = CreateWiredSession(vm.Cwd, duplex, OldSessionId);
+                await duplex.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                var runtime = new SessionRuntime(ui)
+                {
+                    LocalId = "replay-subagent",
+                    Session = session,
+                };
+                runtime.SetSessionId(OldSessionId);
+                vm.RegisterRuntime(vm.State, runtime);
+                runtime.Controller = new SessionController(runtime, vm.SessionHost, ui, workScheduler);
+
+                await runtime.Controller.LoadAsync(TargetSessionId, "历史会话", replay: true)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.DoesNotContain(runtime.Rows, row => row is ErrorRow);
+                // spawn 工具帧不再落地成普通工具行：主会话流里只有子代理链接行。
+                Assert.DoesNotContain(runtime.Rows.OfType<ToolRow>(), row => row.Name == "spawn_subagent");
+                var subagentRow = Assert.Single(runtime.Rows.OfType<ToolRow>(), row => row.Verb == ToolVerb.Subagent);
+                Assert.True(subagentRow.IsSubagentLink);
+                Assert.Empty(runtime.PendingSubagentSpawns);
+
+                Assert.True(runtime.SubagentSpectators.TryGetValue("child-hist", out var spectator));
+                var messages = spectator!.Model.BuildMessages();
+                Assert.Contains(messages, m => m.Role == "user" && m.Text.Contains("读一下 README", StringComparison.Ordinal));
+                Assert.Contains(messages, m => m.Text.StartsWith("**Result**", StringComparison.Ordinal)
+                                               && m.Text.Contains("历史结论", StringComparison.Ordinal));
+
+                // 工作台：历史会话的旁观条目可选中，主区按只读会话渲染。
+                vm.RefreshWorkersCommand.Execute(null);
+                var entry = Assert.Single(vm.Spectators);
+                vm.OpenWorkbenchSpectator(subagentRow);
+                Assert.Equal(entry.Id, vm.SelectedSpectatorId);
+                Assert.True(vm.SpectatorHeadVisible);
+                Assert.False(vm.WorkerComposerVisible);
+            }
+            finally
+            {
+                GrokSessionDisk.HomeOverride = previousHome;
+            }
+        }
+        finally
+        {
+            if (session is not null)
+            {
+                try { await session.DisposeAsync(); } catch (Exception) { /* 已停 */ }
+            }
+            vm?.DetachSharedEvents();
+            try { Directory.Delete(dir, true); } catch (Exception) { /* 临时目录 */ }
+        }
+    }
+
     private static GrokUpdate AssistantUpdate(string text, string sessionId) => GrokUpdate.Parse(new JsonObject
     {
         ["sessionId"] = sessionId,
@@ -180,6 +251,82 @@ public sealed class TranscriptLoadSessionTests
                 },
             }.ToJsonString()).Append('\n');
         }
+        File.WriteAllText(Path.Combine(sessionDir, "updates.jsonl"), sb.ToString(), new UTF8Encoding(false));
+    }
+
+    /// <summary>
+    /// 真实 Grok 档案的形状：spawn 工具帧走 <c>session/update</c>，子代理生命周期走
+    /// <c>_x.ai/session/update</c>，父子会话的正文都不在父档案里。
+    /// </summary>
+    private static void WriteSubagentFixture(string home, string cwd, string sessionId)
+    {
+        var sessionDir = Path.Combine(home, ".grok", "sessions",
+            GrokSessionDisk.GrokEncodeDirName(cwd), sessionId);
+        Directory.CreateDirectory(sessionDir);
+        File.WriteAllText(Path.Combine(sessionDir, "summary.json"), new JsonObject
+        {
+            ["info"] = new JsonObject { ["id"] = sessionId, ["cwd"] = cwd },
+            ["session_summary"] = "subagent-replay-test",
+            ["updated_at"] = "2026-12-24T00:00:00Z",
+            ["num_chat_messages"] = 1,
+        }.ToJsonString());
+
+        var sb = new StringBuilder();
+        void AddLine(string method, JsonObject update) => sb.Append(new JsonObject
+        {
+            ["timestamp"] = 1,
+            ["method"] = method,
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = sessionId,
+                ["update"] = update,
+            },
+        }.ToJsonString()).Append('\n');
+
+        AddLine("session/update", new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call",
+            ["toolCallId"] = "call_spawn_hist",
+            ["title"] = "spawn_subagent",
+            ["rawInput"] = new JsonObject
+            {
+                ["description"] = "历史子代理任务",
+                ["prompt"] = "读一下 README 并给出结论。",
+            },
+            ["_meta"] = new JsonObject
+            {
+                ["x.ai/tool"] = new JsonObject { ["name"] = "spawn_subagent", ["kind"] = "task" },
+            },
+        });
+        AddLine("_x.ai/session/update", new JsonObject
+        {
+            ["sessionUpdate"] = "subagent_spawned",
+            ["subagent_id"] = "sub-hist",
+            ["attempt_id"] = "att-hist",
+            ["parent_session_id"] = sessionId,
+            ["child_session_id"] = "child-hist",
+            ["subagent_type"] = "general-purpose",
+            ["description"] = "历史子代理任务",
+        });
+        AddLine("_x.ai/session/update", new JsonObject
+        {
+            ["sessionUpdate"] = "subagent_finished",
+            ["subagent_id"] = "sub-hist",
+            ["attempt_id"] = "att-hist",
+            ["parent_session_id"] = sessionId,
+            ["child_session_id"] = "child-hist",
+            ["status"] = "completed",
+            ["duration_ms"] = 9_003,
+            ["tool_calls"] = 3,
+            ["turns"] = 1,
+            ["tokens_used"] = 25_042,
+            ["output"] = "历史结论：README §1 是目录索引。",
+        });
+        AddLine("session/update", new JsonObject
+        {
+            ["sessionUpdate"] = "agent_message_chunk",
+            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "历史正文" },
+        });
         File.WriteAllText(Path.Combine(sessionDir, "updates.jsonl"), sb.ToString(), new UTF8Encoding(false));
     }
 

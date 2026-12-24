@@ -1051,7 +1051,7 @@ public sealed class SessionRuntime
             SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
             DisplayRows.Clear();
             ToolRows.Clear();
-            SubagentSpectators.Clear();
+            ClearSubagentState();
             ClearPendingAbsorbedRemovals();
             RowWindowStart = 0;
             RowWindowPinned = false;
@@ -1081,6 +1081,7 @@ public sealed class SessionRuntime
             TrimToCore(0, keepProtected: false);
             SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
             DisplayRows.Clear();
+            ClearSubagentState();
             ClearPendingAbsorbedRemovals();
             RowWindowStart = 0;
             // 唤醒时从源文件尾重读被释放的那一页：游标放到当前文件长度。
@@ -1193,6 +1194,23 @@ public sealed class SessionRuntime
 
     /// <summary>没有条目可落的子会话帧数（spawn 晚于子流 / 非本端发起的子代理；诊断用）。</summary>
     internal int SubagentFramesUnrouted { get; set; }
+
+    /// <summary>
+    /// 已到达、还没等到 <c>subagent_spawned</c> 的 spawn 工具帧（历史回放期）：prompt 暂存到
+    /// 旁观条目建立时再绑过去。实时会话的输入由子会话自己的 user_message_chunk 回显，不入这里。
+    /// </summary>
+    internal List<PendingSubagentSpawn> PendingSubagentSpawns { get; } = [];
+
+    /// <summary>
+    /// 换会话 / 释放行时清空子代理状态：attempt 归并、旁观条目与暂存 spawn 都按会话存活，
+    /// 留着会让同一条会话二次载入时的 spawn 被当成重复事件丢掉。
+    /// </summary>
+    internal void ClearSubagentState()
+    {
+        SubagentTracker.Reset();
+        SubagentSpectators.Clear();
+        PendingSubagentSpawns.Clear();
+    }
 
     public AssistantRow? AssistantRow { get; set; }
 
@@ -1473,7 +1491,8 @@ public sealed class SessionRuntime
         kind is GrokUpdateKind.UserMessageChunk
             or GrokUpdateKind.AgentMessageChunk or GrokUpdateKind.AgentThoughtChunk
             or GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate or GrokUpdateKind.Plan
-            or GrokUpdateKind.CompactionCheckpoint or GrokUpdateKind.AutoCompactCompleted;
+            or GrokUpdateKind.CompactionCheckpoint or GrokUpdateKind.AutoCompactCompleted
+            or GrokUpdateKind.SubagentLifecycle;
 
     /// <summary>
     /// 本会话自己的 auto-continue 续跑计数：归属会话而不是工作区 / 活动视图，
@@ -1785,4 +1804,7 @@ public sealed partial class SessionTabRow : ObservableObject
 
     partial void OnTitleChanged(string value) => Tip = value;
 }
+
+/// <summary>历史回放中已到达的 spawn 工具帧：prompt / description 等 <c>subagent_spawned</c> 再绑给旁观条目。</summary>
+internal sealed record PendingSubagentSpawn(string ToolCallId, string Prompt, string Description);
 

@@ -34,6 +34,11 @@ public partial class MainWindowViewModel
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         runtime.Rows.Clear();
         runtime.ToolRows.Clear();
+        // 子代理的 attempt 归并、旁观条目与暂存的 spawn 帧都按会话存活：同一条会话二次载入时
+        // 旧状态会把新的 spawn 当成重复事件丢掉，工作台也会列出上一条会话的旁观。
+        runtime.ClearSubagentState();
+        _dismissedSpectators.Clear();
+        if (SelectedSpectatorId is not null) SelectedSpectatorId = null;
         runtime.PlanEntries.Clear();
         runtime.PlanSummary = "";
         runtime.AssistantRow = null;
@@ -244,11 +249,22 @@ public partial class MainWindowViewModel
                 break;
 
             case GrokUpdateKind.ToolCall:
+                // spawn_subagent 只渲染子代理链接行（ChatACP 同口径）：这里收下 prompt，不再建普通工具行。
+                // 可见的 spawn 卡片是正文段边界，与 ChatACP 的 tool_call 分支一样先收束当前段。
+                if (CaptureSubagentSpawn(update, runtime))
+                {
+                    CloseSegmentCore(runtime);
+                    break;
+                }
                 UpsertTool(update, isUpdate: false, runtime);
                 break;
 
             case GrokUpdateKind.ToolCallUpdate:
-                UpsertTool(update, isUpdate: true, runtime);
+                if (!CaptureSubagentSpawn(update, runtime)) UpsertTool(update, isUpdate: true, runtime);
+                break;
+
+            case GrokUpdateKind.SubagentLifecycle:
+                if (update.Subagent is { } lifecycle) ApplySubagent(lifecycle, runtime);
                 break;
 
             case GrokUpdateKind.Plan:
@@ -456,6 +472,7 @@ public partial class MainWindowViewModel
         // C1：旁观条目按 child session id 绑定；进度计数与终态结论落进它自己的时间线。
         var spectator = BindSubagentSpectator(state, row, evt);
         if (spectator is null) return;
+        if (evt.Kind == SubagentEventKind.Spawned) BindSpawnInput(state, spectator, evt);
         if (evt.Kind == SubagentEventKind.Progress) spectator.Model.SetProgress(evt);
         if (evt.Kind == SubagentEventKind.Finished)
         {
@@ -475,17 +492,79 @@ public partial class MainWindowViewModel
         foreach (var candidate in state.SubagentSpectators.Values)
         {
             if (!ReferenceEquals(candidate.Row, row)) continue;
-            if (evt.Description is { Length: > 0 } description) candidate.Model.Description = description;
+            if (evt.Description is { Length: > 0 } description) candidate.Model.SetDescription(description);
             if (evt.SubagentType is { Length: > 0 } type) candidate.Model.SubagentType = type;
             return candidate;
         }
         var childSession = evt.ChildSessionId is { Length: > 0 } child ? child : evt.SubagentId;
         if (string.IsNullOrEmpty(childSession)) return null;
         var spectator = new SubagentSpectator(row, row.CallId, childSession);
-        spectator.Model.Description = row.SubagentDescription ?? "";
+        spectator.Model.SetDescription(row.SubagentDescription);
         spectator.Model.SubagentType = row.SubagentType ?? "";
         state.SubagentSpectators[childSession] = spectator;
         return spectator;
+    }
+
+    /// <summary>
+    /// spawn_subagent 的 tool_call / tool_call_update 只做子代理登记，不再生成普通工具行。
+    /// 历史回放没有子会话帧，<c>rawInput.prompt</c> 就是旁观时间线的唯一输入来源；
+    /// 实时会话的输入由子会话自己的 <c>user_message_chunk</c> 回显，这里只丢弃 spawn 行。
+    /// </summary>
+    /// <returns>true 表示这条更新已被 spawn 帧消费，调用方不再走 <c>UpsertTool</c>。</returns>
+    private bool CaptureSubagentSpawn(GrokUpdate update, SessionRuntime runtime)
+    {
+        if (!SubagentSpawnFrame.TryGetRequest(update.ToolCall, out var request)) return false;
+        if (!runtime.Replaying) return true;
+
+        // 生命周期先到（少见）：同名旁观条目已在，直接补输入，避免暂存悬空。
+        if (request.Description.Length > 0)
+        {
+            foreach (var spectator in runtime.SubagentSpectators.Values)
+            {
+                if (!string.Equals(spectator.Model.Description, request.Description, StringComparison.Ordinal))
+                    continue;
+                if (spectator.Model.AppendInput(request.Prompt)) ScheduleSpectatorRefresh(runtime);
+                return true;
+            }
+        }
+
+        var pending = runtime.PendingSubagentSpawns;
+        var index = pending.FindIndex(item =>
+            string.Equals(item.ToolCallId, request.ToolCallId, StringComparison.Ordinal));
+        var entry = new PendingSubagentSpawn(request.ToolCallId, request.Prompt, request.Description);
+        if (index >= 0) pending[index] = entry;
+        else pending.Add(entry);
+        // 并行子代理再多也不会超过这个量；超出只保留最近的，避免回放异常帧把列表撑大。
+        if (pending.Count > 16) pending.RemoveRange(0, pending.Count - 16);
+        return true;
+    }
+
+    /// <summary>spawn 通知到达：取出暂存的 spawn 帧，把 prompt / 描述绑进旁观条目。</summary>
+    private static void BindSpawnInput(SessionRuntime state, SubagentSpectator spectator, SubagentEvent evt)
+    {
+        var pending = TakePendingSpawn(state, evt);
+        if (pending is null) return;
+        if (pending.Description.Length > 0) spectator.Model.SetDescription(pending.Description);
+        spectator.Model.AppendInput(pending.Prompt);
+    }
+
+    /// <summary>
+    /// 取与这条 spawn 事件对应的暂存帧：描述相同者优先（并行子代理按描述区分），否则按到达顺序取最早一条。
+    /// </summary>
+    private static PendingSubagentSpawn? TakePendingSpawn(SessionRuntime state, SubagentEvent evt)
+    {
+        var pending = state.PendingSubagentSpawns;
+        if (pending.Count == 0) return null;
+        var index = 0;
+        if (evt.Description is { Length: > 0 } description)
+        {
+            var match = pending.FindIndex(item =>
+                string.Equals(item.Description, description, StringComparison.Ordinal));
+            if (match >= 0) index = match;
+        }
+        var entry = pending[index];
+        pending.RemoveAt(index);
+        return entry;
     }
 
     /// <summary>

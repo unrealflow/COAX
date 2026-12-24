@@ -146,18 +146,23 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 | 时间线 | `Coax.Acp.SubagentTimelineModel`：连续同类分片合并成一条、子工具按 `toolCallId` 原位更新、进度行插在结果前；`subagent_finished.output` 与最后一段正文相同（或以它为尾）时不再重复成「Result」（对齐 ChatACP `formatSubagentDetail` 的去重口径）；单段 64 000 字符（`SessionMemoryBudget.ToolBodyChars`）、旁观消息单条 50 000、子工具 128 条 / detail 200、条目与消息各 200 条上限 |
 | 旁观会话 | `SessionRuntime.SubagentSpectators`（child id → `SubagentSpectator`，绑定子代理工具行与时间线）；`RebuildSpectators` 把 worker 槽位旁观与主会话子代理合并成同一条列表，条目 id `spec_<工具行 id>`、标签 `Subagent · <描述>` |
 | 主会话流 | 子代理行改成只读链接行（`ToolRow.IsSubagentLink` + 链接图标）：正文不内联、不参与三态折叠；点击经 `OpenWorkbenchSpectator` 打开工作台页签并选中该条目（ChatACP `onOpenSubagent` 同一路径） |
+| spawn 工具帧 | `spawn_subagent` / `Task` 这类 spawn 调用的 `tool_call` / `tool_call_update` 只做子代理登记，不再生成普通工具行（`Coax.Acp.SubagentSpawnFrame`，对齐 ChatACP `isSubagentToolCall`；输出轮询 `get_command_or_subagent_output` / `TaskOutput` 仍走普通工具行）。实时与回放同一口径 |
+| 历史回放 | `updates.jsonl` 里子代理生命周期走 `_x.ai/session/update`（`subagent_spawned` / `subagent_progress` / `subagent_finished`）：`GrokUpdate.Parse` 归一成 `GrokUpdateKind.SubagentLifecycle` 并带 `SubagentEvent`，不再被 `Unknown` 过滤丢弃；会话层走同一 `SubagentAttemptTracker` / `ApplySubagentFrame`，重开后链接行与旁观条目都在。旁观 Input 取同回合 spawn 帧的 `rawInput.prompt`（回放期暂存到 `SessionRuntime.PendingSubagentSpawns`，spawn 到达时绑定；描述相同者优先，否则按到达顺序）；「显示更早」页里重建的旁观条目随行从临时运行时搬回真实会话（`SessionStreamViewModel.ApplyEarlierPage`） |
+| 载入重置 | `PrepareLoadState` 清空 attempt 归并 / 旁观条目 / 暂存 spawn 与工作台选中：同一条会话二次载入时新的 spawn 不会被当成重复事件丢掉 |
 | 主区 | 选中旁观条目时复用 worker 会话流模板（`SyncTranscript`）按到达顺序渲染；头部只显示标签 / 状态 / 只读徽章，composer 收起（`WorkerComposerVisible`） |
 | 移除 / 清空 | 主会话子代理条目可手动移除（同一工具行有新输出时按 revision 重新出现）；换会话 / 切工作区清空选中与移除记录；worker 槽位旁观属于进程池，不在这里删 |
 | A3 口径 | 解决帧仍先于一切；子会话帧在会话过滤之前分流，`SessionRouting` 的主会话矩阵不变（子会话 id 从不进主矩阵） |
 
-**验收**：`SubagentTimelineTests` 6 例（到达顺序与同种合并 / 上限 / 子工具原位更新 / detail 截断 / revision / 标签）；`SubagentChildRoutingTests` 2 例（网络层：spawn 前的子会话帧被丢弃、spawn 后只走 `ChildSessionUpdate` 且档案为空、父会话帧照常；视图模型：子会话帧后主会话行数不变、行无段不可折、旁观时间线六条有序、选中后主区只读渲染、点子代理行打开工作台页签并选中）。
+**验收**：`SubagentTimelineTests` 8 例（到达顺序与同种合并 / 上限 / 子工具原位更新 / detail 截断 / revision / 结果去重 / 标签 / 描述修订）；`SubagentSpawnFrameTests` 5 例（spawn 帧取 prompt / 状态帧的标题不是分类依据 / 轮询与普通工具不误判 / Task 标题与 subagent_type / 生命周期帧归一）；`SubagentChildRoutingTests` 3 例（网络层：spawn 前的子会话帧被丢弃、spawn 后只走 `ChildSessionUpdate` 且档案为空、父会话帧照常；视图模型：子会话帧后主会话行数不变、行无段不可折、旁观时间线六条有序、选中后主区只读渲染、点子代理行打开工作台页签并选中；实时 spawn 工具帧不建普通工具行、输入来自子会话回显）；`TranscriptLoadSessionTests` 新增回放用例（spawn 工具帧 + `_x.ai/session/update` 生命周期 → 一条链接行、旁观 Input 取 `rawInput.prompt`、Result 收尾、工作台可选中）。相关过滤（回放 / 压缩 / 子代理 / 休眠）**152 / 0**。
+
+- 历史回放对齐 ChatACP `ingestSubagentReplay`（`sessionController.ts:2725-2775`）：回放期不挂 child listener，时间线只有 Input + 进度 + Result；ChatACP 用 `isSubagentToolCall` + `peelSubagentMeta` 重建卡片，本实现同口径。
 
 - `build.ps1 -Dev -Fast`：0 warning / 0 error。
 - desktop 全量单测：**1529 / 0**。
 - `probe.ps1 shot fold`：`total=37 pass=36 fail=1`；`subagent.spectator id=spec_subagent:sub_parity_a#att-a1 ok=True label="Subagent · 核对折叠预览的视觉行预算" status=completed kinds=[message,thought,tool,message,message,message] input=12 thought=39 tool="read_file/completed" output=27 result=43 progress="时长 42s · 子工具 6 次 · 9,500 tokens · 回合 2" selected=True transcript=6 readOnly=True leaked=0 unrouted=0`。
 - 工作台视图（`probe.ps1 shot fold -Full`，产物 `artifacts/probe/c1-spectator-full/`）：`spectator.view selected=spec_… head=True composer=False rows=6 nav=4 scroll=432x761`；`spectator.panels … WorkerTranscriptScroll/TranscriptRow/items=6/panel=TranscriptVirtualizingPanel`（真实模板在跑）；截图 `76c-spectator.png` 目视核对：左栏「旁观 4」四条 `Subagent · …`，右栏头部「只读 + Subagent · 核对折叠预览的视觉行预算 + 完成 · 6 条消息 · 只读」，正文按 输入 → 思考 → read_file → 输出 → 进度 → Result 排列，底部无 composer。唯一红项 `thought.end.chase round=1` 在改动前基线（`git stash` 后同探针）同样红，属既有偶发。
 
-**已知限制**：子代理的流仍逐条 Post 到 UI（与通知同一路径），旁观列表按 100 ms 合批刷新；同一个 child session 的多个 attempt 共用一条旁观条目（新 attempt 接管，旧行保留自己的终态与标题）。
+**已知限制**：子代理的流仍逐条 Post 到 UI（与通知同一路径），旁观列表按 100 ms 合批刷新；同一个 child session 的多个 attempt 共用一条旁观条目（新 attempt 接管，旧行保留自己的终态与标题）。历史回放的子会话正文（思考 / 工具 / 正文）不在父档案里，时间线只有 Input + 进度 + Result；归档尾窗口若恰好从 spawn 工具帧与 `subagent_spawned` 之间截断，该 prompt 留在暂存里不显示（此前会显示成一条普通 spawn 工具行，属退化面）。实时会话的输入仍由子会话自己的 `user_message_chunk` 回显，spawn 帧的 prompt 只在回放期绑定，避免两份输入。
 
 ## 4. B 类：建议关闭
 
