@@ -433,6 +433,9 @@
                         <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
                                       IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
                                       PointerPressed="OnToolPathOpen" />
+                        <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconExternalLink}"
+                                      IsVisible="{Binding IsSubagentLink}"
+                                      ToolTip.Tip="在工作台打开该子代理的旁观会话" />
                         <ctl:CoaxIcon Grid.Column="2" Classes="chev"
                                       Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                                       IsVisible="{Binding ShowsChevron}" />
@@ -558,6 +561,10 @@
               <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
                             IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
                             PointerPressed="OnToolPathOpen" />
+              <!-- 子代理行是只读链接行：点这枚图标或表头都切到工作台的旁观会话。 -->
+              <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconExternalLink}"
+                            IsVisible="{Binding IsSubagentLink}"
+                            ToolTip.Tip="在工作台打开该子代理的旁观会话" />
               <ctl:CoaxIcon Grid.Column="2" Classes="chev"
                             Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                             IsVisible="{Binding ShowsChevron}" />

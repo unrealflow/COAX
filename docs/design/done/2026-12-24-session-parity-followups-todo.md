@@ -135,28 +135,29 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 
 - **结论**：用户 2026-12-24 确认补齐，实现见下。
 - **原状**：子会话自己的 `session/update` 被 `IsForeignSession` 丢弃（`GrokSession.cs`）；主会话只按 `SubagentLifecycle` 的 spawn / progress / finish 建一条工具行（`MainWindowViewModel.Session.cs`，文案见 `desktop/Coax.Acp/SubagentLifecycle.cs`），行内没有正文。
-- **ChatACP**：`src/acp-module/chat/sessionController.ts` 的 child listener 把子代理的 Input / Thought / Tools / Result 组织成卡片段（测试见 `src/__tests__/subagentCard.test.ts`）；段顺序 Input → Progress → Thought → Tools → Output → Result，子工具 detail 截 200 字符，flush 100 ms 合并。
+- **ChatACP**：主会话流里子代理只是一条只读链接行（`webview-ui/src/chat/components/Transcript.tsx` 的 `rec.variant === 'subagent'` → `chat.openSubagent(rec.id)`）；`src/acp-module/index.ts` 的 `onOpenSubagent` 把卡片 `upsertSpectator` 进 Workers 面板、`workerPanel.show()`、`focusSpectator(id)`；`spectatorStore.ts` 把时间线（input → thought → message → tool，进度行插在结果前）映射成只读消息，单条 50 000 字符、条目 200 条。
 
-**实现**（2026-12-24）
+**实现**（2026-12-24，按 ChatACP 工作台形态对齐）
 
 | 层 | 落点 |
 |---|---|
 | 登记 | `subagent_spawned` 的 `child_session_id`（缺省退回 `subagent_id`，与 ChatACP 同口径）写进 `GrokSessionState.RememberChildSession` / `KnowsChildSession`；通知先登记再按会话过滤 |
 | 路由 | `GrokSession.OnNotification` 在解决帧之后、外部会话过滤之前截获子会话帧：不写父档案、不触发主 `Update`、不做配置跟踪，只发 `ChildSessionUpdate(childSessionId, update)`；只放行输入 / 思考 / 正文 / 工具四类 |
-| 卡片 | `SessionRuntime.SubagentCards`（child id → `SubagentCardRow`）；`Coax.Acp.SubagentCardModel` 负责分组正文与上限，`SubagentCardRow` 把六个分组挂成 `ToolRow.Sections`（段只建一次、原地换正文） |
-| 上限 | 输入 / 思考 / 输出 / 结果各 64 000 字符（`SessionMemoryBudget.ToolBodyChars`），子工具 128 条、detail 200 字符；正文按 100 ms 物化，分组首次出现即时上图 |
-| 终态 | `SubagentEvent` 增 `Output`（`subagent_finished.output`，缺省读 `result`）→ 卡片「结果」段；progress / finished 的计数进「进度」段 |
-| 折叠 | `ToolRow.Sections` 变化重新通知 `HasSections` / `IsFoldable` / `ShowsChevron`，子代理行因此可展开；行被行预算裁掉时同步摘掉它的卡片 |
+| 时间线 | `Coax.Acp.SubagentTimelineModel`：连续同类分片合并成一条、子工具按 `toolCallId` 原位更新、进度行插在结果前；单段 64 000 字符（`SessionMemoryBudget.ToolBodyChars`）、旁观消息单条 50 000、子工具 128 条 / detail 200、条目与消息各 200 条上限 |
+| 旁观会话 | `SessionRuntime.SubagentSpectators`（child id → `SubagentSpectator`，绑定子代理工具行与时间线）；`RebuildSpectators` 把 worker 槽位旁观与主会话子代理合并成同一条列表，条目 id `spec_<工具行 id>`、标签 `Subagent · <描述>` |
+| 主会话流 | 子代理行改成只读链接行（`ToolRow.IsSubagentLink` + 链接图标）：正文不内联、不参与三态折叠；点击经 `OpenWorkbenchSpectator` 打开工作台页签并选中该条目（ChatACP `onOpenSubagent` 同一路径） |
+| 主区 | 选中旁观条目时复用 worker 会话流模板（`SyncTranscript`）按到达顺序渲染；头部只显示标签 / 状态 / 只读徽章，composer 收起（`WorkerComposerVisible`） |
+| 移除 / 清空 | 主会话子代理条目可手动移除（同一工具行有新输出时按 revision 重新出现）；换会话 / 切工作区清空选中与移除记录；worker 槽位旁观属于进程池，不在这里删 |
 | A3 口径 | 解决帧仍先于一切；子会话帧在会话过滤之前分流，`SessionRouting` 的主会话矩阵不变（子会话 id 从不进主矩阵） |
 
-**验收**：`SubagentCardModelTests` 5 例（段顺序 / 上限 / 子工具原位更新 / detail 截断 / 脏标记）；`SubagentChildRoutingTests` 2 例（网络层：spawn 前的子会话帧被丢弃、spawn 后只走 `ChildSessionUpdate` 且档案为空、父会话帧照常；视图模型：子会话帧后主会话行数不变、卡片六段齐全、可折叠）。mock 的 `fold` 剧本在 `mock-child-a` / `mock-child-b` 的子会话通道推输入 / 思考 / 子工具 / 正文，探针新增 `subagent.card ok=...`（含 `leaked` / `unrouted` 读数）。
+**验收**：`SubagentTimelineTests` 6 例（到达顺序与同种合并 / 上限 / 子工具原位更新 / detail 截断 / revision / 标签）；`SubagentChildRoutingTests` 2 例（网络层：spawn 前的子会话帧被丢弃、spawn 后只走 `ChildSessionUpdate` 且档案为空、父会话帧照常；视图模型：子会话帧后主会话行数不变、行无段不可折、旁观时间线六条有序、选中后主区只读渲染、点子代理行打开工作台页签并选中）。
 
 - `build.ps1 -Dev -Fast`：0 warning / 0 error。
-- desktop 全量单测：**1528 / 0**（原 1521 + 本轮 7 例）。
-- `probe.ps1 shot fold`：`total=37 pass=36 fail=1`；`subagent.card child=mock-child-a ok=True sections=[输入,进度,思考,子工具,输出,结果] input=12 thought=39 tools=58 output=27 result=31 progress="时长 42s · 子工具 6 次 · 9,500 tokens · 回合 2" leaked=0 unrouted=0`。唯一红项 `thought.end.chase round=1` 在改动前的基线（`git stash` 后同探针）同样红（`remainingAtMark=0` / `reclaimed=False`），属既有偶发。
-- 子代理行带正文后可折叠，全展开态下「正在运行 N 个子任务」组头按归一规则解散；`fold` 探针在 `batch=<none>` 时先 `SetAllFolds(false)` 重新成组再走「点组头」路径（记为 `batch.recovered=CollapseAll`），保住 `batch.*` / `76b-read-*` / `anchor.following.batch` 这几段覆盖。
+- desktop 全量单测：**1529 / 0**。
+- `probe.ps1 shot fold`：`total=37 pass=36 fail=1`；`subagent.spectator id=spec_subagent:sub_parity_a#att-a1 ok=True label="Subagent · 核对折叠预览的视觉行预算" status=completed kinds=[message,thought,tool,message,message,message] input=12 thought=39 tool="read_file/completed" output=27 result=43 progress="时长 42s · 子工具 6 次 · 9,500 tokens · 回合 2" selected=True transcript=6 readOnly=True leaked=0 unrouted=0`。
+- 工作台视图（`probe.ps1 shot fold -Full`，产物 `artifacts/probe/c1-spectator-full/`）：`spectator.view selected=spec_… head=True composer=False rows=6 nav=4 scroll=432x761`；`spectator.panels … WorkerTranscriptScroll/TranscriptRow/items=6/panel=TranscriptVirtualizingPanel`（真实模板在跑）；截图 `76c-spectator.png` 目视核对：左栏「旁观 4」四条 `Subagent · …`，右栏头部「只读 + Subagent · 核对折叠预览的视觉行预算 + 完成 · 6 条消息 · 只读」，正文按 输入 → 思考 → read_file → 输出 → 进度 → Result 排列，底部无 composer。唯一红项 `thought.end.chase round=1` 在改动前基线（`git stash` 后同探针）同样红，属既有偶发。
 
-**已知限制**：子会话帧走 UI 队列逐条 Post（与通知同一路径），未接队列合并；单张卡片正文合计上限约 4 × 64 000 字符 + 子工具列表。子代理行不再并入「正在运行 N 个子任务」组头——全展开时组头解散，收起全部后重新成组。
+**已知限制**：子代理的流仍逐条 Post 到 UI（与通知同一路径），旁观列表按 100 ms 合批刷新；同一个 child session 的多个 attempt 共用一条旁观条目（新 attempt 接管，旧行保留自己的终态与标题）。
 
 ## 4. B 类：建议关闭
 

@@ -2028,6 +2028,47 @@
                             </ItemsControl.ItemTemplate>
                           </ItemsControl>
 
+                          <!-- 旁观（ChatACP 工作台的 SubagentSection）：主会话子代理的只读会话，
+                               选中后主区显示它的时间线；条目与 worker 共用选中空间（都落到主区）。 -->
+                          <Grid Classes="sectionHead" ColumnDefinitions="Auto,Auto,*" Margin="8,10,8,7">
+                            <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="旁观"
+                                       ToolTip.Tip="子代理的只读镜像：不参与写盘与审批" />
+                            <TextBlock Grid.Column="1" Classes="sectionCount" Text="{Binding SpectatorSectionCount}" />
+                          </Grid>
+                          <TextBlock Classes="navEmpty" TextWrapping="Wrap"
+                                     Text="{Binding SpectatorEmptyText}"
+                                     IsVisible="{Binding !HasSpectators}" />
+                          <ItemsControl ItemsSource="{Binding Spectators}">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:SpectatorRow">
+                                <Button Classes="rowBtn navRow" HorizontalAlignment="Stretch"
+                                        Classes.selected="{Binding IsSelected}"
+                                        ToolTip.Tip="{Binding DetailText}"
+                                        Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).SelectSpectatorCommand}"
+                                        CommandParameter="{Binding}">
+                                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                                    <Panel Grid.Column="0" Width="30" Height="30" VerticalAlignment="Center">
+                                      <Border Classes="rowAvatar" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                        <TextBlock Text="S" />
+                                      </Border>
+                                      <Ellipse Classes="rowDot"
+                                               HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                               Classes.running="{Binding Running}"
+                                               Classes.err="{Binding Failed}"
+                                               Classes.done="{Binding Done}" />
+                                    </Panel>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceXs}">
+                                      <TextBlock Classes="rowName" Text="{Binding Label}" />
+                                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}">
+                                        <TextBlock Grid.Column="0" Classes="rowSub" Text="{Binding MetaText}" />
+                                      </Grid>
+                                    </StackPanel>
+                                  </Grid>
+                                </Button>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+
                           <!-- nx `.section-head`：`Workflows` + 计数 + 右端一枚刷新键。 -->
                           <Grid Classes="sectionHead" ColumnDefinitions="Auto,Auto,*,Auto" Margin="8,10,8,7">
                             <TextBlock Grid.Column="0" Classes="sectionHeadTitle" Text="Workflows" />
@@ -2164,6 +2205,29 @@
                         </StackPanel>
                       </Border>
 
+                      <!-- 旁观会话头（ChatACP SpectatorView 的 label / 状态 / 移除）：只读，
+                           不显示 worker 的职责、模型与通知设置，也不挂 composer。 -->
+                      <Border Grid.Row="0" Classes="workerHead" IsVisible="{Binding SpectatorHeadVisible}" ZIndex="30">
+                        <StackPanel Classes="workerHeadBody">
+                        <Grid Classes="chRow1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
+                          <Border Grid.Column="0" Classes="rwBadge readOnly" VerticalAlignment="Center"
+                                  ToolTip.Tip="子代理只读镜像：不参与写盘与审批">
+                            <TextBlock Text="只读" />
+                          </Border>
+                          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="{StaticResource CoaxSpaceXs}">
+                            <TextBlock Classes="runName" Text="{Binding SpectatorHeadLabel}" />
+                            <TextBlock Classes="rowSub" Text="{Binding SpectatorHeadMeta}" />
+                          </StackPanel>
+                          <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="从旁观列表移除（子代理再有输出时会重新出现）"
+                                  IsVisible="{Binding SelectedSpectator.CanDismiss}"
+                                  Command="{Binding DismissSpectatorCommand}"
+                                  CommandParameter="{Binding SelectedSpectator}">
+                            <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconX}" />
+                          </Button>
+                        </Grid>
+                        </StackPanel>
+                      </Border>
+
                       <!-- `.transcript-wrap > .transcript`：撑满剩余高度、自滚动；行模板与主会话共用
                            （App.axaml 的 Application.DataTemplates）。 -->
                       <Border Grid.Row="1" Margin="14,0,14,0" Classes="workerTranscript">
@@ -2223,45 +2287,6 @@
                           <Border Classes="emptyKbd"><TextBlock Text="Shift+Enter" /></Border>
                           <TextBlock Classes="emptyKeyHint" Text="换行" />
                         </StackPanel>
-                        <!-- 旁观：子代理只读镜像（原工作台页签，未选 worker 时在这里可见）。 -->
-                        <Border Margin="0,16,0,0" Padding="10,8" MaxWidth="560"
-                                Background="{DynamicResource CoaxFg03}" BorderBrush="{DynamicResource CoaxLine80}"
-                                BorderThickness="1" CornerRadius="{StaticResource CoaxRadiusSm}"
-                                IsVisible="{Binding !WorkerHeadVisible}">
-                          <StackPanel Spacing="4">
-                            <Grid ColumnDefinitions="*,Auto">
-                              <TextBlock Grid.Column="0" Classes="fieldLabel" Text="旁观" />
-                              <TextBlock Grid.Column="1" Classes="fieldDesc"
-                                         Text="{Binding Spectators.Count, StringFormat='{}{0} 条'}" />
-                            </Grid>
-                            <TextBlock Classes="fieldDesc" Text="子代理只读镜像；只读、不参与写盘与审批。" />
-                            <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto">
-                              <ItemsControl ItemsSource="{Binding Spectators}">
-                                <ItemsControl.ItemTemplate>
-                                  <DataTemplate x:DataType="vm:SpectatorRow">
-                                    <Border Classes="changeRow" Margin="0,0,0,4">
-                                      <StackPanel>
-                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold"
-                                                   FontSize="{DynamicResource CoaxFsChrome}" />
-                                        <TextBlock Classes="fieldDesc" Text="{Binding MetaText}" />
-                                        <ItemsControl ItemsSource="{Binding Messages}">
-                                          <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="system:String">
-                                              <TextBlock Classes="mono" FontSize="{DynamicResource CoaxFsMonoSmall}" Text="{Binding}"
-                                                         TextWrapping="Wrap" Margin="0,1" />
-                                            </DataTemplate>
-                                          </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                      </StackPanel>
-                                    </Border>
-                                  </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                              </ItemsControl>
-                            </ScrollViewer>
-                            <TextBlock Classes="fieldDesc" IsVisible="{Binding !Spectators.Count}"
-                                       Text="（暂无旁观流 · worker 回合开始时出现）" />
-                          </StackPanel>
-                        </Border>
                       </StackPanel>
 
                       <!-- 与主输入卡同一几何：nx 的 `.composer{padding:4px 16px 18px}` 与
@@ -2269,10 +2294,12 @@
                            只有工具栏里的选择器内容不同。因此外边距、最大宽、居中、圆角都必须同值。 -->
                       <ctl:BackdropGlass x:Name="WorkerComposerGlass" Classes="backdropGlass" Grid.Row="2" CornerRadius="{StaticResource CoaxRadiusXl}" Margin="16,4,16,18"
                                          MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center"
+                                         IsVisible="{Binding WorkerComposerVisible}"
                                          LayerName="MainWallpaperLayer" Image="{Binding WorkersWallpaper}"
                                          MasterBrush="{Binding WorkersWallpaperBrush}" BaseBrush="{DynamicResource CoaxBg}"
                                          ArtOpacity="{Binding WorkersWallpaperOpacity}" BlurRadius="{Binding ChromeBlur}" />
                       <Border Grid.Row="2" x:Name="WorkerComposerShell" Classes="composerShell" Margin="16,4,16,18"
+                              IsVisible="{Binding WorkerComposerVisible}"
                               MaxWidth="{DynamicResource CoaxComposerMaxWidth}" HorizontalAlignment="Center">
                         <Panel>
                         <DockPanel>

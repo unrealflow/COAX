@@ -1884,10 +1884,6 @@ public sealed partial class ToolRow : TranscriptRow
         // 段只在展开时渲染：展开后才解码缩略图；展开态新增的段同样补一次。
         Sections.CollectionChanged += (_, e) =>
         {
-            // 段是流式追加的（子代理卡片 C1）：新增段后要让 chevron / 可折叠性重读一次。
-            OnPropertyChanged(nameof(HasSections));
-            OnPropertyChanged(nameof(IsFoldable));
-            OnPropertyChanged(nameof(ShowsChevron));
             if (!IsExpanded || e.NewItems is not { } added) return;
             foreach (ToolSection section in added) section.EnsureThumbnail();
         };
@@ -2423,6 +2419,12 @@ public sealed partial class ToolRow : TranscriptRow
 
     /// <summary>nx 只在可展开的工具行上画 chevron；整行开 Diff 的行没有折叠箭头。</summary>
     public bool ShowsChevron => IsFoldable && !IsOpenActionRow;
+
+    /// <summary>
+    /// 子代理行是「打开工作台旁观」的链接行（ChatACP 的 <c>tool-row--subagent</c>）：
+    /// 表头点击切到只读会话，正文不内联，也不参与三态折叠。
+    /// </summary>
+    public bool IsSubagentLink => Verb == ToolVerb.Subagent;
 
     /// <summary>路径行被点击（nx 的 <c>Re.openFile</c> / <c>Re.openDiff</c>），由宿主决定开哪个面。</summary>
     public event Action<ToolRow>? Activated;

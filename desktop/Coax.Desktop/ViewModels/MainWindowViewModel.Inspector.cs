@@ -65,9 +65,11 @@ public partial class MainWindowViewModel
         Workers.Clear();
         Workflows.Clear();
         Spectators.Clear();
+        _dismissedSpectators.Clear();
         // 空工作区没有通道行可点：上一块工作区的报文桶一并丢掉（归档文件仍在盘上）。
         Inspector.Reset();
         // 选中项置空会顺带清掉会话标签 / 转录 / 编排下拉（它们在选中项为空时提前返回）。
+        SelectedSpectatorId = null;
         SelectedWorker = null;
         SelectedWorkflow = null;
         OnPropertyChanged(nameof(WorkerSummaryText));

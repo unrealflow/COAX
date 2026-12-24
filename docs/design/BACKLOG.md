@@ -205,7 +205,7 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | A1 | auto-continue 判定改读回合末权威正文（`TurnAssistant` 一次性快照），不再依赖仅 ≤64 000 字符写回的 `TurnAssistantText` | 已完成（2026-12-24）：`SessionController` 在 UI 线程取 `runtime.TurnAssistant.ToString()`，`DecideAutoContinue` 增 `turnText` 参数；`AutoContinue_Decision_Uses_Full_Turn_Buffer` |
 | A2 | worker 多会话连接的模式 / 配置项按 `sessionId` 分桶，修后台标签覆盖前台显示 | 已完成（2026-12-24）：`GrokSessionState` 增 `_configBySession` 快照、`ModeIdForSession` / `ConfigOptionsForSession`；`WorkerPool` 按 slot 会话取值；`SessionConfigRoutingTests` |
 | A3 | `interaction_resolved` 提到会话过滤之前，并按同一规则过滤反向权限请求 | 已完成（2026-12-24）：解决帧先于过滤（`B4dGrokSplitTests`）；请求侧经 ChatACP `requestPermission` 核对同为不过滤，不新增过滤 |
-| C1 | 子代理时间线（ChatACP child listener 卡片）是否补齐 | 已完成（2026-12-24，用户确认补齐）：spawn 登记 `child_session_id`，子会话帧改走 `GrokSession.ChildSessionUpdate` 并按 id 只进 `SessionRuntime.SubagentCards` 的卡片段（输入 / 进度 / 思考 / 子工具 / 输出 / 结果），父档案与主会话流不落；`SubagentCardModelTests` 5 例、`SubagentChildRoutingTests` 2 例、desktop 全量单测 1528 / 0；mock `fold` 探针 `subagent.card ok=True`（`leaked=0` / `unrouted=0`），`probe fold total=37 pass=36 fail=1`（唯一红项 `thought.end.chase round=1` 在改动前基线上同样红，属既有偶发） |
+| C1 | 子代理时间线（ChatACP child listener 卡片）是否补齐 | 已完成（2026-12-24，用户确认补齐并按 ChatACP 形态对齐）：spawn 登记 `child_session_id`，子会话帧只进 `SessionRuntime.SubagentSpectators` 的时间线；主会话流里子代理行是只读链接行，点开在工作台「旁观」里以只读会话列时间线（输入 / 思考 / 子工具 / 正文 / 进度 / 结果），父档案与主会话流不落；`SubagentTimelineTests` 6 例、`SubagentChildRoutingTests` 2 例、desktop 全量单测 1529 / 0；mock `fold` 探针 `subagent.spectator ok=True`（`leaked=0` / `unrouted=0`）、`spectator.view rows=6 nav=4` |
 
 ### 2.20.1 已关闭（复核不成立）
 

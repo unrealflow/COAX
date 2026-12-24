@@ -332,6 +332,74 @@ public partial class MainWindowViewModel
 
     public ObservableCollection<SpectatorRow> Spectators { get; } = [];
 
+    /// <summary>工作台「旁观」选中项（条目 id：<c>spec_</c> + 子代理行 id）。</summary>
+    [ObservableProperty]
+    private string? _selectedSpectatorId;
+
+    public SpectatorRow? SelectedSpectator => SelectedSpectatorId is { Length: > 0 } id
+        ? Spectators.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal))
+        : null;
+
+    public bool SpectatorHeadVisible => SelectedSpectator is not null;
+
+    public string SpectatorHeadLabel => SelectedSpectator?.Label ?? "";
+
+    public string SpectatorHeadMeta => SelectedSpectator is { } spectator
+        ? $"{spectator.StatusText} · {spectator.Messages.Count} 条消息 · 只读"
+        : "";
+
+    public bool HasSpectators => Spectators.Count > 0;
+
+    public string SpectatorSectionCount => Spectators.Count > 0 ? Spectators.Count.ToString() : "";
+
+    public string SpectatorEmptyText => "暂无旁观（主会话派发子代理时出现）";
+
+    /// <summary>已移除的旁观条目（工具行 id → 移除时的 revision；有新增内容会重新出现）。</summary>
+    private readonly Dictionary<string, int> _dismissedSpectators = new(StringComparer.Ordinal);
+
+    private bool _spectatorRefreshPending;
+    private long _spectatorRefreshDueAt;
+
+    partial void OnSelectedSpectatorIdChanged(string? value)
+    {
+        foreach (var row in Spectators)
+        {
+            row.IsSelected = value is { Length: > 0 } && string.Equals(row.Id, value, StringComparison.Ordinal);
+        }
+        OnPropertyChanged(nameof(SelectedSpectator));
+        OnPropertyChanged(nameof(SpectatorHeadVisible));
+        OnPropertyChanged(nameof(SpectatorHeadLabel));
+        OnPropertyChanged(nameof(SpectatorHeadMeta));
+        OnPropertyChanged(nameof(WorkerComposerVisible));
+        OnPropertyChanged(nameof(WorkerTranscriptEmptyText));
+        OnPropertyChanged(nameof(WorkerEmptyBody));
+        RefreshWorkerTranscript();
+    }
+
+    /// <summary>切到某个旁观会话（工作台左栏点击 / 主会话子代理行点击共用）。</summary>
+    [RelayCommand]
+    private void SelectSpectator(SpectatorRow? row)
+    {
+        if (row is null) return;
+        WorkflowMainMode = false;
+        // 先离开 worker 视图（会重置会话流），再切到旁观条目，避免多走一次 worker 分支的重建。
+        if (SelectedWorker is not null) SelectedWorker = null;
+        SelectedSpectatorId = row.Id;
+    }
+
+    /// <summary>把条目从「旁观」列表里移除；子代理再有新内容（revision 前进）时重新出现。</summary>
+    [RelayCommand]
+    private void DismissSpectator(SpectatorRow? row)
+    {
+        if (row is null) return;
+        var entry = _activeSession?.SubagentSpectators.Values.FirstOrDefault(s =>
+            string.Equals(s.ToolLineId, row.ToolLineId, StringComparison.Ordinal));
+        if (entry is null) return;
+        _dismissedSpectators[entry.ToolLineId] = entry.Model.Revision;
+        if (string.Equals(SelectedSpectatorId, row.Id, StringComparison.Ordinal)) SelectedSpectatorId = null;
+        RefreshWorkers();
+    }
+
     /// <summary>duty 药丸（Core 的四固定职责；文案取 nx `nk` 短表、提示取 `WorkerDutyInfo.Summary`）。</summary>
     public ObservableCollection<DutyPillRow> DutyOptions { get; } =
         [.. ChatACP.WorkerServer.Core.Workers.WorkerDuty.ListDutyPresets().Select(d => new DutyPillRow(d))];
@@ -468,9 +536,11 @@ public partial class MainWindowViewModel
 
     /// <summary>worker 空态的正文：没选 worker 时是 `.empty-state--workers > .empty-hint` 原文，
     /// 选中但没消息时是 `.worker-empty > .empty-body`（nx 原文）。</summary>
-    public string WorkerEmptyBody => SelectedWorker is null
-        ? "左侧列表 · 新建 worker / 打开 workflow 脚本"
-        : $"与「{SelectedWorker.Label}」直接对话，由它执行并汇报";
+    public string WorkerEmptyBody => SelectedWorker is not null
+        ? $"与「{SelectedWorker.Label}」直接对话，由它执行并汇报"
+        : SelectedSpectator is not null
+            ? "只读旁观：子代理的输入 / 思考 / 工具 / 输出按到达顺序列出，不写盘、不审批"
+            : "左侧列表 · 新建 worker / 打开 workflow 脚本";
 
     /// <summary>worker 空态的建议 chip（nx `sk`：填进输入框，由用户决定是否发送）。</summary>
     public IReadOnlyList<string> WorkerEmptySuggestions { get; } =
@@ -852,9 +922,14 @@ public partial class MainWindowViewModel
     public bool HasWorkerTranscript => WorkerTranscript.Count > 0;
 
     /// <summary>空态文案（nx `.empty-state` 的 worker 变体）。</summary>
-    public string WorkerTranscriptEmptyText => SelectedWorker is null
-        ? "选择或创建一个 Worker"
-        : "开始对话";
+    public string WorkerTranscriptEmptyText => SelectedWorker is not null
+        ? "开始对话"
+        : SelectedSpectator is not null
+            ? "子代理还没有输出"
+            : "选择或创建一个 Worker";
+
+    /// <summary>只读旁观时收起 worker composer：子代理不接受面板输入。</summary>
+    public bool WorkerComposerVisible => SelectedWorker is not null;
 
     /// <summary>当前 transcript 属于哪个 worker 的哪个会话，用于判断要不要整体重建。</summary>
     private string _workerTranscriptOwner = "";
@@ -864,7 +939,7 @@ public partial class MainWindowViewModel
     private readonly Dictionary<string, TranscriptRow> _workerTranscriptRows = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// 同步右栏 worker 会话流：换 worker / 换焦点会话时整体重建，否则按记录 id 增量更新
+    /// 同步右栏会话流：换 worker / 换焦点会话 / 换旁观条目时整体重建，否则按记录 id 增量更新
     /// （保住工具行的展开态与滚动位置，对齐 nx 的流式追加）。
     /// </summary>
     private void RefreshWorkerTranscript()
@@ -872,15 +947,35 @@ public partial class MainWindowViewModel
         var selected = SelectedWorker;
         if (selected is null)
         {
-            ResetWorkerTranscript();
+            if (SelectedSpectator is not null) RefreshSpectatorTranscript();
+            else ResetWorkerTranscript();
             return;
         }
 
         var localId = _workers.ActiveSessionLocalId(selected.Id) ?? "";
-        var messages = _workers.Messages(selected.Id, localId);
-        if (_workerTranscriptOwner != selected.Id || _workerTranscriptLocalId != localId)
+        SyncTranscript(_workers.Messages(selected.Id, localId), selected.Id, localId, selected.Cwd ?? Cwd);
+    }
+
+    /// <summary>旁观条目的会话流：同一份只读消息列表按 id 增量映射成行（与 worker 会话流共用模板）。</summary>
+    private void RefreshSpectatorTranscript()
+    {
+        if (SelectedSpectator is not { } spectator)
         {
-            _workerTranscriptOwner = selected.Id;
+            ResetWorkerTranscript();
+            return;
+        }
+        SyncTranscript(spectator.Messages, spectator.Id, "", Cwd);
+    }
+
+    private void SyncTranscript(
+        IReadOnlyList<ChatACP.WorkerServer.Core.WorkerMessageRecord> messages,
+        string owner,
+        string localId,
+        string cwd)
+    {
+        if (_workerTranscriptOwner != owner || _workerTranscriptLocalId != localId)
+        {
+            _workerTranscriptOwner = owner;
             _workerTranscriptLocalId = localId;
             _workerTranscriptRows.Clear();
             WorkerTranscript.Clear();
@@ -895,12 +990,12 @@ public partial class MainWindowViewModel
                 UpdateWorkerRow(existing, message);
                 continue;
             }
-            var row = ToTranscriptRow(message, selected.Cwd ?? Cwd);
+            var row = ToTranscriptRow(message, cwd);
             _workerTranscriptRows[message.Id] = row;
             WorkerTranscript.Add(row);
         }
 
-        // 记录被清掉（通道清空 / 回合回滚）时同步删行。
+        // 记录被清掉（通道清空 / 回合回滚 / 旁观条目刷新）时同步删行。
         if (_workerTranscriptRows.Count != seen.Count)
         {
             foreach (var stale in _workerTranscriptRows.Keys.Where(id => !seen.Contains(id)).ToList())
@@ -1242,6 +1337,8 @@ public partial class MainWindowViewModel
 
     partial void OnSelectedWorkerChanged(WorkerRow? value)
     {
+        // 选中 worker 即离开旁观视图（两者共用主区）。
+        if (value is not null && SelectedSpectatorId is not null) SelectedSpectatorId = null;
         RefreshWorkerSessionTabs();
         RefreshWorkerTranscript();
         OnPropertyChanged(nameof(SelectedWorkerAvatar));
@@ -1915,12 +2012,7 @@ public partial class MainWindowViewModel
         }
         if (selectedId is not null) SelectedWorker = Workers.FirstOrDefault(w => w.Id == selectedId);
 
-        Spectators.Clear();
-        foreach (var spectator in _workers.Spectators())
-        {
-            Spectators.Add(new SpectatorRow(spectator.Id, spectator.Label, spectator.Status, spectator.ToolLineId,
-                [.. spectator.Messages.TakeLast(12).Select(m => $"[{m.Kind}] {Truncate(m.Text, 160)}")]));
-        }
+        RebuildSpectators();
         OnPropertyChanged(nameof(WorkerSummaryText));
         OnPropertyChanged(nameof(WorkerSectionCount));
         OnPropertyChanged(nameof(HasWorkers));
@@ -1933,6 +2025,90 @@ public partial class MainWindowViewModel
         RefreshWorkerSessionTabs();
         RefreshWorkerTranscript();
         RebuildSnapshot();
+    }
+
+    /// <summary>
+    /// 重建「旁观」列表：worker 槽位的旁观条目 + 主会话子代理的时间线会话（C1）。
+    /// 条目 id 稳定（<c>spec_</c> + 工具行 id），选中态按 id 还原；只读、不计入 worker 上限。
+    /// </summary>
+    private void RebuildSpectators()
+    {
+        var selectedId = SelectedSpectatorId;
+        var rows = new List<SpectatorRow>();
+        foreach (var spectator in _workers.Spectators()) rows.Add(new SpectatorRow(spectator));
+        foreach (var spectator in PrimarySpectatorSnapshots()) rows.Add(new SpectatorRow(spectator, canDismiss: true));
+        Spectators.Clear();
+        foreach (var row in rows)
+        {
+            row.IsSelected = selectedId is { Length: > 0 } && string.Equals(row.Id, selectedId, StringComparison.Ordinal);
+            Spectators.Add(row);
+        }
+        if (selectedId is { Length: > 0 } && SelectedSpectator is null) SelectedSpectatorId = null;
+        OnPropertyChanged(nameof(HasSpectators));
+        OnPropertyChanged(nameof(SpectatorSectionCount));
+        OnPropertyChanged(nameof(SelectedSpectator));
+        OnPropertyChanged(nameof(SpectatorHeadLabel));
+        OnPropertyChanged(nameof(SpectatorHeadMeta));
+        OnPropertyChanged(nameof(SpectatorHeadVisible));
+    }
+
+    /// <summary>主会话（当前工作区）里子代理的旁观快照；与 worker 槽位旁观合并在同一个列表里。</summary>
+    private IEnumerable<SubagentSpectatorUi> PrimarySpectatorSnapshots()
+    {
+        if (_activeSession is not { } session) yield break;
+        foreach (var entry in session.SubagentSpectators.Values)
+        {
+            // 手动移除过的条目在内容变化（revision 前进）后重新出现，与 ChatACP 的 upsert 同口径。
+            if (_dismissedSpectators.TryGetValue(entry.ToolLineId, out var dismissedAt)
+                && dismissedAt == entry.Model.Revision)
+            {
+                continue;
+            }
+            yield return entry.Snapshot();
+        }
+    }
+
+    /// <summary>
+    /// 子代理时间线变化 → 合并成 ≤100 ms 一次的工作台刷新（子会话的流按分片到达）。
+    /// 只刷新当前工作区的视图；后台工作区切回来时由 RefreshWorkers 重建。
+    /// </summary>
+    private void ScheduleSpectatorRefresh(SessionRuntime runtime)
+    {
+        if (!ReferenceEquals(runtime, _activeSession)) return;
+        if (_spectatorRefreshPending) return;
+        _spectatorRefreshPending = true;
+        var now = Environment.TickCount64;
+        var wait = _spectatorRefreshDueAt - now;
+        _spectatorRefreshDueAt = now + 100;
+        if (wait <= 0)
+        {
+            Post(() =>
+            {
+                _spectatorRefreshPending = false;
+                RefreshWorkers();
+            });
+            return;
+        }
+        _ = Task.Delay((int)wait).ContinueWith(_ => Post(() =>
+        {
+            _spectatorRefreshPending = false;
+            RefreshWorkers();
+        }), TaskScheduler.Default);
+    }
+
+    /// <summary>主会话流里点子代理行：打开工作台并切到它的旁观会话（ChatACP <c>openSubagent</c> 同一路径）。</summary>
+    internal void OpenWorkbenchSpectator(ToolRow row)
+    {
+        var id = "spec_" + row.CallId;
+        if (!Spectators.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal))) RefreshWorkers();
+        var target = Spectators.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal));
+        if (target is null) return;
+        // 工作台是懒加载页：四个开关一起置，模板才会展开。
+        DetailsOpen = true;
+        DetailsPickerOpen = false;
+        DetailsTab = 0;
+        WorkbenchTabOpen = true;
+        SelectSpectator(target);
     }
 
 }

@@ -65,7 +65,7 @@ public sealed class SubagentChildRoutingTests
     }
 
     [Fact]
-    public async Task ViewModel_Child_Frames_Only_Touch_The_Subagent_Card()
+    public async Task ViewModel_Child_Frames_Only_Touch_The_Subagent_Spectator()
     {
         var dir = Path.Combine(Path.GetTempPath(), "coax-subcard-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -90,8 +90,9 @@ public sealed class SubagentChildRoutingTests
             session.OnNotification(GrokProtocol.SessionNotification, SpawnNote("sub-a", "child-a", "核对折叠"));
             var row = Assert.Single(runtime.Rows.OfType<ToolRow>());
             Assert.Equal("subagent", row.KindTag);
-            Assert.True(runtime.SubagentCards.TryGetValue("child-a", out var card));
-            Assert.Same(row, card!.Row);
+            Assert.True(runtime.SubagentSpectators.TryGetValue("child-a", out var spectator));
+            Assert.Same(row, spectator!.Row);
+            Assert.Equal(row.CallId, spectator.ToolLineId);
 
             var rowsBefore = runtime.Rows.Count;
             session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "user_message_chunk", "核对输入"));
@@ -103,26 +104,53 @@ public sealed class SubagentChildRoutingTests
                 "completed", "a.cs"));
             session.OnNotification(GrokProtocol.SessionNotification, FinishNote("sub-a", "child-a", "结论已核对"));
 
-            // 主会话行数不变；子正文没有变成任何主会话行。
+            // 主会话行数不变；子正文没有变成任何主会话行，也不内联进工具行。
             Assert.Equal(rowsBefore, runtime.Rows.Count);
             Assert.DoesNotContain(runtime.Rows, r => r is AssistantRow or ThoughtRow or UserRow);
             Assert.Equal(0, runtime.SubagentFramesUnrouted);
+            Assert.Empty(row.Sections);
+            Assert.False(row.IsFoldable);
 
-            var sections = row.Sections;
-            Assert.Equal(["输入", "进度", "思考", "子工具", "输出", "结果"], sections.Select(s => s.Label).ToArray());
-            string Body(string label) => sections.Single(s => s.Label == label).Body;
-            Assert.Equal("核对输入", Body("输入"));
-            Assert.Contains("子代理思考", Body("思考"));
-            Assert.Contains("子代理正文", Body("输出"));
-            Assert.Contains("结论已核对", Body("结果"));
-            Assert.Contains("子工具 1 次", Body("进度"));
-            var tools = Body("子工具");
-            Assert.Contains("read_file · 完成", tools);
-            Assert.Single(tools.Split('\n'), line => line.StartsWith("• ", StringComparison.Ordinal));
+            // 时间线按到达顺序：输入 → 思考 → 正文 → 工具，进度插在结果之前。
+            var messages = spectator.Model.BuildMessages();
+            Assert.Equal(["message", "thought", "message", "tool", "message", "message"],
+                messages.Select(m => m.Kind ?? "").ToArray());
+            Assert.Equal("核对输入", messages[0].Text);
+            Assert.Contains("子代理思考", messages[1].Text);
+            Assert.Contains("子代理正文", messages[2].Text);
+            Assert.Equal("read_file", messages[3].Label);
+            Assert.Equal("completed", messages[3].Status);
+            Assert.Contains("子工具 1 次", messages[4].Text);
+            Assert.StartsWith("**Result**", messages[5].Text, StringComparison.Ordinal);
+            Assert.Contains("结论已核对", messages[5].Text);
 
-            // 卡片让行可折叠（段非空 → chevron 出现）。
-            Assert.True(row.HasSections);
-            Assert.True(row.ShowsChevron);
+            // 工作台：条目出现在「旁观」列表，选中后主区按只读会话渲染（composer 收起）。
+            vm.RefreshWorkersCommand.Execute(null);
+            var entry = Assert.Single(vm.Spectators);
+            Assert.Equal("spec_" + row.CallId, entry.Id);
+            Assert.Equal("Subagent · 核对折叠", entry.Label);
+            Assert.Equal("completed", entry.Status);
+            Assert.False(vm.SpectatorHeadVisible);
+
+            vm.SelectSpectatorCommand.Execute(entry);
+            Assert.NotNull(vm.SelectedSpectator);
+            Assert.True(vm.SpectatorHeadVisible);
+            Assert.False(vm.WorkerComposerVisible);
+            Assert.Null(vm.SelectedWorker);
+            Assert.Contains(vm.WorkerTranscript, r => r is UserRow);
+            Assert.Contains(vm.WorkerTranscript, r => r is ThoughtRow);
+            Assert.Contains(vm.WorkerTranscript, r => r is ToolRow { KindTag: "read" });
+            var assistantTexts = vm.WorkerTranscript.OfType<AssistantRow>().Select(a => a.Text).ToList();
+            Assert.Contains(assistantTexts, text => text.Contains("结论已核对", StringComparison.Ordinal));
+
+            // 主会话流里点子代理行：走同一条选中路径，并把工作台页签打开（ChatACP openSubagent）。
+            vm.SelectedSpectatorId = null;
+            vm.OpenWorkbenchSpectator(row);
+            Assert.True(vm.DetailsOpen);
+            Assert.False(vm.DetailsPickerOpen);
+            Assert.Equal(0, vm.DetailsTab);
+            Assert.True(vm.WorkbenchTabOpen);
+            Assert.Equal(entry.Id, vm.SelectedSpectatorId);
         }
         finally
         {
@@ -194,6 +222,7 @@ public sealed class SubagentChildRoutingTests
             ["sessionUpdate"] = status == "completed" ? "tool_call_update" : "tool_call",
             ["toolCallId"] = toolCallId,
             ["title"] = title,
+            ["kind"] = "read",
             ["status"] = status,
             ["rawInput"] = new JsonObject { ["target_file"] = path },
         },

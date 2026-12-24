@@ -27,6 +27,12 @@ public partial class App : Application
     private void OnFoldHeaderClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control control || control.DataContext is not { } context) return;
+        // 子代理行是只读链接行（ChatACP `tool-row--subagent`）：点开工作台的旁观会话。
+        if (context is ToolRow { IsSubagentLink: true } subagent)
+        {
+            if (TopLevel.GetTopLevel(control) is MainWindow host) host.OpenSubagentSpectator(subagent);
+            return;
+        }
         // edit / write 拿到路径的行是整行动作行（ChatACP `.tool-row--action`）：单击开 Diff。
         if (context is ToolRow { IsOpenActionRow: true } action)
         {

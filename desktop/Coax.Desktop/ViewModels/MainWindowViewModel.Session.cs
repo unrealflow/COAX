@@ -453,62 +453,62 @@ public partial class MainWindowViewModel
                 break;
         }
 
-        // C1：卡片按 child session id 绑定；进度计数与终态结论随生命周期通知落进段里。
-        var card = BindSubagentCard(state, row, evt);
-        if (card is null) return;
-        if (evt.Kind == SubagentEventKind.Progress) card.SetProgress(evt);
+        // C1：旁观条目按 child session id 绑定；进度计数与终态结论落进它自己的时间线。
+        var spectator = BindSubagentSpectator(state, row, evt);
+        if (spectator is null) return;
+        if (evt.Kind == SubagentEventKind.Progress) spectator.Model.SetProgress(evt);
         if (evt.Kind == SubagentEventKind.Finished)
         {
-            card.SetProgress(evt);
-            card.SetResult(evt.Output);
+            spectator.Model.SetProgress(evt);
+            spectator.Model.SetResult(evt.Output);
         }
+        ScheduleSpectatorRefresh(state);
     }
 
     /// <summary>
-    /// 取（或建）这条子代理行的卡片。child session id 是子会话流的唯一入口：spawn 通知带它；
-    /// progress / finished 常常只带 <c>subagent_id</c>，按行反查已建的卡片，避免再挂一份。
-    /// 同一 child session 换了 attempt 时新行接管新卡，旧行的段保持原样。
+    /// 取（或建）这条子代理行的旁观条目。child session id 是子会话流的唯一入口：spawn 通知带它；
+    /// progress / finished 常常只带 <c>subagent_id</c>，按行反查已建的条目，避免再挂一份。
+    /// 同一 child session 换了 attempt 时新行接管新条目，旧行的时间线保持原样。
     /// </summary>
-    private static SubagentCardRow? BindSubagentCard(SessionRuntime state, ToolRow row, SubagentEvent evt)
+    private static SubagentSpectator? BindSubagentSpectator(SessionRuntime state, ToolRow row, SubagentEvent evt)
     {
-        foreach (var candidate in state.SubagentCards.Values)
+        foreach (var candidate in state.SubagentSpectators.Values)
         {
-            if (ReferenceEquals(candidate.Row, row)) return candidate;
+            if (!ReferenceEquals(candidate.Row, row)) continue;
+            if (evt.Description is { Length: > 0 } description) candidate.Model.Description = description;
+            if (evt.SubagentType is { Length: > 0 } type) candidate.Model.SubagentType = type;
+            return candidate;
         }
         var childSession = evt.ChildSessionId is { Length: > 0 } child ? child : evt.SubagentId;
         if (string.IsNullOrEmpty(childSession)) return null;
-        var card = new SubagentCardRow(row);
-        state.SubagentCards[childSession] = card;
-        return card;
+        var spectator = new SubagentSpectator(row, row.CallId, childSession);
+        spectator.Model.Description = row.SubagentDescription ?? "";
+        spectator.Model.SubagentType = row.SubagentType ?? "";
+        state.SubagentSpectators[childSession] = spectator;
+        return spectator;
     }
 
     /// <summary>
-    /// 子代理子会话的流（C1）：按 child session id 只写进对应卡片——不进主会话行、不计未读、
-    /// 不动全局状态。卡片还没建（spawn 未落到 UI 线程 / 非本端发起的子代理）时只计数。
+    /// 子代理子会话的流（C1）：按 child session id 只写进对应的时间线——不进主会话行、不计未读、
+    /// 不动全局状态。条目还没建（spawn 未落到 UI 线程 / 非本端发起的子代理）时只计数。
     /// </summary>
     private void ApplyChildUpdate(SessionRuntime runtime, string childSessionId, GrokUpdate update)
     {
-        if (!runtime.SubagentCards.TryGetValue(childSessionId, out var card))
+        if (!runtime.SubagentSpectators.TryGetValue(childSessionId, out var spectator))
         {
             runtime.SubagentFramesUnrouted++;
             return;
         }
-        switch (update.Kind)
+        var model = spectator.Model;
+        var changed = update.Kind switch
         {
-            case GrokUpdateKind.UserMessageChunk:
-                card.AppendInput(update.Text);
-                break;
-            case GrokUpdateKind.AgentThoughtChunk:
-                card.AppendThought(update.Text);
-                break;
-            case GrokUpdateKind.AgentMessageChunk:
-                card.AppendOutput(update.Text);
-                break;
-            case GrokUpdateKind.ToolCall:
-            case GrokUpdateKind.ToolCallUpdate:
-                card.UpsertTool(update.ToolCall);
-                break;
-        }
+            GrokUpdateKind.UserMessageChunk => model.AppendInput(update.Text),
+            GrokUpdateKind.AgentThoughtChunk => model.AppendThought(update.Text),
+            GrokUpdateKind.AgentMessageChunk => model.AppendMessage(update.Text),
+            GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate => model.UpsertTool(update.ToolCall),
+            _ => false,
+        };
+        if (changed) ScheduleSpectatorRefresh(runtime);
     }
 
     private void AppendUser(SessionRuntime runtime, string chunk, UserRowSource source = UserRowSource.User)

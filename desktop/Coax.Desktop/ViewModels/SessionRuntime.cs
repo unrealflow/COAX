@@ -675,19 +675,19 @@ public sealed class SessionRuntime
         _ui.Post(TrimToLimit, UiDispatchPriority.Background);
     }
 
-    /// <summary>行被裁掉时同时摘掉工具行索引与它的子代理卡片（卡片正文不能常驻在没人看的行上）。</summary>
+    /// <summary>行被裁掉时同时摘掉工具行索引与它的旁观条目（时间线不能常驻在没人看的行上）。</summary>
     private void DropToolRowIndex(ToolRow tool)
     {
         ToolRows.Remove(tool.CallId);
-        if (SubagentCards.Count == 0) return;
+        if (SubagentSpectators.Count == 0) return;
         string? stale = null;
-        foreach (var pair in SubagentCards)
+        foreach (var pair in SubagentSpectators)
         {
             if (!ReferenceEquals(pair.Value.Row, tool)) continue;
             stale = pair.Key;
             break;
         }
-        if (stale is not null) SubagentCards.Remove(stale);
+        if (stale is not null) SubagentSpectators.Remove(stale);
     }
 
     /// <summary>把最旧的行裁到上限内：先从渲染窗口摘掉，再释放行内图片与工具行索引。</summary>
@@ -1051,7 +1051,7 @@ public sealed class SessionRuntime
             SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
             DisplayRows.Clear();
             ToolRows.Clear();
-            SubagentCards.Clear();
+            SubagentSpectators.Clear();
             ClearPendingAbsorbedRemovals();
             RowWindowStart = 0;
             RowWindowPinned = false;
@@ -1186,12 +1186,12 @@ public sealed class SessionRuntime
     public Dictionary<string, ToolRow> ToolRows { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// 子代理卡片：child session id → 卡片（C1）。子会话的流按 id 只进这里，不进主会话行。
-    /// 同一 child session 被新 attempt 复用时，新行接管这张卡（旧行保留已有正文）。
+    /// 子代理旁观条目：child session id → 只读会话（C1）。子会话的流按 id 只进这里，
+    /// 不进主会话行；工作台「旁观」节按它列出可切换的会话。
     /// </summary>
-    internal Dictionary<string, SubagentCardRow> SubagentCards { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, SubagentSpectator> SubagentSpectators { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>没有卡片可落的子会话帧数（spawn 晚于子流 / 非本端发起的子代理；诊断用）。</summary>
+    /// <summary>没有条目可落的子会话帧数（spawn 晚于子流 / 非本端发起的子代理；诊断用）。</summary>
     internal int SubagentFramesUnrouted { get; set; }
 
     public AssistantRow? AssistantRow { get; set; }

@@ -1558,6 +1558,10 @@ public partial class MainWindowViewModel
         }
 
         _activeSession = runtime;
+        // 旁观条目属于会话：换会话时上一份「已移除」记录与选中项一并作废。
+        _dismissedSpectators.Clear();
+        SelectedSpectatorId = null;
+        if (_state.Runtime is not null) RebuildSpectators();
         UiMessages.SessionActivated(runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId, runtime.Session!.SessionId);
         ProjectSessionSurface(runtime);
         RefreshSessionTabs();

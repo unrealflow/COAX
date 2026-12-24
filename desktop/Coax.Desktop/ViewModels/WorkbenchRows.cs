@@ -351,27 +351,55 @@ public sealed class WorkflowEventRow(string line)
     public string Line { get; } = line;
 }
 
-/// <summary>Spectator 旁观视图的一行（子代理只读镜像）。</summary>
+/// <summary>Spectator 旁观会话的一行（子代理只读镜像，对齐 ChatACP 工作台的同名条目）。</summary>
 public sealed partial class SpectatorRow : ObservableObject
 {
-    public SpectatorRow(string id, string label, string status, string toolLineId, IReadOnlyList<string> messages)
+    public SpectatorRow(SubagentSpectatorUi ui, bool canDismiss = false)
     {
-        Id = id;
-        Label = label;
-        Status = status;
-        ToolLineId = toolLineId;
-        Messages = [.. messages];
+        Id = ui.Id;
+        Label = ui.Label;
+        Status = ui.Status;
+        ToolLineId = ui.ToolLineId;
+        Messages = ui.Messages;
+        CanDismiss = canDismiss;
     }
 
     public string Id { get; }
 
     public string Label { get; }
 
+    /// <summary>主会话子代理的条目可手动移除；worker 槽位的旁观属于进程池，不在这里删。</summary>
+    public bool CanDismiss { get; }
+
+    /// <summary>终态原样（<c>in_progress</c> / <c>completed</c> / <c>failed</c> …），显示走 <see cref="StatusText"/>。</summary>
     public string Status { get; }
 
     public string ToolLineId { get; }
 
-    public IReadOnlyList<string> Messages { get; }
+    /// <summary>时间线消息（输入 / 思考 / 工具 / 正文 / 结果），选中后由会话流模板渲染。</summary>
+    public IReadOnlyList<WorkerMessageRecord> Messages { get; }
 
-    public string MetaText => $"{Status} · {Messages.Count} 条 · {ToolLineId}";
+    public string StatusText => Status switch
+    {
+        "in_progress" => "运行中",
+        "completed" => "完成",
+        "failed" => "失败",
+        "cancelled" or "canceled" => "已取消",
+        "superseded" => "已接管",
+        _ => Status.Length > 0 ? Status : "未知",
+    };
+
+    public bool Running => Status == "in_progress";
+
+    public bool Failed => Status == "failed";
+
+    public bool Done => Status == "completed";
+
+    /// <summary>列表选中态（`.nav-item.selected`）。</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
+    public string MetaText => $"{StatusText} · {Messages.Count} 条";
+
+    public string DetailText => $"Subagent · {StatusText} · {Messages.Count} 条消息（只读）";
 }

@@ -683,6 +683,8 @@ public partial class MainWindow
         });
         await Task.Delay(700);
         report.AppendLine("panels.worker-view " + await DescribeTranscriptPanelsAsync());
+        // 旁观会话视图：选中 mock-child-a 的条目，量只读主区并截图，再清掉选中态供后续阶段复用。
+        await ReportSpectatorViewAsync(report);
 
         // 末尾追加的破坏性阶段：会往真实会话流插入 / 增长合成行，放在所有既有断言之后。
         // ── 思考结束的高度稳定性：贴底跟随时结束不得让行高 / extent 骤减 ──
@@ -761,7 +763,7 @@ public partial class MainWindow
     {
         var snapshot = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            if (_vm is null) return ("subagent=<no-vm>", "subagent.card ok=False reason=<no-vm>");
+            if (_vm is null) return ("subagent=<no-vm>", "subagent.spectator ok=False reason=<no-vm>");
             var tools = _vm.DisplayRows.SelectMany(row => row switch
                 {
                     ToolBatchRow batch => (IEnumerable<ToolRow>)batch.Items,
@@ -789,37 +791,51 @@ public partial class MainWindow
                     $"subagent.attempts {attempts}\n" +
                     $"subagent.retired {retired}\n" +
                     $"subagent.batch label=\"{batch?.Label ?? "<none>"}\" items={batch?.Items.Count ?? 0}",
-                    DescribeSubagentCard(_vm.ActiveSessionRuntime));
+                    DescribeSubagentSpectator(_vm));
         });
         report.AppendLine(snapshot.Item1);
         report.AppendLine(snapshot.Item2);
     }
 
     /// <summary>
-    /// 子代理卡片（C1）：mock 在 <c>mock-child-a</c> 的子会话通道推了输入 / 思考 / 子工具 / 正文，
-    /// 完成通知带结论。断言这些正文只出现在卡片段里，主会话行（含其它子代理行）一条都不带。
+    /// 子代理旁观会话（C1）：mock 在 <c>mock-child-a</c> 的子会话通道推了输入 / 思考 / 子工具 / 正文，
+    /// 完成通知带结论。断言这些正文只出现在旁观会话的时间线里（主会话行一条都不带），
+    /// 并且选中该条目后主区按只读会话渲染出同样的消息序列。
     /// </summary>
-    private static string DescribeSubagentCard(SessionRuntime? runtime)
+    private static string DescribeSubagentSpectator(MainWindowViewModel vm)
     {
-        if (runtime is null) return "subagent.card ok=False reason=<no-runtime>";
-        if (!runtime.SubagentCards.TryGetValue("mock-child-a", out var card))
+        var runtime = vm.ActiveSessionRuntime;
+        if (runtime is null) return "subagent.spectator ok=False reason=<no-runtime>";
+        if (!runtime.SubagentSpectators.TryGetValue("mock-child-a", out var spectator))
         {
-            return $"subagent.card ok=False reason=<no-card> unrouted={runtime.SubagentFramesUnrouted}";
+            return $"subagent.spectator ok=False reason=<no-entry> unrouted={runtime.SubagentFramesUnrouted}";
         }
-        var sections = card.Row.Sections;
-        var labels = string.Join(",", sections.Select(s => s.Label));
-        string Body(string label) => sections.FirstOrDefault(s => s.Label == label)?.Body ?? "";
-        var input = Body("输入");
-        var progress = Body("进度");
-        var thought = Body("思考");
-        var childTools = Body("子工具");
-        var output = Body("输出");
-        var result = Body("结果");
-        // 隔离：子会话标记不得出现在卡片行以外的任何行（正文 / 标题 / 工具段）。
+        const string toolLineId = "subagent:sub_parity_a#att-a1";
+        vm.RefreshWorkersCommand.Execute(null);
+        var entry = vm.Spectators.FirstOrDefault(s =>
+            string.Equals(s.ToolLineId, toolLineId, StringComparison.Ordinal));
+        if (entry is null)
+        {
+            return $"subagent.spectator ok=False reason=<not-listed> entries={vm.Spectators.Count} " +
+                   $"unrouted={runtime.SubagentFramesUnrouted}";
+        }
+
+        var messages = entry.Messages;
+        var kinds = string.Join(",", messages.Select(m => m.Kind ?? ""));
+        string TextAt(int index) => index < messages.Count ? messages[index].Text : "";
+        // 到达顺序：输入 → 思考 → 子工具 → 正文，随后是进度行与结果。
+        var ordered = messages.Count == 6
+                      && messages[0].Kind == "message" && messages[0].Role == "user"
+                      && messages[1].Kind == "thought"
+                      && messages[2].Kind == "tool"
+                      && messages[3].Kind == "message"
+                      && messages[4].Kind == "message"
+                      && messages[5].Kind == "message";
+        // 隔离：子会话标记不得出现在旁观条目以外的任何主会话行（正文 / 标题 / 工具段）。
         var leaked = 0;
         foreach (var row in runtime.Rows)
         {
-            if (row is ToolRow tool && ReferenceEquals(tool, card.Row)) continue;
+            if (row is ToolRow tool && ReferenceEquals(tool, spectator.Row)) continue;
             var text = row switch
             {
                 AssistantRow assistant => assistant.Text,
@@ -831,23 +847,77 @@ public partial class MainWindow
             };
             if (text.Contains("CHILD-A-", StringComparison.Ordinal)) leaked++;
         }
-        var ok = labels.Contains("输入", StringComparison.Ordinal)
-                 && labels.Contains("思考", StringComparison.Ordinal)
-                 && labels.Contains("子工具", StringComparison.Ordinal)
-                 && labels.Contains("输出", StringComparison.Ordinal)
-                 && labels.Contains("结果", StringComparison.Ordinal)
-                 && input.Contains("核对折叠预览", StringComparison.Ordinal)
-                 && thought.Contains("CHILD-A-THOUGHT", StringComparison.Ordinal)
-                 && childTools.Contains("read_file", StringComparison.Ordinal)
-                 && output.Contains("CHILD-A-OUTPUT", StringComparison.Ordinal)
-                 && result.Contains("已核对", StringComparison.Ordinal)
+
+        // 点选路径：主会话子代理行的点击落在同一条目上，主区按只读会话列出时间线。
+        vm.SelectSpectatorCommand.Execute(entry);
+        var selected = vm.SelectedSpectator is { } current
+                       && string.Equals(current.Id, entry.Id, StringComparison.Ordinal);
+        var transcript = vm.WorkerTranscript.Count;
+        var readOnly = vm.SpectatorHeadVisible && !vm.WorkerComposerVisible;
+        vm.SelectedSpectatorId = null;
+
+        var ok = entry.Label.StartsWith("Subagent · 核对折叠预览", StringComparison.Ordinal)
+                 && entry.Status == "completed"
+                 && ordered
+                 && TextAt(0).Contains("核对折叠预览", StringComparison.Ordinal)
+                 && TextAt(1).Contains("CHILD-A-THOUGHT", StringComparison.Ordinal)
+                 && messages[2].Label == "read_file"
+                 && messages[2].Status == "completed"
+                 && TextAt(3).Contains("CHILD-A-OUTPUT", StringComparison.Ordinal)
+                 && TextAt(4).Contains("子工具 6 次", StringComparison.Ordinal)
+                 && TextAt(5).Contains("已核对", StringComparison.Ordinal)
                  && leaked == 0
-                 && runtime.SubagentFramesUnrouted == 0;
-        var progressBrief = progress.Length <= 60 ? progress : progress[..60] + "…";
-        return $"subagent.card child=mock-child-a ok={ok} sections=[{labels}] " +
-               $"input={input.Length} thought={thought.Length} tools={childTools.Length} " +
-               $"output={output.Length} result={result.Length} progress=\"{progressBrief}\" " +
+                 && runtime.SubagentFramesUnrouted == 0
+                 && selected
+                 && transcript == messages.Count
+                 && readOnly;
+        var progressBrief = TextAt(4).Length <= 60 ? TextAt(4) : TextAt(4)[..60] + "…";
+        return $"subagent.spectator id={entry.Id} ok={ok} label=\"{entry.Label}\" status={entry.Status} " +
+               $"kinds=[{kinds}] input={TextAt(0).Length} thought={TextAt(1).Length} " +
+               $"tool=\"{messages[2].Label}/{messages[2].Status}\" output={TextAt(3).Length} " +
+               $"result={TextAt(5).Length} progress=\"{progressBrief}\" " +
+               $"selected={selected} transcript={transcript} readOnly={readOnly} " +
                $"leaked={leaked} unrouted={runtime.SubagentFramesUnrouted}";
+    }
+
+    /// <summary>
+    /// 旁观会话视图（C1）：选中 mock-child-a 的条目，量只读主区的头部 / 会话流 / 几何并截图；
+    /// 截图后清掉选中态，后续阶段仍从空的 worker 视图开始。
+    /// </summary>
+    private async Task ReportSpectatorViewAsync(StringBuilder report)
+    {
+        var entry = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            _vm?.RefreshWorkersCommand.Execute(null);
+            return _vm?.Spectators.FirstOrDefault(s =>
+                string.Equals(s.ToolLineId, "subagent:sub_parity_a#att-a1", StringComparison.Ordinal));
+        });
+        if (entry is null)
+        {
+            report.AppendLine("spectator.view=<no-entry>");
+            return;
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.SelectSpectatorCommand.Execute(entry));
+        await Task.Delay(600);
+        var state = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_vm is null) return "spectator.view=<no-vm>";
+            // 工作台内容在 ContentTemplate 的名字作用域里：FindControl 找不到，按可视树取。
+            var scroll = this.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(s => s.Name == "WorkerTranscriptScroll");
+            return $"spectator.view selected={_vm.SelectedSpectator?.Id ?? "-"} " +
+                   $"head={_vm.SpectatorHeadVisible} composer={_vm.WorkerComposerVisible} " +
+                   $"rows={_vm.WorkerTranscript.Count} nav={_vm.Spectators.Count} " +
+                   $"labels=[{string.Join(" | ", _vm.Spectators.Select(s => s.Label))}] " +
+                   $"scroll={(scroll is null ? "<none>" : $"{scroll.Bounds.Width:0}x{scroll.Bounds.Height:0}")}";
+        });
+        report.AppendLine(state);
+        report.AppendLine("spectator.panels " + await DescribeTranscriptPanelsAsync());
+        await CaptureAsync("76c-spectator", report);
+        await Dispatcher.UIThread.InvokeAsync(() => { if (_vm is not null) _vm.SelectedSpectatorId = null; });
+        await Task.Delay(300);
+        report.AppendLine("spectator.cleared " +
+                          await Dispatcher.UIThread.InvokeAsync(() => _vm?.SelectedSpectatorId ?? "-"));
     }
 
     /// <summary>

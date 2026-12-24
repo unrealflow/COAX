@@ -647,6 +647,9 @@ public partial class MainWindow : Window
         if (ToggleFold(row)) _vm?.NormalizeDisplayRuns();
     }
 
+    /// <summary>主会话流里点子代理行：打开工作台并切到该子代理的只读旁观会话。</summary>
+    internal void OpenSubagentSpectator(ToolRow row) => _vm?.OpenWorkbenchSpectator(row);
+
     /// <summary>一次折叠切换（返回是否真的改了状态）；表头点击与 e / E 共用。</summary>
     private static bool ToggleFold(TranscriptRow row)
     {
