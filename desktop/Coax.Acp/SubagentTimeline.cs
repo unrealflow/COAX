@@ -261,10 +261,28 @@ public sealed class SubagentTimelineModel
         }
         if (_progress.Length > 0)
             messages.Add(new SubagentSpectatorMessage("spec_progress", "system", "message", _progress));
-        if (_result.Length > 0)
+        // Grok 的 subagent_finished.output 常常就是最后一段正文（同一份结论走了两条通道）：
+        // 已经作为 assistant 消息出现过的结论不再重复成「Result」。
+        if (_result.Length > 0 && !ResultEchoesMessage())
             messages.Add(new SubagentSpectatorMessage("spec_res", "assistant", "message", "**Result**\n\n" + _result));
         if (messages.Count > MaxMessages) messages.RemoveRange(0, messages.Count - MaxMessages);
         return messages;
+    }
+
+    /// <summary>完成通知里的结论是否已经在最后一段正文里出现过（相同或以它为尾）。</summary>
+    private bool ResultEchoesMessage()
+    {
+        var result = _result.Trim();
+        if (result.Length == 0) return false;
+        for (var i = _timeline.Count - 1; i >= 0; i--)
+        {
+            if (_timeline[i].Kind != SubagentTimelineKind.Message) continue;
+            var text = _timeline[i].Text.Trim();
+            return text.Length > 0
+                   && (string.Equals(text, result, StringComparison.Ordinal)
+                       || text.EndsWith(result, StringComparison.Ordinal));
+        }
+        return false;
     }
 
     /// <summary>工作台列表里的条目名（ChatACP 同口径：描述优先，其次类型）。</summary>

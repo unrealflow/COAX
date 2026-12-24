@@ -143,7 +143,7 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 |---|---|
 | 登记 | `subagent_spawned` 的 `child_session_id`（缺省退回 `subagent_id`，与 ChatACP 同口径）写进 `GrokSessionState.RememberChildSession` / `KnowsChildSession`；通知先登记再按会话过滤 |
 | 路由 | `GrokSession.OnNotification` 在解决帧之后、外部会话过滤之前截获子会话帧：不写父档案、不触发主 `Update`、不做配置跟踪，只发 `ChildSessionUpdate(childSessionId, update)`；只放行输入 / 思考 / 正文 / 工具四类 |
-| 时间线 | `Coax.Acp.SubagentTimelineModel`：连续同类分片合并成一条、子工具按 `toolCallId` 原位更新、进度行插在结果前；单段 64 000 字符（`SessionMemoryBudget.ToolBodyChars`）、旁观消息单条 50 000、子工具 128 条 / detail 200、条目与消息各 200 条上限 |
+| 时间线 | `Coax.Acp.SubagentTimelineModel`：连续同类分片合并成一条、子工具按 `toolCallId` 原位更新、进度行插在结果前；`subagent_finished.output` 与最后一段正文相同（或以它为尾）时不再重复成「Result」（对齐 ChatACP `formatSubagentDetail` 的去重口径）；单段 64 000 字符（`SessionMemoryBudget.ToolBodyChars`）、旁观消息单条 50 000、子工具 128 条 / detail 200、条目与消息各 200 条上限 |
 | 旁观会话 | `SessionRuntime.SubagentSpectators`（child id → `SubagentSpectator`，绑定子代理工具行与时间线）；`RebuildSpectators` 把 worker 槽位旁观与主会话子代理合并成同一条列表，条目 id `spec_<工具行 id>`、标签 `Subagent · <描述>` |
 | 主会话流 | 子代理行改成只读链接行（`ToolRow.IsSubagentLink` + 链接图标）：正文不内联、不参与三态折叠；点击经 `OpenWorkbenchSpectator` 打开工作台页签并选中该条目（ChatACP `onOpenSubagent` 同一路径） |
 | 主区 | 选中旁观条目时复用 worker 会话流模板（`SyncTranscript`）按到达顺序渲染；头部只显示标签 / 状态 / 只读徽章，composer 收起（`WorkerComposerVisible`） |

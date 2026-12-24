@@ -114,6 +114,26 @@ public sealed class SubagentTimelineTests
     }
 
     [Fact]
+    public void Result_Echoing_The_Final_Message_Is_Not_Duplicated()
+    {
+        var model = new SubagentTimelineModel();
+        Assert.True(model.AppendMessage("SPECTATOR-PROBE-DONE\nC1 形态概括：…"));
+        Assert.True(model.SetResult("SPECTATOR-PROBE-DONE\nC1 形态概括：…"));
+        var messages = model.BuildMessages();
+        // 同一份结论只出现一次：正文即结果时不再追加「Result」。
+        Assert.Single(messages);
+        Assert.Equal("assistant", messages[0].Role);
+
+        // 结论与正文不同（mock 的 finished.output）时仍单独收尾。
+        var distinct = new SubagentTimelineModel();
+        distinct.AppendMessage("CHILD-A-OUTPUT 预览行预算与折叠态一致。");
+        distinct.SetResult("read 5+3、execute 2+3、思考尾 3 已核对。");
+        var both = distinct.BuildMessages();
+        Assert.Equal(2, both.Count);
+        Assert.StartsWith("**Result**", both[1].Text, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Label_Prefers_Description_Then_Type()
     {
         Assert.Equal("Subagent · 核对折叠预览", SubagentTimelineModel.LabelOf(" 核对折叠预览 ", "explore"));
