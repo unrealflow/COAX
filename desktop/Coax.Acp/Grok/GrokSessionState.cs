@@ -145,6 +145,25 @@ internal sealed class GrokSessionState
         }
     }
 
+    private readonly HashSet<string> _childSessions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 登记子代理的 child session id（<c>subagent_spawned</c> 通知；缺 <c>child_session_id</c> 时退回
+    /// <c>subagent_id</c>，与 ChatACP 同口径）。子会话的流按它路由进子代理卡片，不进主会话流。
+    /// </summary>
+    public void RememberChildSession(string? childSessionId)
+    {
+        if (string.IsNullOrEmpty(childSessionId)) return;
+        lock (_childSessions) _childSessions.Add(childSessionId);
+    }
+
+    /// <summary>报文是否来自本连接的子代理子会话（只进卡片，不落父档案）。</summary>
+    public bool KnowsChildSession(string? sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        lock (_childSessions) return _childSessions.Contains(sessionId);
+    }
+
     public bool ActivateSession(string sessionId)
     {
         lock (_sessionIds)

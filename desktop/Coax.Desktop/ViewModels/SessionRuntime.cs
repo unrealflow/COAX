@@ -285,7 +285,7 @@ public sealed class SessionRuntime
         for (var i = 0; i < count; i++) removed.Add(Rows[start + i]);
         _rows.RemoveRange(start, count);
         foreach (var row in removed)
-            if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+            if (row is ToolRow tool) DropToolRowIndex(tool);
         if (RowWindowStart >= start + count) RowWindowStart -= count;
         else if (RowWindowStart > start) RowWindowStart = start;
         TrimmedRows += count;
@@ -455,7 +455,7 @@ public sealed class SessionRuntime
                     NoteCompacted(row);
                 }
                 RemoveFromDisplay(DisplayRows, row);
-                if (row is ToolRow tool) ToolRows.Remove(tool.CallId);
+                if (row is ToolRow tool) DropToolRowIndex(tool);
                 // 窗口起点是绝对下标：从头部丢一行，起点跟着左移，否则下次重建会多跳过一行。
                 if (RowWindowStart > 0) RowWindowStart--;
                 batch.Add(row);
@@ -673,6 +673,21 @@ public sealed class SessionRuntime
             EstimateBytes(chars, Rows.Count) <= granted) return;
         _trimScheduled = true;
         _ui.Post(TrimToLimit, UiDispatchPriority.Background);
+    }
+
+    /// <summary>行被裁掉时同时摘掉工具行索引与它的子代理卡片（卡片正文不能常驻在没人看的行上）。</summary>
+    private void DropToolRowIndex(ToolRow tool)
+    {
+        ToolRows.Remove(tool.CallId);
+        if (SubagentCards.Count == 0) return;
+        string? stale = null;
+        foreach (var pair in SubagentCards)
+        {
+            if (!ReferenceEquals(pair.Value.Row, tool)) continue;
+            stale = pair.Key;
+            break;
+        }
+        if (stale is not null) SubagentCards.Remove(stale);
     }
 
     /// <summary>把最旧的行裁到上限内：先从渲染窗口摘掉，再释放行内图片与工具行索引。</summary>
@@ -1036,6 +1051,7 @@ public sealed class SessionRuntime
             SessionStreamViewModel.ReleaseDisplayRows(DisplayRows);
             DisplayRows.Clear();
             ToolRows.Clear();
+            SubagentCards.Clear();
             ClearPendingAbsorbedRemovals();
             RowWindowStart = 0;
             RowWindowPinned = false;
@@ -1168,6 +1184,15 @@ public sealed class SessionRuntime
     public Services.TurnBaseline? TurnBaseline { get; set; }
 
     public Dictionary<string, ToolRow> ToolRows { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 子代理卡片：child session id → 卡片（C1）。子会话的流按 id 只进这里，不进主会话行。
+    /// 同一 child session 被新 attempt 复用时，新行接管这张卡（旧行保留已有正文）。
+    /// </summary>
+    internal Dictionary<string, SubagentCardRow> SubagentCards { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>没有卡片可落的子会话帧数（spawn 晚于子流 / 非本端发起的子代理；诊断用）。</summary>
+    internal int SubagentFramesUnrouted { get; set; }
 
     public AssistantRow? AssistantRow { get; set; }
 

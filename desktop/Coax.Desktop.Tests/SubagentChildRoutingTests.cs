@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Coax.Acp;
+using Coax.Desktop.Services.Ui;
+using Coax.Desktop.ViewModels;
+using Xunit;
+
+namespace Coax.Desktop.Tests;
+
+/// <summary>
+/// C1 子代理时间线：子会话（child session id）的流只进子代理卡片，主会话流与档案一条都不进。
+/// 网络层（<see cref="GrokSession"/>）与视图模型两层各断言一次。
+/// </summary>
+[Collection("hibernation-serial")]
+public sealed class SubagentChildRoutingTests
+{
+    [Fact]
+    public async Task Session_Routes_Child_Frames_To_Card_Event_And_Not_Main_Stream()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "coax-subchild-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        await using var session = NewSession(dir);
+        try
+        {
+            SetSessionId(session, "parent-1");
+            // 档案层：订阅 Appended 后才会保留条目（否则记录器是纯写穿通道）。
+            session.Transcript.Appended += _ => { };
+            var child = new List<(string Id, GrokUpdate Update)>();
+            var main = new List<GrokUpdate>();
+            session.ChildSessionUpdate += (id, update) => child.Add((id, update));
+            session.Update += update => main.Add(update);
+
+            // 1) spawn 之前，child 会话的帧就是外部会话：两层都不收。
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-early", "agent_thought_chunk", "早到"));
+            Assert.Empty(child);
+            Assert.Empty(main);
+
+            // 2) spawn 通知登记 child session id（父会话通道）。
+            session.OnNotification(GrokProtocol.SessionNotification, SpawnNote("sub-a", "child-a"));
+            Assert.Empty(main);
+
+            // 3) 子会话的流只走 ChildSessionUpdate：主 Update 不触发、档案不记录。
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "agent_thought_chunk", "子代理思考"));
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "agent_message_chunk", "子代理正文"));
+            Assert.Equal(2, child.Count);
+            Assert.All(child, item => Assert.Equal("child-a", item.Id));
+            Assert.Equal(["子代理思考", "子代理正文"], child.Select(item => item.Update.Text ?? "").ToArray());
+            Assert.Empty(main);
+            Assert.Empty(session.Transcript.Entries);
+
+            // 4) 对照组：父会话自己的帧照旧进主 Update 与档案，证明上面的「空」不是记录器没开。
+            session.OnNotification(GrokProtocol.SessionUpdate,
+                ChildFrame("parent-1", "agent_message_chunk", "主会话正文"));
+            Assert.Single(main);
+            Assert.Single(session.Transcript.Entries);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { /* 临时目录 */ }
+        }
+    }
+
+    [Fact]
+    public async Task ViewModel_Child_Frames_Only_Touch_The_Subagent_Card()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "coax-subcard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        MainWindowViewModel? vm = null;
+        await using var session = NewSession(dir);
+        try
+        {
+            var ui = new SynchronousUiDispatcher();
+            vm = new MainWindowViewModel(cwd: dir, ui: ui, scheduler: new ManualUiScheduler());
+            var runtime = new SessionRuntime(ui)
+            {
+                LocalId = "subagent-card",
+                Workspace = vm.State,
+                Session = session,
+            };
+            runtime.SetSessionId("parent-1");
+            // 网络层同样以父会话 id 落定，否则 spawn 通知会被当成外部会话丢掉。
+            SetSessionId(session, "parent-1");
+            vm.RegisterRuntime(vm.State, runtime);
+            vm.HookSession(runtime);
+
+            session.OnNotification(GrokProtocol.SessionNotification, SpawnNote("sub-a", "child-a", "核对折叠"));
+            var row = Assert.Single(runtime.Rows.OfType<ToolRow>());
+            Assert.Equal("subagent", row.KindTag);
+            Assert.True(runtime.SubagentCards.TryGetValue("child-a", out var card));
+            Assert.Same(row, card!.Row);
+
+            var rowsBefore = runtime.Rows.Count;
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "user_message_chunk", "核对输入"));
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "agent_thought_chunk", "子代理思考"));
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildFrame("child-a", "agent_message_chunk", "子代理正文"));
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildToolCall("child-a", "child-read-1", "read_file",
+                "in_progress", "a.cs"));
+            session.OnNotification(GrokProtocol.SessionUpdate, ChildToolCall("child-a", "child-read-1", "read_file",
+                "completed", "a.cs"));
+            session.OnNotification(GrokProtocol.SessionNotification, FinishNote("sub-a", "child-a", "结论已核对"));
+
+            // 主会话行数不变；子正文没有变成任何主会话行。
+            Assert.Equal(rowsBefore, runtime.Rows.Count);
+            Assert.DoesNotContain(runtime.Rows, r => r is AssistantRow or ThoughtRow or UserRow);
+            Assert.Equal(0, runtime.SubagentFramesUnrouted);
+
+            var sections = row.Sections;
+            Assert.Equal(["输入", "进度", "思考", "子工具", "输出", "结果"], sections.Select(s => s.Label).ToArray());
+            string Body(string label) => sections.Single(s => s.Label == label).Body;
+            Assert.Equal("核对输入", Body("输入"));
+            Assert.Contains("子代理思考", Body("思考"));
+            Assert.Contains("子代理正文", Body("输出"));
+            Assert.Contains("结论已核对", Body("结果"));
+            Assert.Contains("子工具 1 次", Body("进度"));
+            var tools = Body("子工具");
+            Assert.Contains("read_file · 完成", tools);
+            Assert.Single(tools.Split('\n'), line => line.StartsWith("• ", StringComparison.Ordinal));
+
+            // 卡片让行可折叠（段非空 → chevron 出现）。
+            Assert.True(row.HasSections);
+            Assert.True(row.ShowsChevron);
+        }
+        finally
+        {
+            vm?.DetachSharedEvents();
+            try { Directory.Delete(dir, true); } catch (Exception) { /* 临时目录 */ }
+        }
+    }
+
+    private static GrokSession NewSession(string dir) => new(new GrokSessionOptions
+    {
+        Cwd = dir,
+        LeaderEnabled = false,
+        FsBridgeEnabled = false,
+        TerminalBridgeEnabled = false,
+    });
+
+    private static void SetSessionId(GrokSession session, string sessionId) =>
+        typeof(GrokSession).GetProperty(nameof(GrokSession.SessionId))!.SetValue(session, sessionId);
+
+    private static JsonObject SpawnNote(string subagentId, string childSessionId, string description = "子代理") => new()
+    {
+        ["sessionId"] = "parent-1",
+        ["update"] = new JsonObject
+        {
+            ["sessionUpdate"] = "subagent_spawned",
+            ["subagent_id"] = subagentId,
+            ["attempt_id"] = "att-1",
+            ["parent_session_id"] = "parent-1",
+            ["child_session_id"] = childSessionId,
+            ["subagent_type"] = "explore",
+            ["description"] = description,
+        },
+    };
+
+    private static JsonObject FinishNote(string subagentId, string childSessionId, string output) => new()
+    {
+        ["sessionId"] = "parent-1",
+        ["update"] = new JsonObject
+        {
+            ["sessionUpdate"] = "subagent_finished",
+            ["subagent_id"] = subagentId,
+            ["attempt_id"] = "att-1",
+            ["parent_session_id"] = "parent-1",
+            ["child_session_id"] = childSessionId,
+            ["status"] = "completed",
+            ["duration_ms"] = 4_200,
+            ["tool_call_count"] = 1,
+            ["tokens_used"] = 1_000,
+            ["output"] = output,
+        },
+    };
+
+    private static JsonObject ChildFrame(string childSessionId, string kind, string text) => new()
+    {
+        ["sessionId"] = childSessionId,
+        ["update"] = new JsonObject
+        {
+            ["sessionUpdate"] = kind,
+            ["content"] = new JsonObject { ["type"] = "text", ["text"] = text },
+        },
+    };
+
+    private static JsonObject ChildToolCall(string childSessionId, string toolCallId, string title, string status,
+        string path) => new()
+    {
+        ["sessionId"] = childSessionId,
+        ["update"] = new JsonObject
+        {
+            ["sessionUpdate"] = status == "completed" ? "tool_call_update" : "tool_call",
+            ["toolCallId"] = toolCallId,
+            ["title"] = title,
+            ["status"] = status,
+            ["rawInput"] = new JsonObject { ["target_file"] = path },
+        },
+    };
+}

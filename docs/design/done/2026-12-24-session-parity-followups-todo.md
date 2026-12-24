@@ -129,14 +129,34 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 **回归**：`B4dGrokSplitTests.InteractionResolved_Closes_Card_Even_For_Foreign_Session`
 （外部会话 id 的解决帧触发 `InteractionResolved`；同一条外部会话的正文仍被丢弃）。
 
-## 3. C 类：待产品确认
+## 3. C 类：子代理时间线（用户已确认补齐）
 
 ### C1（原第 6 项）子代理时间线
 
-- **现状**：子会话自己的 `session/update` 被 `IsForeignSession` 丢弃（`GrokSession.cs:798-803`）；主会话只按 `SubagentLifecycle` 的 spawn / progress / finish 建一条工具行（`MainWindowViewModel.Session.cs:406-490`，文案见 `desktop/Coax.Acp/SubagentLifecycle.cs`）。
-- **ChatACP**：`src/acp-module/chat/sessionController.ts` 的 child listener 把子代理的 Input / Thought / Tools / Result 组织成卡片时间线（测试见 `src/__tests__/subagentCard.test.ts`）。
-- **待确认**：是否需要补齐子代理时间线。若做，子会话帧必须按 `subagent_id` 路由进卡片，不能并入主会话流；A3 的过滤口径要同步调整。
-- **验收（若做）**：mock 探针 + 单测，证明子会话帧只进卡片、主会话行数不变。
+- **结论**：用户 2026-12-24 确认补齐，实现见下。
+- **原状**：子会话自己的 `session/update` 被 `IsForeignSession` 丢弃（`GrokSession.cs`）；主会话只按 `SubagentLifecycle` 的 spawn / progress / finish 建一条工具行（`MainWindowViewModel.Session.cs`，文案见 `desktop/Coax.Acp/SubagentLifecycle.cs`），行内没有正文。
+- **ChatACP**：`src/acp-module/chat/sessionController.ts` 的 child listener 把子代理的 Input / Thought / Tools / Result 组织成卡片段（测试见 `src/__tests__/subagentCard.test.ts`）；段顺序 Input → Progress → Thought → Tools → Output → Result，子工具 detail 截 200 字符，flush 100 ms 合并。
+
+**实现**（2026-12-24）
+
+| 层 | 落点 |
+|---|---|
+| 登记 | `subagent_spawned` 的 `child_session_id`（缺省退回 `subagent_id`，与 ChatACP 同口径）写进 `GrokSessionState.RememberChildSession` / `KnowsChildSession`；通知先登记再按会话过滤 |
+| 路由 | `GrokSession.OnNotification` 在解决帧之后、外部会话过滤之前截获子会话帧：不写父档案、不触发主 `Update`、不做配置跟踪，只发 `ChildSessionUpdate(childSessionId, update)`；只放行输入 / 思考 / 正文 / 工具四类 |
+| 卡片 | `SessionRuntime.SubagentCards`（child id → `SubagentCardRow`）；`Coax.Acp.SubagentCardModel` 负责分组正文与上限，`SubagentCardRow` 把六个分组挂成 `ToolRow.Sections`（段只建一次、原地换正文） |
+| 上限 | 输入 / 思考 / 输出 / 结果各 64 000 字符（`SessionMemoryBudget.ToolBodyChars`），子工具 128 条、detail 200 字符；正文按 100 ms 物化，分组首次出现即时上图 |
+| 终态 | `SubagentEvent` 增 `Output`（`subagent_finished.output`，缺省读 `result`）→ 卡片「结果」段；progress / finished 的计数进「进度」段 |
+| 折叠 | `ToolRow.Sections` 变化重新通知 `HasSections` / `IsFoldable` / `ShowsChevron`，子代理行因此可展开；行被行预算裁掉时同步摘掉它的卡片 |
+| A3 口径 | 解决帧仍先于一切；子会话帧在会话过滤之前分流，`SessionRouting` 的主会话矩阵不变（子会话 id 从不进主矩阵） |
+
+**验收**：`SubagentCardModelTests` 5 例（段顺序 / 上限 / 子工具原位更新 / detail 截断 / 脏标记）；`SubagentChildRoutingTests` 2 例（网络层：spawn 前的子会话帧被丢弃、spawn 后只走 `ChildSessionUpdate` 且档案为空、父会话帧照常；视图模型：子会话帧后主会话行数不变、卡片六段齐全、可折叠）。mock 的 `fold` 剧本在 `mock-child-a` / `mock-child-b` 的子会话通道推输入 / 思考 / 子工具 / 正文，探针新增 `subagent.card ok=...`（含 `leaked` / `unrouted` 读数）。
+
+- `build.ps1 -Dev -Fast`：0 warning / 0 error。
+- desktop 全量单测：**1528 / 0**（原 1521 + 本轮 7 例）。
+- `probe.ps1 shot fold`：`total=37 pass=36 fail=1`；`subagent.card child=mock-child-a ok=True sections=[输入,进度,思考,子工具,输出,结果] input=12 thought=39 tools=58 output=27 result=31 progress="时长 42s · 子工具 6 次 · 9,500 tokens · 回合 2" leaked=0 unrouted=0`。唯一红项 `thought.end.chase round=1` 在改动前的基线（`git stash` 后同探针）同样红（`remainingAtMark=0` / `reclaimed=False`），属既有偶发。
+- 子代理行带正文后可折叠，全展开态下「正在运行 N 个子任务」组头按归一规则解散；`fold` 探针在 `batch=<none>` 时先 `SetAllFolds(false)` 重新成组再走「点组头」路径（记为 `batch.recovered=CollapseAll`），保住 `batch.*` / `76b-read-*` / `anchor.following.batch` 这几段覆盖。
+
+**已知限制**：子会话帧走 UI 队列逐条 Post（与通知同一路径），未接队列合并；单张卡片正文合计上限约 4 × 64 000 字符 + 子工具列表。子代理行不再并入「正在运行 N 个子任务」组头——全展开时组头解散，收起全部后重新成组。
 
 ## 4. B 类：建议关闭
 

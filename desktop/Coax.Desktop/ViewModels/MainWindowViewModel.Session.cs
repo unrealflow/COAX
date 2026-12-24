@@ -301,7 +301,8 @@ public partial class MainWindowViewModel
         }
     }
 
-    private void ApplyNotification(GrokSessionNotification note, SessionRuntime? target = null)
+    /// <summary>应用一条 ACP 通知（INTERNAL 供单测直接投递，与读线程回调同一入口）。</summary>
+    internal void ApplyNotification(GrokSessionNotification note, SessionRuntime? target = null)
     {
         if (!AcceptsSession(target ?? _activeSession, note.SessionId)) return;
         ApplyNotificationCore(note, target);
@@ -449,6 +450,63 @@ public partial class MainWindowViewModel
                 row.Status = evt.Status is { Length: > 0 } status ? status : "completed";
                 row.Title = SubagentLifecycle.FinishedTitle(
                     evt.Status, evt.DurationMs, row.SubagentDescription, evt.Error);
+                break;
+        }
+
+        // C1：卡片按 child session id 绑定；进度计数与终态结论随生命周期通知落进段里。
+        var card = BindSubagentCard(state, row, evt);
+        if (card is null) return;
+        if (evt.Kind == SubagentEventKind.Progress) card.SetProgress(evt);
+        if (evt.Kind == SubagentEventKind.Finished)
+        {
+            card.SetProgress(evt);
+            card.SetResult(evt.Output);
+        }
+    }
+
+    /// <summary>
+    /// 取（或建）这条子代理行的卡片。child session id 是子会话流的唯一入口：spawn 通知带它；
+    /// progress / finished 常常只带 <c>subagent_id</c>，按行反查已建的卡片，避免再挂一份。
+    /// 同一 child session 换了 attempt 时新行接管新卡，旧行的段保持原样。
+    /// </summary>
+    private static SubagentCardRow? BindSubagentCard(SessionRuntime state, ToolRow row, SubagentEvent evt)
+    {
+        foreach (var candidate in state.SubagentCards.Values)
+        {
+            if (ReferenceEquals(candidate.Row, row)) return candidate;
+        }
+        var childSession = evt.ChildSessionId is { Length: > 0 } child ? child : evt.SubagentId;
+        if (string.IsNullOrEmpty(childSession)) return null;
+        var card = new SubagentCardRow(row);
+        state.SubagentCards[childSession] = card;
+        return card;
+    }
+
+    /// <summary>
+    /// 子代理子会话的流（C1）：按 child session id 只写进对应卡片——不进主会话行、不计未读、
+    /// 不动全局状态。卡片还没建（spawn 未落到 UI 线程 / 非本端发起的子代理）时只计数。
+    /// </summary>
+    private void ApplyChildUpdate(SessionRuntime runtime, string childSessionId, GrokUpdate update)
+    {
+        if (!runtime.SubagentCards.TryGetValue(childSessionId, out var card))
+        {
+            runtime.SubagentFramesUnrouted++;
+            return;
+        }
+        switch (update.Kind)
+        {
+            case GrokUpdateKind.UserMessageChunk:
+                card.AppendInput(update.Text);
+                break;
+            case GrokUpdateKind.AgentThoughtChunk:
+                card.AppendThought(update.Text);
+                break;
+            case GrokUpdateKind.AgentMessageChunk:
+                card.AppendOutput(update.Text);
+                break;
+            case GrokUpdateKind.ToolCall:
+            case GrokUpdateKind.ToolCallUpdate:
+                card.UpsertTool(update.ToolCall);
                 break;
         }
     }

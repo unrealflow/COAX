@@ -319,6 +319,12 @@ public sealed class GrokSession : IAsyncDisposable
     /// </summary>
     public IReadOnlyList<string> SessionIds => _state.SessionIds;
 
+    /// <summary>
+    /// 子代理（子会话）的流式更新：按 child session id 交给子代理卡片（C1）。
+    /// 这些帧不进父会话档案、不进主会话 <see cref="Update"/>，也不参与会话级配置跟踪。
+    /// </summary>
+    public event Action<string, GrokUpdate>? ChildSessionUpdate;
+
     /// <summary>把焦点切到某个已创建的会话：后续 prompt / cancel / set_model 都打给它（nx 的 focusSession）。</summary>
     public bool ActivateSession(string sessionId) => _state.ActivateSession(sessionId);
 
@@ -785,6 +791,20 @@ public sealed class GrokSession : IAsyncDisposable
                     Safe(() => InteractionResolved?.Invoke(toolCallId), "InteractionResolved");
                     return;
                 }
+                // 子代理的子会话流：只进子代理卡片（C1），不写父档案、不触发主会话 Update。
+                if (update.SessionId is { Length: > 0 } childSessionId
+                    && _state.KnowsChildSession(childSessionId))
+                {
+                    if (update.RawKind is GrokProtocol.UpdateKind.UserMessageChunk
+                        or GrokProtocol.UpdateKind.AgentThoughtChunk
+                        or GrokProtocol.UpdateKind.AgentMessageChunk
+                        or GrokProtocol.UpdateKind.ToolCall
+                        or GrokProtocol.UpdateKind.ToolCallUpdate)
+                    {
+                        Safe(() => ChildSessionUpdate?.Invoke(childSessionId, update), "ChildSessionUpdate");
+                    }
+                    return;
+                }
                 if (IsForeignSession(update.SessionId))
                 {
                     NoteForeignSession(update.SessionId, update.RawKind);
@@ -804,6 +824,14 @@ public sealed class GrokSession : IAsyncDisposable
                     return;
                 }
                 var note = GrokSessionNotification.Parse(parameters);
+                // 先登记 child session id：其后子会话的流按它路由进卡片（C1）。登记先于会话过滤，
+                // 子通道上的同一份生命周期也能补上映射（与 ChatACP 的 childId 回退同口径）。
+                if (note.Subagent is { } subagent)
+                {
+                    _state.RememberChildSession(subagent.ChildSessionId is { Length: > 0 } childId
+                        ? childId
+                        : subagent.SubagentId);
+                }
                 if (IsForeignSession(note.SessionId))
                 {
                     NoteForeignSession(note.SessionId, note.Kind);

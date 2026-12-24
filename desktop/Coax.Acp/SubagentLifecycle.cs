@@ -35,7 +35,8 @@ public sealed record SubagentEvent(
     int TurnCount,
     int ToolCallCount,
     long TokensUsed,
-    IReadOnlyList<string> ToolsUsed)
+    IReadOnlyList<string> ToolsUsed,
+    string? Output = null)
 {
     /// <summary>
     /// 从 <c>_x.ai/session_notification</c> 的 params 解析；不是子代理事件时返回 null。
@@ -80,7 +81,9 @@ public sealed record SubagentEvent(
             (Json.IntOf(update, "tool_call_count") ?? Json.IntOf(update, "toolCallCount") ??
                 Json.IntOf(update, "tool_calls") ?? 0),
             Json.LongOf(update, "tokens_used") ?? Json.LongOf(update, "tokensUsed") ?? 0,
-            tools);
+            tools,
+            // 完成通知里的最终结论：ChatACP 把它作为卡片的 Result 段（Grok 的 output 字段）。
+            Json.StrOf(update, "output") ?? Json.StrOf(update, "result"));
     }
 
     private static long DurationOf(JsonObject update) =>

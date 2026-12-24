@@ -324,9 +324,18 @@ public partial class MainWindow
         }
 
         // ── 组头：单击展开批行，再点批内单行（用户点「执行 N 条命令」/ 其成员的同一路径）──
-        var batch = await Dispatcher.UIThread.InvokeAsync(() =>
-            _vm?.DisplayRows.OfType<ToolBatchRow>()
-                .FirstOrDefault(b => b.Items.Count >= 2 && b.Items.Any(i => ToolBatchRow.IsRunMember(i))));
+        ToolBatchRow? FindRunBatch() => _vm?.DisplayRows.OfType<ToolBatchRow>()
+            .FirstOrDefault(b => b.Items.Count >= 2 && b.Items.Any(i => ToolBatchRow.IsRunMember(i)));
+        var batch = await Dispatcher.UIThread.InvokeAsync(FindRunBatch);
+        if (batch is null)
+        {
+            // 全展开态里每条工具行都可折，归一规则会把成员已展开的组头解散（子代理行带正文后
+            // 同样如此），这一段在展开态没有组头可点；先收起全部让 run 重新成组再走同一条路径。
+            await Dispatcher.UIThread.InvokeAsync(() => _vm?.SetAllFolds(false));
+            await SettleAsync();
+            report.AppendLine("batch.recovered=CollapseAll");
+            batch = await Dispatcher.UIThread.InvokeAsync(FindRunBatch);
+        }
         if (batch is not null)
         {
             if (await RealizeRowAsync(batch, fromBottom: false))
@@ -752,7 +761,7 @@ public partial class MainWindow
     {
         var snapshot = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            if (_vm is null) return "subagent=<no-vm>";
+            if (_vm is null) return ("subagent=<no-vm>", "subagent.card ok=False reason=<no-vm>");
             var tools = _vm.DisplayRows.SelectMany(row => row switch
                 {
                     ToolBatchRow batch => (IEnumerable<ToolRow>)batch.Items,
@@ -775,13 +784,70 @@ public partial class MainWindow
             var retired = $"sub_parity_d:current={tracker?.CurrentAttempt("sub_parity_d") ?? "-"} " +
                           $"d1={tracker?.PhaseOf("sub_parity_d", "att-d1")?.ToString() ?? "-"} " +
                           $"d2={tracker?.PhaseOf("sub_parity_d", "att-d2")?.ToString() ?? "-"}";
-            return $"subagent.rows count={tools.Count} " +
-                   $"mixed={tools.Any(t => t.IsRunning) && tools.Any(t => t.IsCompleted)} {rows}\n" +
-                   $"subagent.attempts {attempts}\n" +
-                   $"subagent.retired {retired}\n" +
-                   $"subagent.batch label=\"{batch?.Label ?? "<none>"}\" items={batch?.Items.Count ?? 0}";
+            return ($"subagent.rows count={tools.Count} " +
+                    $"mixed={tools.Any(t => t.IsRunning) && tools.Any(t => t.IsCompleted)} {rows}\n" +
+                    $"subagent.attempts {attempts}\n" +
+                    $"subagent.retired {retired}\n" +
+                    $"subagent.batch label=\"{batch?.Label ?? "<none>"}\" items={batch?.Items.Count ?? 0}",
+                    DescribeSubagentCard(_vm.ActiveSessionRuntime));
         });
-        report.AppendLine(snapshot);
+        report.AppendLine(snapshot.Item1);
+        report.AppendLine(snapshot.Item2);
+    }
+
+    /// <summary>
+    /// 子代理卡片（C1）：mock 在 <c>mock-child-a</c> 的子会话通道推了输入 / 思考 / 子工具 / 正文，
+    /// 完成通知带结论。断言这些正文只出现在卡片段里，主会话行（含其它子代理行）一条都不带。
+    /// </summary>
+    private static string DescribeSubagentCard(SessionRuntime? runtime)
+    {
+        if (runtime is null) return "subagent.card ok=False reason=<no-runtime>";
+        if (!runtime.SubagentCards.TryGetValue("mock-child-a", out var card))
+        {
+            return $"subagent.card ok=False reason=<no-card> unrouted={runtime.SubagentFramesUnrouted}";
+        }
+        var sections = card.Row.Sections;
+        var labels = string.Join(",", sections.Select(s => s.Label));
+        string Body(string label) => sections.FirstOrDefault(s => s.Label == label)?.Body ?? "";
+        var input = Body("输入");
+        var progress = Body("进度");
+        var thought = Body("思考");
+        var childTools = Body("子工具");
+        var output = Body("输出");
+        var result = Body("结果");
+        // 隔离：子会话标记不得出现在卡片行以外的任何行（正文 / 标题 / 工具段）。
+        var leaked = 0;
+        foreach (var row in runtime.Rows)
+        {
+            if (row is ToolRow tool && ReferenceEquals(tool, card.Row)) continue;
+            var text = row switch
+            {
+                AssistantRow assistant => assistant.Text,
+                ThoughtRow thoughtRow => thoughtRow.Text,
+                UserRow user => user.Text,
+                ToolRow other => other.Title + "\n" +
+                                 string.Join("\n", other.Sections.Select(s => s.Body)),
+                _ => "",
+            };
+            if (text.Contains("CHILD-A-", StringComparison.Ordinal)) leaked++;
+        }
+        var ok = labels.Contains("输入", StringComparison.Ordinal)
+                 && labels.Contains("思考", StringComparison.Ordinal)
+                 && labels.Contains("子工具", StringComparison.Ordinal)
+                 && labels.Contains("输出", StringComparison.Ordinal)
+                 && labels.Contains("结果", StringComparison.Ordinal)
+                 && input.Contains("核对折叠预览", StringComparison.Ordinal)
+                 && thought.Contains("CHILD-A-THOUGHT", StringComparison.Ordinal)
+                 && childTools.Contains("read_file", StringComparison.Ordinal)
+                 && output.Contains("CHILD-A-OUTPUT", StringComparison.Ordinal)
+                 && result.Contains("已核对", StringComparison.Ordinal)
+                 && leaked == 0
+                 && runtime.SubagentFramesUnrouted == 0;
+        var progressBrief = progress.Length <= 60 ? progress : progress[..60] + "…";
+        return $"subagent.card child=mock-child-a ok={ok} sections=[{labels}] " +
+               $"input={input.Length} thought={thought.Length} tools={childTools.Length} " +
+               $"output={output.Length} result={result.Length} progress=\"{progressBrief}\" " +
+               $"leaked={leaked} unrouted={runtime.SubagentFramesUnrouted}";
     }
 
     /// <summary>

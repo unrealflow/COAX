@@ -819,6 +819,38 @@ internal static class Program
                 },
                 ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-102" },
             }).ConfigureAwait(false);
+            // 4d-1b) 子代理的子会话流（child_session_id 通道）：只应进子代理卡片，不进主会话流。
+            await ChildUpdateAsync("mock-child-a", new JsonObject
+            {
+                ["sessionUpdate"] = "user_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = "核对折叠预览的视觉行预算" },
+            }).ConfigureAwait(false);
+            await ChildUpdateAsync("mock-child-a", new JsonObject
+            {
+                ["sessionUpdate"] = "agent_thought_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = "CHILD-A-THOUGHT 先读 FoldPreviewContract。" },
+            }).ConfigureAwait(false);
+            await ChildUpdateAsync("mock-child-a", new JsonObject
+            {
+                ["sessionUpdate"] = "tool_call",
+                ["toolCallId"] = "child-a-read-1",
+                ["title"] = "read_file",
+                ["kind"] = "read",
+                ["status"] = "in_progress",
+                ["rawInput"] = new JsonObject { ["target_file"] = "desktop/Coax.Acp/FoldPreviewContract.cs" },
+            }).ConfigureAwait(false);
+            await ChildUpdateAsync("mock-child-a", new JsonObject
+            {
+                ["sessionUpdate"] = "tool_call_update",
+                ["toolCallId"] = "child-a-read-1",
+                ["status"] = "completed",
+                ["rawInput"] = new JsonObject { ["target_file"] = "desktop/Coax.Acp/FoldPreviewContract.cs" },
+            }).ConfigureAwait(false);
+            await ChildUpdateAsync("mock-child-a", new JsonObject
+            {
+                ["sessionUpdate"] = "agent_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = "CHILD-A-OUTPUT 预览行预算与折叠态一致。" },
+            }).ConfigureAwait(false);
             await NotifyAsync("_x.ai/session_notification", new JsonObject
             {
                 ["sessionId"] = SessionId,
@@ -833,6 +865,12 @@ internal static class Program
                     ["description"] = "核对 sticky prompt 与 Markdown H4–H6",
                 },
                 ["_meta"] = new JsonObject { ["eventId"] = $"{SessionId}-104" },
+            }).ConfigureAwait(false);
+            // 子会话帧要在 spawn 之后到（spawn 登记 child id，卡片才建得起来）。
+            await ChildUpdateAsync("mock-child-b", new JsonObject
+            {
+                ["sessionUpdate"] = "agent_thought_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = "CHILD-B-THOUGHT 只看 sticky prompt。" },
             }).ConfigureAwait(false);
             await NotifyAsync("_x.ai/session_notification", new JsonObject
             {
@@ -1624,6 +1662,26 @@ internal static class Program
                 },
             },
         });
+    }
+
+    /// <summary>
+    /// 子代理子会话的 session/update：<c>sessionId</c> 是 child_session_id（不是父会话）。
+    /// 桌面端只应把它路由进子代理卡片（C1），主会话流与档案都不得出现这些正文。
+    /// </summary>
+    private static Task ChildUpdateAsync(string childSessionId, JsonObject update)
+    {
+        Send(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "session/update",
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = childSessionId,
+                ["update"] = update,
+                ["_meta"] = new JsonObject { ["updateType"] = Str(update, "sessionUpdate") ?? "" },
+            },
+        });
+        return Task.CompletedTask;
     }
 
     private static async Task<JsonNode?> ReverseAsync(string method, JsonObject p, CancellationToken ct)

@@ -1884,6 +1884,10 @@ public sealed partial class ToolRow : TranscriptRow
         // 段只在展开时渲染：展开后才解码缩略图；展开态新增的段同样补一次。
         Sections.CollectionChanged += (_, e) =>
         {
+            // 段是流式追加的（子代理卡片 C1）：新增段后要让 chevron / 可折叠性重读一次。
+            OnPropertyChanged(nameof(HasSections));
+            OnPropertyChanged(nameof(IsFoldable));
+            OnPropertyChanged(nameof(ShowsChevron));
             if (!IsExpanded || e.NewItems is not { } added) return;
             foreach (ToolSection section in added) section.EnsureThumbnail();
         };

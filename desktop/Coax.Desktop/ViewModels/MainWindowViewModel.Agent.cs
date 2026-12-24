@@ -1950,6 +1950,12 @@ public partial class MainWindowViewModel
         session.SessionNotification += onNotification;
         unhooks.Add(() => session.SessionNotification -= onNotification);
 
+        // 子代理子会话的流（C1）：只进子代理卡片。走 Post 与通知同一队列，保证 spawn 先于子流落地。
+        Action<string, GrokUpdate> onChildUpdate = (childSessionId, update) =>
+            Post(() => ApplyChildUpdate(runtime, childSessionId, update));
+        session.ChildSessionUpdate += onChildUpdate;
+        unhooks.Add(() => session.ChildSessionUpdate -= onChildUpdate);
+
         // 分母随 agent 上报的窗口走（模型元数据 / _x.ai/session/info 的 override）。
         Action<int?> onContextWindow = tokens => Post(() => ApplySessionContextWindow(runtime, tokens));
         session.ContextWindowChanged += onContextWindow;
