@@ -298,6 +298,7 @@ public sealed class RowsStreamingIncrementalTests
             $"fence scan should be incremental: scans={row.PreviewFenceScanCharsForTest} len={row.Text.Length}");
 
         // 关栏后再追加足够长正文，预览起点越过关栏行，不再回退到开栏。
+        // 尾部行数控制在单行上限（96K）内，保证仍走完整正文的预览计算。
         row.AppendStreaming("```\n");
         row.FlushStreaming();
         for (var i = 0; i < 2000; i++)

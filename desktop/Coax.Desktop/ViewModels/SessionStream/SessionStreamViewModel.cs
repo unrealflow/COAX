@@ -1664,6 +1664,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         {
             LocalId = runtime.LocalId + ":transcript",
             Session = runtime.Session,
+            SessionId = runtime.SessionId,
+            LoadingSessionId = runtime.LoadingSessionId,
             Workspace = runtime.Workspace,
             Replaying = true,
         };

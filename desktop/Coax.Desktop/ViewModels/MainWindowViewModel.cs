@@ -927,7 +927,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         Stream.OnRowsChanged(runtime, e);
 
     public void RebuildDisplayWindow(SessionRuntime runtime) => Stream.RebuildDisplayWindow(runtime);
-    public void FinishReplayThought(SessionRuntime runtime) => CloseThought(runtime);
+    public void FinishReplayThought(SessionRuntime runtime) => CloseSegmentCore(runtime);
+    public void CloseSegment(SessionRuntime runtime) => CloseSegmentCore(runtime);
     public void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns) =>
         Stream.BackfillLoadedHistory(runtime, desiredUserTurns);
 

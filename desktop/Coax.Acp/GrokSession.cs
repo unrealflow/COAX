@@ -148,6 +148,13 @@ public sealed class GrokSessionOptions
     /// </summary>
     public GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
 
+    /// <summary>
+    /// 一条连接上同时承载多个需要收流的会话（worker 标签页）：session/update 按 sessionId
+    /// 落到各自会话，不因不是当前焦点会话而丢弃。主会话保持 false：只收当前 / 正在加载的
+    /// 会话，子代理等外部会话的流不会混进主会话。
+    /// </summary>
+    public bool MultiSession { get; init; }
+
     public Action<string>? Log { get; init; }
     public TranscriptRecorder? Transcript { get; init; }
 
@@ -207,6 +214,7 @@ public sealed class GrokSessionOptions
         LeaderDiscoveryHome = LeaderDiscoveryHome,
         LeaderDiscoveryIncludeBoundPipes = LeaderDiscoveryIncludeBoundPipes,
         LeaderSupervisor = LeaderSupervisor,
+        MultiSession = MultiSession,
         Log = log,
         Transcript = Transcript,
     };
@@ -757,6 +765,11 @@ public sealed class GrokSession : IAsyncDisposable
                     Emit($"[leader] replay frame skipped: {update.RawKind}");
                     return;
                 }
+                if (IsForeignSession(update.SessionId))
+                {
+                    NoteForeignSession(update.SessionId, update.RawKind);
+                    return;
+                }
                 // Leader broadcast resolution: another subscriber answered this tool call.
                 // Close the card locally and swallow the JSON-RPC reply (no second answer).
                 if (update.RawKind == GrokProtocol.NotificationKind.InteractionResolved)
@@ -782,6 +795,11 @@ public sealed class GrokSession : IAsyncDisposable
                     return;
                 }
                 var note = GrokSessionNotification.Parse(parameters);
+                if (IsForeignSession(note.SessionId))
+                {
+                    NoteForeignSession(note.SessionId, note.Kind);
+                    return;
+                }
                 Safe(() => SessionNotification?.Invoke(note), "SessionNotification");
                 return;
             }
@@ -807,6 +825,39 @@ public sealed class GrokSession : IAsyncDisposable
                 Safe(() => VendorNotification?.Invoke(method, parameters), "VendorNotification");
                 return;
         }
+    }
+
+    /// <summary>
+    /// 报文是否属于当前会话之外的会话（子代理 / 其它连接上的会话）。
+    /// 空 sessionId 放行（兼容不带 id 的 mock 与测试）；正在 session/load 的设备放行目标会话；
+    /// worker 等多会话连接（<see cref="GrokSessionOptions.MultiSession"/>）放行本连接登记过的会话。
+    /// </summary>
+    private bool IsForeignSession(string? sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        if (string.Equals(sessionId, _state.SessionId, StringComparison.Ordinal)) return false;
+        if (string.Equals(sessionId, _state.LoadingSessionId, StringComparison.Ordinal)) return false;
+        if (_options.MultiSession && _state.KnowsSession(sessionId)) return false;
+        return true;
+    }
+
+    private readonly object _foreignLogGate = new();
+    private readonly HashSet<string> _foreignSessionsLogged = new(StringComparer.Ordinal);
+    private int _foreignSessionDrops;
+
+    /// <summary>被按 sessionId 丢弃的外部会话报文数（观测 / 测试用）。</summary>
+    internal int ForeignSessionDrops => Volatile.Read(ref _foreignSessionDrops);
+
+    private void NoteForeignSession(string? sessionId, string kind)
+    {
+        Interlocked.Increment(ref _foreignSessionDrops);
+        var sid = sessionId ?? "";
+        bool first;
+        lock (_foreignLogGate)
+        {
+            first = _foreignSessionsLogged.Count < 16 && _foreignSessionsLogged.Add(sid);
+        }
+        if (first) Emit($"[route] foreign session frame dropped: sid={sid} kind={kind}");
     }
 
     /// <summary>

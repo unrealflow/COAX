@@ -411,72 +411,84 @@ public sealed class SessionController
     public async Task<TranscriptReplayResult> ReplayTranscriptAsync(bool agentReplaysBody = false)
     {
         if (Runtime.Transcript is not { } log) return TranscriptReplayResult.NoArchive;
-        TranscriptSlice slice;
-        // 先取长度再读尾；catch 里不得再碰 log.Length（档案 Open 后被删除 / 权限变化会让长度读取本身抛错）。
-        var tailLength = 0L;
+        // 回放的是这条档案自己的会话：运行时可能还挂着上一会话的 id（session/load 复用连接），
+        // Apply 的会话过滤会把整段历史当成别人的报文丢掉。调用方已登记身份（载入在飞 / 新建载入）
+        // 时沿用它的；只为本次回放临时登记，收尾复位。
+        var adoptIdentity = Runtime.LoadingSessionId.Length == 0;
+        if (adoptIdentity) Runtime.LoadingSessionId = log.SessionId;
         try
         {
-            tailLength = log.Length;
-            slice = log.ReadTail(tailLength);
-        }
-        catch (Exception ex)
-        {
-            _diag.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
-            Runtime.TranscriptCursor = tailLength;
-            Runtime.TranscriptPageEnd = tailLength;
-            Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
-            return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
-        }
+            TranscriptSlice slice;
+            // 先取长度再读尾；catch 里不得再碰 log.Length（档案 Open 后被删除 / 权限变化会让长度读取本身抛错）。
+            var tailLength = 0L;
+            try
+            {
+                tailLength = log.Length;
+                slice = log.ReadTail(tailLength);
+            }
+            catch (Exception ex)
+            {
+                _diag.PostAgentLog($"[session] 读取 Grok 档案失败 {log.Path}：{ex.Message}");
+                Runtime.TranscriptCursor = tailLength;
+                Runtime.TranscriptPageEnd = tailLength;
+                Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
+                return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
+            }
 
-        if (slice.Failed)
-        {
-            // 尾部窗口连一条完整行都没拿到（回退扩读耗尽）：不能把扫描起点当成页首游标写回，
-            // 否则会跳过其后的内容。先保留尾页位置作为磁盘重试点；
-            // 若调用方随后采信 agent 全量回放，则把游标归 0，避免尾部事件被再读一遍。
-            _diag.PostAgentLog($"[session] Grok 档案尾部读取失败（未应用任何行）：{log.Path} " +
-                               $"cursor={Runtime.TranscriptCursor} tail={slice.PageEnd}");
-            Runtime.TranscriptCursor = slice.PageEnd;
+            if (slice.Failed)
+            {
+                // 尾部窗口连一条完整行都没拿到（回退扩读耗尽）：不能把扫描起点当成页首游标写回，
+                // 否则会跳过其后的内容。先保留尾页位置作为磁盘重试点；
+                // 若调用方随后采信 agent 全量回放，则把游标归 0，避免尾部事件被再读一遍。
+                _diag.PostAgentLog($"[session] Grok 档案尾部读取失败（未应用任何行）：{log.Path} " +
+                                   $"cursor={Runtime.TranscriptCursor} tail={slice.PageEnd}");
+                Runtime.TranscriptCursor = slice.PageEnd;
+                Runtime.TranscriptPageEnd = slice.PageEnd;
+                Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
+                return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
+            }
+
+            Runtime.Replaying = true;
+            Runtime.ReplayCount = 0;
+            // 游标先落到尾页起点：补齐 / 预算裁剪都从这里继续向前读。
+            Runtime.TranscriptCursor = slice.StartOffset;
             Runtime.TranscriptPageEnd = slice.PageEnd;
-            Runtime.OnTranscriptTailReadFailed(agentReplaysBody);
-            return new TranscriptReplayResult(TranscriptReplayStatus.ReadFailed, 0);
-        }
-
-        Runtime.Replaying = true;
-        Runtime.ReplayCount = 0;
-        // 游标先落到尾页起点：补齐 / 预算裁剪都从这里继续向前读。
-        Runtime.TranscriptCursor = slice.StartOffset;
-        Runtime.TranscriptPageEnd = slice.PageEnd;
-        var sliceWatch = System.Diagnostics.Stopwatch.StartNew();
-        var applied = 0;
-        for (var i = 0; i < slice.Count; i++)
-        {
-            if (slice.ParseAt(i) is not { } update) continue;
-            var firstNew = Runtime.Rows.Count;
-            var sourceOffset = slice.OffsetOf(i);
-            _update.ApplyUpdate(Runtime, update);
-            // 这一条事件物化出的行都记下源偏移：预算裁头行时游标能推进到最早保留行。
-            for (var r = firstNew; r < Runtime.Rows.Count; r++) Runtime.Rows[r].SourceOffset = sourceOffset;
-            applied++;
-            if (sliceWatch.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
-            sliceWatch.Restart();
+            var sliceWatch = System.Diagnostics.Stopwatch.StartNew();
+            var applied = 0;
+            for (var i = 0; i < slice.Count; i++)
+            {
+                if (slice.ParseAt(i) is not { } update) continue;
+                var firstNew = Runtime.Rows.Count;
+                var sourceOffset = slice.OffsetOf(i);
+                _update.ApplyUpdate(Runtime, update);
+                // 这一条事件物化出的行都记下源偏移：预算裁头行时游标能推进到最早保留行。
+                for (var r = firstNew; r < Runtime.Rows.Count; r++) Runtime.Rows[r].SourceOffset = sourceOffset;
+                applied++;
+                if (sliceWatch.Elapsed.TotalMilliseconds < UiWorkScheduler.SliceBudgetMs) continue;
+                sliceWatch.Restart();
+                FlushStreamingRows(Runtime);
+                Runtime.EnforceRowBudget(force: true);
+                await WorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+            }
             FlushStreamingRows(Runtime);
+            Runtime.AssistantRow?.FinalizeStreaming();
             Runtime.EnforceRowBudget(force: true);
-            await WorkScheduler.YieldBelowInputAsync().ConfigureAwait(true);
+            // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
+            // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
+            if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
+                _update.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
+            Runtime.EnforceRowBudget(force: true);
+            // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
+            Runtime.SuppressReplay = true;
+            StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
+                            $"chars={Runtime.RowChars} start={slice.StartOffset} cursor={Runtime.TranscriptCursor} " +
+                            $"heapMb={GC.GetTotalMemory(false) / 1048576} privMb={MemoryGuard.PrivateMb}");
+            return new TranscriptReplayResult(TranscriptReplayStatus.Restored, applied);
         }
-        FlushStreamingRows(Runtime);
-        Runtime.AssistantRow?.FinalizeStreaming();
-        Runtime.EnforceRowBudget(force: true);
-        // 尾部窗口可能只截到最近 1–2 个用户回合：从更早的页补齐到 3 个，
-        // 保证「最近 3 个用户回合不折叠」在载入历史会话时同样成立（文档 §1 R3）。
-        if (Runtime.Rows.OfType<UserRow>().Count() < SessionRuntime.HistoryProtectedTurns)
-            _update.BackfillLoadedHistory(Runtime, SessionRuntime.HistoryProtectedTurns);
-        Runtime.EnforceRowBudget(force: true);
-        // session/load 稍后会把整段历史再推一遍：屏幕上这份来自磁盘，重放行丢弃。
-        Runtime.SuppressReplay = true;
-        StartTrace.Mark($"transcript.replay applied={applied} rows={Runtime.Rows.Count} " +
-                        $"chars={Runtime.RowChars} start={slice.StartOffset} cursor={Runtime.TranscriptCursor} " +
-                        $"heapMb={GC.GetTotalMemory(false) / 1048576} privMb={MemoryGuard.PrivateMb}");
-        return new TranscriptReplayResult(TranscriptReplayStatus.Restored, applied);
+        finally
+        {
+            if (adoptIdentity) Runtime.LoadingSessionId = "";
+        }
     }
 
     // ───────────────────────────── 载入 ─────────────────────────────
@@ -498,6 +510,10 @@ public sealed class SessionController
 
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         _lifecycle.PrepareLoadState(runtime);
+        // 载入在飞期间用 LoadingSessionId 命中；必须在读档案回放之前写入：
+        // 回放行同样经过视图模型的按会话路由，届时身份还是旧会话会被整批丢弃。
+        // 重复点同一条历史只切视图。
+        runtime.LoadingSessionId = sessionId;
         // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
         runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
         var replayResult = runtime.Transcript is null
@@ -506,8 +522,6 @@ public sealed class SessionController
             : await runtime.Controller!.ReplayTranscriptAsync(agentReplaysBody: replay).ConfigureAwait(true);
         var restored = replayResult.Applied;
         var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
-        // 载入在飞期间用 LoadingSessionId 命中；重复点同一条历史只切视图。
-        runtime.LoadingSessionId = sessionId;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
         // 档案已重建会话流时，session/load 的重放行一律丢弃；没有档案时按 resume 语义决定。
         if (restored == 0) _lifecycle.SetReplaySuppression(runtime, suppress: !replay);
@@ -517,6 +531,7 @@ public sealed class SessionController
         // 回放期不结算 auto-continue，回合缓冲不留上一回合的正文。
         runtime.TurnAssistant.Clear();
         runtime.TurnAssistantText = "";
+        runtime.TurnFinalText = "";
         runtime.ReplayCount = 0;
         runtime.ReplayLabel = replay ? "正在载入历史会话" : "正在续接历史会话";
         runtime.StatusPill = "启动中";
@@ -777,10 +792,13 @@ public sealed class SessionController
                         if (turnSeq > 0)
                         {
                             // 回合结束的助手交付在行上定稿；它与用户原话分开存，细调合并只采纳交付。
-                            var agentText = runtime.AssistantRow?.Text
-                                            ?? (runtime.TurnAssistantText.Length > 0
-                                                ? runtime.TurnAssistantText
-                                                : runtime.TurnAssistant.ToString());
+                            var agentText = runtime.AssistantRow?.Text is { Length: > 0 } liveText
+                                            ? liveText
+                                            : runtime.TurnFinalText.Length > 0
+                                                ? runtime.TurnFinalText
+                                                : runtime.TurnAssistantText.Length > 0
+                                                    ? runtime.TurnAssistantText
+                                                    : runtime.TurnAssistant.ToString();
                             NoteUserTurn(new UserTurnRecord(turnSeq, text, agentText, ok, stopReason));
                             // 成功真实用户回合：把主输出交给本工作区的 turn 作业（失败回合不触发）。
                             if (ok)
@@ -867,11 +885,11 @@ public sealed class SessionController
             }
             else
             {
-                runtime.AssistantRow?.FinalizeStreaming();
-                runtime.AssistantRow = null;
-                runtime.ThoughtRow = null;
+                // 新宿主回合是分段边界：收尾上一段思考与正文（与原「正文定稿 / 思考清空」同口径）。
+                _uiBridge.CloseSegment(runtime);
                 runtime.ToolRows.Clear();
                 runtime.TurnAssistantText = "";
+                runtime.TurnFinalText = "";
                 runtime.TurnAssistant.Clear();
                 runtime.StatusPill = "工作中";
                 runtime.StatusText = "工作中";
@@ -893,7 +911,11 @@ public sealed class SessionController
                 var prompt = runtime.PromptOverride is { } promptOverride
                     ? await promptOverride(blocks, ct).ConfigureAwait(true)
                     : await runtime.Session!.PromptAsync(blocks).ConfigureAwait(true);
-                reply = runtime.AssistantRow?.Text ?? runtime.TurnAssistant.ToString();
+                reply = runtime.AssistantRow?.Text is { Length: > 0 } liveReply
+                    ? liveReply
+                    : runtime.TurnFinalText.Length > 0
+                        ? runtime.TurnFinalText
+                        : runtime.TurnAssistant.ToString();
                 if (ct.IsCancellationRequested)
                 {
                     kind = TurnOutcomeKind.Cancelled;

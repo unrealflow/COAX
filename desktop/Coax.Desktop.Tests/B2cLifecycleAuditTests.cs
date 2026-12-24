@@ -53,7 +53,9 @@ public sealed class B2cLifecycleAuditTests
         {
             "desktop/Coax.Desktop/Services/PtyHostServer.cs:52",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:233",
-            "desktop/Coax.Desktop/Views/MainWindow.Evidence.cs:2757",
+            "desktop/Coax.Desktop/Views/MainWindow.Evidence.cs:2773",
+            // 退出期有界等待：Dispose 取消延后清理后最多等 2 s，超时留给进程回收。
+            "desktop/Coax.Desktop/Services/TurnHistoryService.cs:222",
             "desktop/Coax.Desktop/Services/PtyHostClient.cs:376",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:234",
             "desktop/Coax.Desktop/Services/CoaxCli.cs:235",

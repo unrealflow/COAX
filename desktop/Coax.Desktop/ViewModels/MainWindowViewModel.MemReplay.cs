@@ -143,8 +143,7 @@ public partial class MainWindowViewModel
         }
 
         // 一个窗口就是一整段会话：收尾时把尾部行落盘，让稳态可被 5 s 采样看到。
-        FinalizeAssistantTail();
-        CloseThought();
+        CloseSegmentCore(runtime);
         StartTrace.Mark($"memory.replay.done applied={applied} passes={passes} " +
                         $"rows={runtime.Rows.Count} chars={runtime.RowChars} elapsed={started.Elapsed.TotalSeconds:0}s");
         AddLog($"[mem-replay] 完成 applied={applied} passes={passes} rows={runtime.Rows.Count} " +

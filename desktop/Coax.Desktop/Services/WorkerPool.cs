@@ -536,6 +536,8 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 HostTransport = AcpHostTransport.Available,
                 Log = message => _log?.Invoke($"[{slot.Id}] {message}"),
                 ExtraEnv = BuildWorkerEnv(slot, verbatim ? agent!.Env : null),
+                // worker 标签页共享一条连接：按报文 sessionId 收进各自会话，切焦点不丢后台会话的流。
+                MultiSession = true,
             });
             Hook(slot.Id, slot, session);
             await session.StartAsync(ct).ConfigureAwait(false);

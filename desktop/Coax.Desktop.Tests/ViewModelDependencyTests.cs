@@ -41,6 +41,7 @@ public sealed class ViewModelDependencyTests
             "UiDefaults.CopyPaste", "UiDefaults.Shell", "ContextBudget.ResolveWindow", "ProbeWindowState",
             "WindowId", "WindowStart", "WindowPinned", "WindowKeep", "WindowTokens", "ContextWindow",
             "RowWindow", "DisplayWindow", "AttachWindow", "DetachWindow", "MainWindowViewModel",
+            "TailWindow",
             "WindowService", "WindowRequested", "WindowChanged", "ReportWindow",
             "IsWindowActive", "RaiseAttentionWindowHint", "RegisterWindowPanels", "WindowPanels",
             // 上下文用量分母（token 窗口），不是 UI 窗口：ContextBudget.ModelWindow /

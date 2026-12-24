@@ -473,7 +473,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private async Task BuildContextAsync()
     {
         var context = await _service.BuildContextAsync(string.IsNullOrWhiteSpace(SuggestQuery) ? null : SuggestQuery).ConfigureAwait(true);
-        ContextText = context.ToJsonString();
+        ContextText = context.ToDisplayJson();
     }
 
     [RelayCommand]
@@ -486,7 +486,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     [RelayCommand]
     private void CollectDiagnostics()
     {
-        DiagnosticsText = _service.CollectDiagnostics().ToJsonString();
+        DiagnosticsText = _service.CollectDiagnostics().ToDisplayJson();
     }
 
     [RelayCommand]

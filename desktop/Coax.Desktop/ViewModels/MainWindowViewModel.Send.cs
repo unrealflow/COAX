@@ -1068,14 +1068,14 @@ public partial class MainWindowViewModel
             if (recordInput && active) InputText = "";
             if (active) ApplyRuntimeStatus(runtime);
             var shown = text;
-            runtime.AssistantRow?.FinalizeStreaming();
+            // 新用户回合是可见分段边界：上一段正文定稿、思考收尾（ChatACP userMessage 重置 streamSeg）。
+            CloseSegmentCore(runtime);
             // 回显只留名称 / MIME / 字节数与缩略图：完整 base64 已经进了本次 ACP prompt，
             // 再跟着会话行常驻会按「行数 × 单图上限」长期占内存（ChatACP 同样只留 slim 回显）。
             runtime.Rows.Add(new UserRow(shown, EchoImages(images), messageId, source));
-            runtime.AssistantRow = null;
-            runtime.ThoughtRow = null;
             runtime.ToolRows.Clear();
             runtime.TurnAssistantText = "";
+            runtime.TurnFinalText = "";
             runtime.TurnAssistant.Clear();
             RefreshSessionTabs();
             if (!pinBottom) return;
@@ -1143,7 +1143,7 @@ public partial class MainWindowViewModel
         runtime.TurnUsage = usage;
         runtime.LiveUsageGate.ObserveFinal(ContextBudget.TurnUsed(usage), Environment.TickCount64);
         if (ProjectsToComposer(runtime)) SetTurnUsage(usage);
-        if (runtime.AssistantRow is null)
+        if (runtime.AssistantRow is null && runtime.TurnFinalText.Length == 0)
             runtime.Rows.Add(new SystemRow("(本回合无文本输出)"));
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         RefreshSessionTabs();
@@ -1169,7 +1169,7 @@ public partial class MainWindowViewModel
 
     public void OnTurnFailed(SessionRuntime runtime, Exception ex) => Post(() =>
     {
-        CloseThought(runtime);
+        CloseSegmentCore(runtime);
         runtime.Rows.Add(new ErrorRow(ex.Message));
         runtime.StatusState = "error";
         runtime.StatusPill = "错误";
@@ -1185,10 +1185,8 @@ public partial class MainWindowViewModel
         // 回合序号只在链尾由 OnSessionTurnEnd 推进（AgentRun 页「第 N 轮」与回报文档共用）；这里只读。
         // 复核捕获只认用户回合与回路自己的返工回合；auto-continue / 普通宿主注入结束不触发。
         runtime.LastTurnReview = reviewChain;
-        // 回合结束：Grok 的 finish_turn 先收尾思考（含空块之外的计时 / 折叠态）。
-        CloseThought(runtime);
-        // 回合结束：尾部未封口正文并入气泡（同一容器定稿，V2.7）。
-        runtime.AssistantRow?.FinalizeStreaming();
+        // 回合结束是分段边界：Grok 的 finish_turn 先收尾思考，尾部未封口正文并入气泡定稿（V2.7）。
+        CloseSegmentCore(runtime);
         // 正文在行创建后还会增长（定稿合并 / 工具输出），收尾时按实际内容重算一次预算。
         runtime.EnforceRowBudget(force: true);
         StartTrace.Mark($"memory.turn rows={runtime.Rows.Count} tools={runtime.ToolRows.Count} " +
@@ -1207,7 +1205,11 @@ public partial class MainWindowViewModel
                 TurnOutcomeKind.Failed => DispatchedTurnStatus.Failed,
                 _ => DispatchedTurnStatus.Completed,
             },
-            runtime.AssistantRow?.Text ?? runtime.TurnAssistantText);
+            runtime.AssistantRow?.Text is { Length: > 0 } finalText
+                ? finalText
+                : runtime.TurnFinalText.Length > 0
+                    ? runtime.TurnFinalText
+                    : runtime.TurnAssistantText);
         // 绑定 TODO 的执行会话：与派发观察窗同一个回合结束信号，只在这里收口一次（§3.3.1）。
         ReclaimBoundTodo(runtime);
         // agent 回合可能改写了工作树：状态栏的仓库 / 分支 / ahead-behind 与脏标记跟着重扫。

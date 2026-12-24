@@ -45,6 +45,15 @@ internal sealed class GrokSessionState
 
     public string? SessionId { get; internal set; }
 
+    /// <summary><c>session/load</c> 在途的目标会话 id：加载期间该会话的回放帧要放行。</summary>
+    public string? LoadingSessionId { get; internal set; }
+
+    /// <summary>会话 id 是否属于本连接（<c>session/new</c> / <c>session/load</c> 登记过）。</summary>
+    public bool KnowsSession(string sessionId)
+    {
+        lock (_sessionIds) return _sessionIds.Contains(sessionId);
+    }
+
     private readonly List<string> _sessionIds = [];
 
     public IReadOnlyList<string> SessionIds
@@ -250,6 +259,7 @@ internal sealed class GrokSessionState
 
         try
         {
+            LoadingSessionId = sessionId;
             var result = await client.RequestAsync(GrokProtocol.SessionLoad, new JsonObject
             {
                 ["sessionId"] = sessionId,
@@ -288,6 +298,11 @@ internal sealed class GrokSessionState
             LastLoadError = ex.Message;
             _owner.Emit($"session/load 失败（{sessionId}）：{ex.Message}；回退 session/new");
             return await NewSessionAsync(mcpServers, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (string.Equals(LoadingSessionId, sessionId, StringComparison.Ordinal))
+                LoadingSessionId = null;
         }
     }
 

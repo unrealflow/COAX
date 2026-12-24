@@ -104,7 +104,7 @@ public sealed record GrokUpdate(
                 Json.StrOf(update, "kind") ?? Json.StrOf(toolMeta, "kind"),
                 Json.StrOf(update, "status"),
                 Json.StrOf(toolMeta, "name") ?? Json.StrOf(toolMeta, "toolName") ?? Json.Str(toolMeta),
-                (update["rawInput"] ?? update["input"])?.ToJsonString(),
+                (update["rawInput"] ?? update["input"])?.ToDisplayJson(),
                 ToolPath.Of(update),
                 update);
         }

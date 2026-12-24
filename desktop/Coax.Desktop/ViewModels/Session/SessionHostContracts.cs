@@ -96,6 +96,9 @@ public interface ISessionUiBridge
     void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
         int userTurnSeq, bool revisionEligible, bool recordInput = true, bool pinBottom = true);
 
+    /// <summary>可见分段边界：收尾当前段的正文与思考（宿主回合开始等控制层触发的切段）。</summary>
+    void CloseSegment(SessionRuntime runtime);
+
     /// <summary>
     /// 真正开回合时拍工作区基线（必须早于 agent 写盘）。排队消息在出队后调用；
     /// 失败只写日志，回合照常开始，收尾时回退到上一轮快照。

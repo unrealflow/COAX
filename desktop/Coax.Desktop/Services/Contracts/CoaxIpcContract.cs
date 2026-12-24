@@ -202,6 +202,7 @@ public static class CoaxIpcContract
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SettingsUpdate, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.AnnouncementsUpdate, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionsChanged, "agent→client", SchemaVersion),
+        new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.SessionsList, "client→agent", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.QueueChanged, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.PromptComplete, "agent→client", SchemaVersion),
         new("acp.vendor", Coax.Acp.GrokProtocol.Vendor.TaskBackgrounded, "agent→client", SchemaVersion),

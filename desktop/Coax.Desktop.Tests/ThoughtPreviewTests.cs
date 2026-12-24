@@ -12,6 +12,7 @@ public sealed class ThoughtPreviewTests
     [Fact]
     public void LongThought_PreviewIsTailSlice_AndKeepsLastKilobyte()
     {
+        // 控制在 StreamCap.MaxChars（96K）以内：超过会被单行截断，预览源不再是完整正文。
         var row = new ThoughtRow(LongThought(40_000));
         var text = row.Text;
 

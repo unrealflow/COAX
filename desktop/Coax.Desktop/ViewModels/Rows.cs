@@ -968,12 +968,15 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     private readonly IncrementalAnsiText _ansi = new();
     private bool _truncated;
     private int _flushed;
+    private readonly bool _timed;
+    private bool _done;
+    private long _accumulatedTicks;
     private DateTime? _startedAt;
     private DateTime? _endedAt;
 
     /// <summary>
     /// 运行时最新尾部窗口上限：正文触及单行字符上限后，后续分片只进这个有界窗口，
-    /// 供运行中的尾部预览使用；<see cref="Text"/> 仍保持「前 40K + 截断标记」不变。
+    /// 供运行中的尾部预览使用；<see cref="Text"/> 仍保持「前 96K + 截断标记」不变。
     /// </summary>
     private const int TailWindowChars = 16 * 1024;
 
@@ -1000,6 +1003,7 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         _text = text;
         _flushed = text.Length;
         _ansi.Reset(text);
+        _timed = timed;
         if (timed) _startedAt = DateTime.UtcNow;
         if (_truncated) FlushTail();
     }
@@ -1186,8 +1190,26 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     };
 
     /// <summary>思考时长（秒）；回放的行没有起止台账，返回 null，不补造时长。</summary>
-    public double? DurationSeconds =>
-        _startedAt is { } start && _endedAt is { } end ? (end - start).TotalSeconds : null;
+    public double? DurationSeconds
+    {
+        get
+        {
+            if (!_timed) return null;
+            if (!IsRunning && _endedAt is null && _accumulatedTicks == 0) return null;
+            var ticks = _accumulatedTicks;
+            if (IsRunning && _startedAt is { } start)
+                ticks += Math.Max(0, (DateTime.UtcNow - start).Ticks);
+            return TimeSpan.FromTicks(Math.Max(0, ticks)).TotalSeconds;
+        }
+    }
+
+    /// <summary>把当前运行时段计入累计时长；运行中的思考在正文 / 工具边界冻结。</summary>
+    private void BankElapsed()
+    {
+        if (!_timed || _startedAt is not { } start) return;
+        _accumulatedTicks += Math.Max(0, (DateTime.UtcNow - start).Ticks);
+        _startedAt = null;
+    }
 
     /// <summary>
     /// 结束思考段（正文开始 / 工具调用 / 回合结束都会收束当前行）。
@@ -1196,7 +1218,9 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     /// </summary>
     public void MarkDone(FoldMode sticky = FoldMode.Collapsed)
     {
-        if (_endedAt is not null) return;
+        if (_done) return;
+        _done = true;
+        BankElapsed();
         _endedAt = DateTime.UtcNow;
         IsRunning = false;
         // 结束的这一段不再追加：落盘分片并释放累积缓冲，正文只留 Text 一份。
@@ -1205,6 +1229,22 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
         // 尾部窗口只服务运行中的预览；结束时释放，预览回落到 Text 的既有切片。
         ClearTail();
         // Grok finish_running_with_time：已展开的保持，其余套用粘性思考态（默认忽略手动折叠）。
+        FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
+        OnPropertyChanged(nameof(HeadText));
+    }
+
+    /// <summary>
+    /// 同一段内正文开始时的冻结：停止计时与运行态，但保留段落身份等待后续思考续航；
+    /// 时长按累计口径记账，正文 / 工具间隔不计入。结束态套用会话粘性折叠档。
+    /// </summary>
+    public void Pause(FoldMode sticky = FoldMode.Collapsed)
+    {
+        if (!IsRunning) return;
+        BankElapsed();
+        if (_timed) _endedAt = DateTime.UtcNow;
+        IsRunning = false;
+        EndStreaming();
+        ClearTail();
         FoldMode = FoldContract.AfterThoughtDone(FoldMode, sticky);
         OnPropertyChanged(nameof(HeadText));
     }
@@ -1246,10 +1286,12 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
             _startedAt = nextStart;
         if (next._endedAt is { } nextEnd && (_endedAt is null || nextEnd > _endedAt))
             _endedAt = nextEnd;
+        _accumulatedTicks += next._accumulatedTicks;
         if (next.IsRunning)
         {
             IsRunning = true;
             _endedAt = null;
+            _done = false;
             if (FoldMode == FoldMode.Collapsed) FoldMode = FoldMode.Preview;
         }
         OnPropertyChanged(nameof(HeadText));
@@ -1261,9 +1303,12 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     {
         if (IsRunning) return;
         IsRunning = true;
+        _done = false;
         _endedAt = null;
+        if (_timed) _startedAt = DateTime.UtcNow;
         // 运行中的思考回到尾部预览：收起态会把正文藏起来，实时分片就看不见了。
         if (FoldMode == FoldMode.Collapsed) FoldMode = FoldMode.Preview;
+        OnPropertyChanged(nameof(HeadText));
     }
 
     /// <summary>表头下的正文：尾部预览与展开共用同一个 Markdown 控件（TailClipHost 负责裁切）。</summary>

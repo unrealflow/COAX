@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
@@ -551,6 +552,7 @@ public sealed class SuperagentSession
             _runtime.ThoughtRow = null;
             _runtime.UserRow = null;
             _runtime.TurnAssistantText = "";
+            _runtime.TurnFinalText = "";
             _runtime.TurnAssistant.Clear();
             _runtime.RowWindowStart = 0;
             _runtime.RowWindowPinned = false;
@@ -952,7 +954,7 @@ public sealed class SuperagentSession
             {
                 if (ToJsonNode(value) is { } node) input[key] = node;
             }
-            row.Sections.Add(new ToolSection("输入", "input", Cap(input.ToJsonString(), SessionRuntime.MaxToolBodyChars)));
+            row.Sections.Add(new ToolSection("输入", "input", Cap(input.ToDisplayJson(), SessionRuntime.MaxToolBodyChars)));
         }
         _runtime.ToolRows[call.CallId] = row;
         _runtime.Rows.Add(row);
@@ -1660,7 +1662,7 @@ public sealed class SuperagentSession
     {
         null => "",
         string text => text,
-        JsonNode node => node.ToJsonString(),
+        JsonNode node => node.ToDisplayJson(),
         JsonElement element => element.ValueKind is JsonValueKind.Undefined ? "" : element.GetRawText(),
         Exception failure => "error: " + failure.Message,
         _ => result.ToString() ?? "",

@@ -13,6 +13,10 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <!-- P0（2026-11-27 界面重构）：包版本锁定，升级必须显式改锁文件。 -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- 锁文件同时记录 win-x64 依赖图：只有 `-r win-x64` 的发布 restore 会写这段，
+         不带 RID 的 `dotnet test` / `-Dev` restore 会删掉它。声明 RID 让两种 restore 收敛到同一形态，
+         避免 packages.lock.json 在每次构建后翻转（2026-12-24）。 -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <!-- 任务栏 / 标题栏 / 资源管理器图标：与左栏品牌标同一个字形与渐变（Assets/app.ico 由
          ChatACP 的 acp-mark.png 上色生成，含 16–256 多尺寸）。 -->
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>

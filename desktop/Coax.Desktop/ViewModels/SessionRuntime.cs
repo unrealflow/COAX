@@ -1171,7 +1171,13 @@ public sealed class SessionRuntime
 
     public AssistantRow? AssistantRow { get; set; }
 
-    /// <summary>当前正在追加的思考行（ACP 的 thought 分片按它合并；遇到正文/工具即断开）。</summary>
+    /// <summary>最后一段正文定稿后的文本（分段收尾时回写；段落引用置空后供回合结算读取）。</summary>
+    public string TurnFinalText { get; set; } = "";
+
+    /// <summary>
+    /// 当前段的思考行（ACP 的 thought 分片按它聚合）：段内正文 / 工具不切段，后续思考续写同一行；
+    /// 用户消息 / 新工具行 / 计划 / 压缩卡 / 回合结束才收起并另起一段。
+    /// </summary>
     public ThoughtRow? ThoughtRow { get; set; }
 
     /// <summary>
@@ -1323,7 +1329,7 @@ public sealed class SessionRuntime
 
     /// <summary>除行数上限外，再给单行 / 单个工具正文设字符上限（行数不约束单行字节数）。
     /// 真实会话里的 ReadFile / diff 段很容易顶满旧上限，回放时按行放大整套样式对象；
-    /// 40k 单行仍能显示一段完套文件片段，64k 工具正文覆盖绝大多数命令输出。</summary>
+    /// 96k 单行能完整容纳较大的文件片段与长回答，64k 工具正文覆盖绝大多数命令输出。</summary>
     public const int MaxRowChars = Coax.Acp.SessionMemoryBudget.RowChars;
 
     public const int MaxToolBodyChars = Coax.Acp.SessionMemoryBudget.ToolBodyChars;

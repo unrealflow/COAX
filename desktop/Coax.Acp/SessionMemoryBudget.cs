@@ -24,7 +24,7 @@ public static class SessionMemoryBudget
     public const long LiveChars = 1_200_000;
 
     /// <summary>单行正文上限。</summary>
-    public const int RowChars = 40_000;
+    public const int RowChars = 96_000;
 
     /// <summary>工具正文内联段上限（再多也保留，内联只截断）。</summary>
     public const int ToolBodyChars = 64_000;

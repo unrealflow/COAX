@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -49,7 +49,7 @@ public interface IStatusBarItem : INotifyPropertyChanged
 
     string ToolTip { get; }
 
-    ICommand? Command { get; }
+    IRelayCommand? Command { get; }
 
     /// <summary>按钮内容，按顺序渲染成「图标 + 文本」段。</summary>
     IReadOnlyList<StatusBarSegment> Segments { get; }
@@ -61,7 +61,7 @@ public interface IStatusBarItem : INotifyPropertyChanged
 public abstract partial class StatusBarItemBase : ObservableObject, IStatusBarItem
 {
     protected StatusBarItemBase(string id, string title, StatusBarAlignment alignment, int priority,
-        ICommand? command = null)
+        IRelayCommand? command = null)
     {
         Id = id;
         Title = title;
@@ -78,7 +78,7 @@ public abstract partial class StatusBarItemBase : ObservableObject, IStatusBarIt
 
     public int Priority { get; }
 
-    public ICommand? Command { get; protected set; }
+    public IRelayCommand? Command { get; protected set; }
 
     [ObservableProperty]
     private bool _isVisible = true;

@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Coax.Acp;
@@ -5,6 +7,15 @@ namespace Coax.Acp;
 /// <summary>JsonNode 读取小工具（协议字段大小写与类型都按实测宽容处理）。</summary>
 public static class Json
 {
+    /// <summary>
+    /// 显示层序列化选项：不把中文 / 非 ASCII 转成 <c>\uXXXX</c>。
+    /// 只用于日志、详情与诊断文本；落盘与协议参数仍用默认编码。
+    /// </summary>
+    public static readonly JsonSerializerOptions Display = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     public static string? Str(JsonNode? node)
     {
         if (node is JsonValue v && v.TryGetValue<string>(out var s)) return s;
@@ -41,6 +52,10 @@ public static class Json
     public static JsonArray? Arr(JsonNode? node) => node as JsonArray;
 
     public static string? StrOf(JsonObject? o, string key) => o is null ? null : Str(o[key]);
+
+    /// <summary>显示层序列化：不把非 ASCII 转义成 <c>\uXXXX</c>（不改落盘与协议参数）。</summary>
+    public static string ToDisplayJson(this JsonNode? node) =>
+        node is null ? "null" : node.ToJsonString(Display);
 
     public static int? IntOf(JsonObject? o, string key) => o is null ? null : Int(o[key]);
 

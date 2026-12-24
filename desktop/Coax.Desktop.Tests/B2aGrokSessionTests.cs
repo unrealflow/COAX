@@ -298,15 +298,15 @@ public sealed class B2aGrokSessionTests
             Assert.True(session.HostTransportActive);
 
             // 恢复成功后固定 2 s 窗口内仍按回放抑制；窗口到期后实时心跳必须送达（抑制标志已复位）。
-            PushNotification(recovery);
+            PushNotification(recovery, "sid-recover");
             Assert.Equal(0, Volatile.Read(ref delivered));
             now += 2_000;
-            PushNotification(recovery);
+            PushNotification(recovery, "sid-recover");
             Assert.Equal(1, Volatile.Read(ref delivered));
 
             // 越过旧 10 s 总上限仍持续送达：抑制标志没有常驻到下次 prompt。
             now += 11_000;
-            PushNotification(recovery);
+            PushNotification(recovery, "sid-recover");
             Assert.Equal(2, Volatile.Read(ref delivered));
         }
         finally
@@ -353,6 +353,103 @@ public sealed class B2aGrokSessionTests
         }
     }
 
+    [Fact]
+    public async Task SessionUpdates_With_Foreign_SessionId_Are_Dropped_Before_Events()
+    {
+        var duplex = new FakeDuplex();
+        var (session, acp) = CreateLeaderSession(duplex, "A");
+        try
+        {
+            await duplex.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var updates = new List<string>();
+            var notes = new List<string>();
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.Update += u =>
+            {
+                lock (updates) updates.Add(u.Text ?? "");
+                done.TrySetResult();
+            };
+            session.SessionNotification += n =>
+            {
+                lock (notes) notes.Add(n.SessionId ?? "");
+            };
+
+            // 子会话的流与通知都不属于父会话：先到、且不得触达事件。
+            duplex.PushNotification(GrokProtocol.SessionUpdate, new JsonObject
+            {
+                ["sessionId"] = "child",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = "子会话正文" },
+                },
+            });
+            duplex.PushNotification(GrokProtocol.SessionNotification, new JsonObject
+            {
+                ["sessionId"] = "child",
+                ["update"] = new JsonObject { ["sessionUpdate"] = "turn_completed" },
+            });
+            duplex.PushNotification(GrokProtocol.SessionUpdate, new JsonObject
+            {
+                ["sessionId"] = "A",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = "agent_message_chunk",
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = "父会话正文" },
+                },
+            });
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            lock (updates) Assert.Equal(["父会话正文"], updates);
+            lock (notes) Assert.Empty(notes);
+            Assert.Equal(2, session.ForeignSessionDrops);
+        }
+        finally
+        {
+            await acp.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SessionUpdates_MultiSession_Keeps_Registered_Sessions_And_Drops_Unknown()
+    {
+        var duplex = new FakeDuplex();
+        var (session, acp) = CreateLeaderSession(duplex, "A", multiSession: true);
+        try
+        {
+            await duplex.ReadLoopStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // 登记第二条会话（worker 标签页共享连接的真实形态）。
+            SessionIds(session).Add("B");
+
+            var delivered = new List<string>();
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.Update += u =>
+            {
+                lock (delivered) delivered.Add((u.Text ?? "") + "@" + (u.SessionId ?? ""));
+                if (delivered.Count == 2) done.TrySetResult();
+            };
+            foreach (var sid in new[] { "B", "A", "unknown" })
+            {
+                duplex.PushNotification(GrokProtocol.SessionUpdate, new JsonObject
+                {
+                    ["sessionId"] = sid,
+                    ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "agent_message_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = sid },
+                    },
+                });
+            }
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            lock (delivered) Assert.Equal(["B@B", "A@A"], delivered);
+            Assert.Equal(1, session.ForeignSessionDrops);
+        }
+        finally
+        {
+            await acp.DisposeAsync();
+        }
+    }
+
     // ───────────────────────────── 线缆桩 ─────────────────────────────
 
     private static string? Str(JsonNode? node) =>
@@ -363,10 +460,10 @@ public sealed class B2aGrokSessionTests
         ["context"] = new JsonObject { ["total"] = total, ["used"] = 1 },
     };
 
-    private static void PushNotification(FakeDuplex duplex) =>
+    private static void PushNotification(FakeDuplex duplex, string sessionId = "A") =>
         duplex.PushNotification("_x.ai/session_notification", new JsonObject
         {
-            ["sessionId"] = "A",
+            ["sessionId"] = sessionId,
             ["update"] = new JsonObject { ["sessionUpdate"] = "agent_message_chunk" },
         });
 
@@ -487,9 +584,14 @@ public sealed class B2aGrokSessionTests
         }
     }
 
-    private static (GrokSession Session, AcpClient Client) CreateLeaderSession(FakeDuplex duplex, string sessionId)
+    private static (GrokSession Session, AcpClient Client) CreateLeaderSession(FakeDuplex duplex, string sessionId,
+        bool multiSession = false)
     {
-        var session = new GrokSession(new GrokSessionOptions { Cwd = Path.GetTempPath() });
+        var session = new GrokSession(new GrokSessionOptions
+        {
+            Cwd = Path.GetTempPath(),
+            MultiSession = multiSession,
+        });
         var acp = new AcpClient { HoldOnDuplexClose = true };
         acp.AttachDuplex(duplex);
         SetField(session, "_client", acp);

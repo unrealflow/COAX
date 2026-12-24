@@ -784,7 +784,7 @@ public partial class MainWindowViewModel
 
     private static string Summarize(JsonObject payload)
     {
-        var json = payload.ToJsonString();
+        var json = payload.ToDisplayJson();
         return Truncate(json, 160);
     }
 

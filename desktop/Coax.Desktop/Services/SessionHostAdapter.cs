@@ -21,6 +21,8 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void FinishReplayThought(SessionRuntime runtime) => _vm.FinishReplayThought(runtime);
 
+    public void CloseSegment(SessionRuntime runtime) => _vm.CloseSegment(runtime);
+
     public void RebuildDisplayWindow(SessionRuntime runtime) => _vm.RebuildDisplayWindow(runtime);
 
     public void BackfillLoadedHistory(SessionRuntime runtime, int desiredUserTurns) => _vm.BackfillLoadedHistory(runtime, desiredUserTurns);

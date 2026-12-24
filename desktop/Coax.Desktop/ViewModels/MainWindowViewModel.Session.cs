@@ -40,6 +40,7 @@ public partial class MainWindowViewModel
         runtime.ThoughtRow = null;
         runtime.UserRow = null;
         runtime.TurnAssistantText = "";
+        runtime.TurnFinalText = "";
         runtime.TurnAssistant.Clear();
         runtime.RowWindowStart = 0;
         runtime.RowWindowPinned = false;
@@ -148,9 +149,40 @@ public partial class MainWindowViewModel
     }
 
 
+    /// <summary>
+    /// 报文是否属于被更新的会话：网络层已按 sessionId 过滤（<see cref="GrokSession"/>），这里再兜一层，
+    /// 覆盖直接注入 ApplyUpdate 的探针 / 回放路径。会话尚未拿到任何 id（启动早期 / 测试）时一律放行。
+    /// </summary>
+    private static bool AcceptsSession(SessionRuntime? runtime, string? sessionId)
+    {
+        if (runtime is null || string.IsNullOrEmpty(sessionId)) return true;
+        // 载入在飞：只认目标会话（以及 agent 刚返回的新 id）。旧 SessionId 属于即将被替换的会话，
+        // 其迟到更新不能混进正在重建的新会话流；目标会话的档案回放则必须放行。
+        if (runtime.LoadingSessionId is { Length: > 0 } loading)
+        {
+            if (string.Equals(loading, sessionId, StringComparison.Ordinal)) return true;
+            if (runtime.Session?.SessionId is { Length: > 0 } liveWhileLoading &&
+                string.Equals(liveWhileLoading, sessionId, StringComparison.Ordinal)) return true;
+            return false;
+        }
+        var known = false;
+        if (runtime.SessionId is { Length: > 0 } current)
+        {
+            known = true;
+            if (string.Equals(current, sessionId, StringComparison.Ordinal)) return true;
+        }
+        if (runtime.Session?.SessionId is { Length: > 0 } live)
+        {
+            known = true;
+            if (string.Equals(live, sessionId, StringComparison.Ordinal)) return true;
+        }
+        return !known;
+    }
+
     /// <summary>路由一条 ACP 更新：<paramref name="target"/> 非当前会话时只累积它自己的流与未读。</summary>
     private void Apply(GrokUpdate update, SessionRuntime? target = null)
     {
+        if (!AcceptsSession(target ?? _activeSession, update.SessionId)) return;
         var previous = _renderTarget;
         _renderTarget = target;
         try
@@ -298,6 +330,7 @@ public partial class MainWindowViewModel
 
     private void ApplyNotification(GrokSessionNotification note, SessionRuntime? target = null)
     {
+        if (!AcceptsSession(target ?? _activeSession, note.SessionId)) return;
         var previous = _renderTarget;
         _renderTarget = target;
         try
@@ -459,82 +492,98 @@ public partial class MainWindowViewModel
     private void AppendUser(string chunk, UserRowSource source = UserRowSource.User)
     {
         if (chunk.Length == 0) return;
-        var rows = CurrentRows;
-        // 新一条用户消息：上一条流式段到此结束，后续正文另起气泡（与 ChatACP 的分段一致）。
-        FinalizeAssistantTail();
-        CloseThought();
-        _assistantRow = null;
+        var runtime = RenderState;
+        if (runtime is null) return;
+        var rows = runtime.Rows;
+        // 新一条用户消息是可见分段边界：上一条流式段到此结束，后续正文另起气泡（与 ChatACP 的 streamSeg 一致）。
+        CloseSegmentCore(runtime);
         // 只续写同一来源的气泡：宿主注入块不能接在真实用户原话后面，反之亦然。
-        if (_userRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], _userRow)
-            && _userRow.Source == source)
+        if (runtime.UserRow is not null && rows.Count > 0 && ReferenceEquals(rows[^1], runtime.UserRow)
+            && runtime.UserRow.Source == source)
         {
-            _userRow.AppendStreaming(chunk);
+            runtime.UserRow.AppendStreaming(chunk);
         }
         else
         {
-            _userRow = new UserRow(chunk, source: source);
-            rows.Add(_userRow);
+            runtime.UserRow = new UserRow(chunk, source: source);
+            rows.Add(runtime.UserRow);
         }
-        NoteStreamedText(_userRow);
+        NoteStreamedText(runtime.UserRow);
         RequestFollow();
     }
 
     private void AppendAssistant(string chunk)
     {
-        if (chunk.Length == 0 || _assistantRow is null && !HasVisibleText(chunk)) return;
-        var rows = CurrentRows;
+        var runtime = RenderState;
+        if (runtime is null) return;
+        if (chunk.Length == 0 || runtime.AssistantRow is null && !HasVisibleText(chunk)) return;
+        var rows = runtime.Rows;
         // 回合缓冲只服务 live 回合的 auto-continue 结算。回放期的正文已在行里，
         // 再整段累加会让每个分片都把全部历史拷一遍（3000 轮实测单次 9.6 MB 死字符串）。
-        if (RenderState is { Replaying: false } state) state.TurnAssistant.Append(chunk);
+        if (runtime.Replaying == false) runtime.TurnAssistant.Append(chunk);
         // 宿主隐藏回合（编排规划）：正文只用于结算，不铺进会话流。
-        if (RenderState?.SuppressAssistantOutput == true) return;
-        // 正文开始即结束思考段；上一条正文若已被工具行隔开，也不再续写。
-        CloseThought();
-        if (_assistantRow is null || rows.Count == 0 || !ReferenceEquals(rows[^1], _assistantRow))
+        if (runtime.SuppressAssistantOutput) return;
+        // 正文开始只冻结思考（时长与运行态），不切段：同一段内后续思考续写同一行，
+        // 正文分片也继续追加同一个气泡（ChatACP _s{seg} / _thought 键模型）。
+        PauseThoughtSegment(runtime);
+        AssistantRow row;
+        if (runtime.AssistantRow is { } existing)
         {
-            _assistantRow = new AssistantRow(chunk);
-            rows.Add(_assistantRow);
+            row = existing;
+            row.AppendStreaming(chunk);
         }
         else
         {
-            _assistantRow.AppendStreaming(chunk);
+            row = new AssistantRow(chunk);
+            runtime.AssistantRow = row;
+            rows.Add(row);
         }
-        NoteStreamedText(_assistantRow);
+        NoteStreamedText(row);
         RequestFollow();
     }
 
     private void AppendThought(string chunk)
     {
         if (chunk.Length == 0) return;
+        var runtime = RenderState;
+        if (runtime is null) return;
         // 宿主隐藏回合（编排规划）：思考也不进会话流。
-        if (RenderState?.SuppressAssistantOutput == true) return;
-        FinalizeAssistantTail();
-        var rows = CurrentRows;
-        // 思考开始即结束正文段：思考→正文→思考 会形成多个气泡，而不是全并进首条。
-        _assistantRow = null;
-        // 两条工具调用之间最多一条思考：上一行已经是思考时一律续写。
-        // 上一段思考可能已被回合边界 MarkDone，这里仍并入同一行，不再新起一条连续思考。
-        if (rows.Count > 0 && rows[^1] is ThoughtRow previous)
+        if (runtime.SuppressAssistantOutput) return;
+        var rows = runtime.Rows;
+        if (runtime.ThoughtRow is { } previous)
         {
+            // 段内同一思考行续写：正文 / 工具间隔期间被冻结的那一行重新进入运行态，时长续记。
             var wasDone = !previous.IsRunning;
             previous.AppendStreaming(chunk);
-            // 跨段续写：已结束的行重新进入运行态，表头回到「思考中」，正文回到尾部预览。
-            if (wasDone) previous.Resume();
-            // 运行中的思考按时间片落盘（G4）；重新接上的行没有后续 flush，这里立即写入。
-            if (wasDone) previous.FlushStreaming();
-            _thoughtRow = previous;
-            // 已入组的思考要当拍从收起组头里释放成独立断行，否则实时预览被组头盖住，
-            // 要等下一次工具状态变化才露出。仅重跑归一不够：归一不检查组内思考的运行态。
-            if (wasDone) _thoughtRow = RevealRunningThought(previous);
+            if (wasDone)
+            {
+                previous.Resume();
+                // 运行中的思考按时间片落盘（G4）；重新接上的行没有后续 flush，这里立即写入。
+                previous.FlushStreaming();
+                // 已入组的思考要当拍从收起组头里释放成独立断行，否则实时预览被组头盖住，
+                // 要等下一次工具状态变化才露出。仅重跑归一不够：归一不检查组内思考的运行态。
+                runtime.ThoughtRow = RevealRunningThought(previous);
+            }
+            NoteStreamedText(runtime.ThoughtRow);
+            RequestFollow();
+            return;
         }
-        else
+        // 空白首片不建行：不占渲染窗口，也不提前起思考时钟（ChatACP appendChunk 同口径）。
+        if (!HasVisibleText(chunk)) return;
+        // 上一行已是已结束的思考（边界没有渲染出可见行）：折叠进尾行，不制造两条相邻思考。
+        if (rows.Count > 0 && rows[^1] is ThoughtRow tail && !tail.IsAbsorbed)
         {
-            CloseThought();
-            // 回放不补造时长：历史行没有起止台账（V2.3）。
-            _thoughtRow = new ThoughtRow(chunk, timed: !TargetReplaying);
-            rows.Add(_thoughtRow);
+            tail.AppendStreaming(chunk);
+            tail.FlushStreaming();
+            NoteStreamedText(tail);
+            RequestFollow();
+            return;
         }
-        NoteStreamedText(_thoughtRow);
+        // 回放不补造时长：历史行没有起止台账（V2.3）。
+        var row = new ThoughtRow(chunk, timed: !TargetReplaying);
+        runtime.ThoughtRow = row;
+        rows.Add(row);
+        NoteStreamedText(row);
         RequestFollow();
     }
 
@@ -557,8 +606,8 @@ public partial class MainWindowViewModel
         var marker = completion.Marker;
 
         // 输出段边界：后续 agent_message_chunk 必须另起一条气泡，不能续写卡片前正文。
-        FinalizeAssistantTail();
-        CloseThought();
+        var target = runtime ?? _activeSession;
+        if (target is not null) CloseSegmentCore(target);
         var row = new CompactionRow(info?.TokensBefore, info?.TokensAfter, info?.ElapsedMs);
         CurrentRows.Add(row);
         RequestFollow();
@@ -674,16 +723,29 @@ public partial class MainWindowViewModel
         return false;
     }
 
-    /// <summary>结束当前思考段（思考正文留在原行，后续 thought 分片另起一行）。</summary>
-    private void CloseThought()
+    /// <summary>
+    /// 思考段内正文开始：冻结当前思考（运行态与计时），保留段落引用供同段后续思考续写。
+    /// 真正结束（折叠定档）由 <see cref="CloseSegment"/> 完成。
+    /// </summary>
+    private static void PauseThoughtSegment(SessionRuntime runtime)
     {
-        if (RenderState is { } runtime) CloseThought(runtime);
-        else _thoughtRow = null;
+        if (runtime.ThoughtRow is not { } thought) return;
+        if (!thought.IsRunning) return;
+        thought.FlushStreaming(); // 冻结读 Text 前先落盘缓冲（G4）
+        // Grok tracker.finish_thinking：没有实际 token 的思考块直接移除，
+        // 避免留下「思考 0s」的空行；空行还会占渲染窗口与截断组名额。
+        if (!HasVisibleText(thought.Text))
+        {
+            runtime.Rows.Remove(thought);
+            runtime.ThoughtRow = null;
+            return;
+        }
+        thought.Pause(runtime.ThinkingFoldMode);
+        if (!runtime.Replaying) NormalizeDisplayRuns(runtime.DisplayRows, runtime);
     }
 
     /// <summary>
-    /// 关闭指定会话的思考段：结束态取会话粘性 `ThinkingFoldMode`（Grok 的 thinking_display_mode），
-    /// 完成的思考随相邻工具组折叠；回放期渲染窗口冻结，归一留到 FinishReplay 重建。
+    /// 结束当前思考段（折叠定档，段落引用置空；后续 thought 分片另起一段）。
     /// </summary>
     private static void CloseThought(SessionRuntime runtime)
     {
@@ -702,16 +764,25 @@ public partial class MainWindowViewModel
         if (!runtime.Replaying) NormalizeDisplayRuns(runtime.DisplayRows, runtime);
     }
 
-    /// <summary>
-    /// 正文段收尾：尾部未封口文本并入正文（同一个气泡容器里一次性定稿，V2.7）。
-    /// 在「正文 → 思考 / 工具 / 用户消息 / 回合结束」这些边界调用。
-    /// </summary>
-    private void FinalizeAssistantTail()
+    /// <summary>正文段收尾：尾部未封口文本并入当前正文段（同一气泡容器里一次性定稿，V2.7）。</summary>
+    private static void FinalizeAssistantTail(SessionRuntime runtime)
     {
-        if (_assistantRow is not { } row) return;
+        if (runtime.AssistantRow is not { } row) return;
         row.FlushStreaming(); // 收尾读 Text 前先落盘缓冲（G4）
         row.FinalizeStreaming();
-        _assistantRow = null;
+        // 定稿文本回写回合字段：置空段落引用后，派发观察窗 / 回合结算从这里读最后一段正文。
+        runtime.TurnFinalText = row.Text;
+        runtime.AssistantRow = null;
+    }
+
+    /// <summary>
+    /// 可见分段边界（对齐 ChatACP streamSeg）：用户消息、非 patch 新工具行、计划更新、
+    /// 压缩卡、回合结束。段内思考与正文共享同一行对象，边界之后各自另起一行。
+    /// </summary>
+    private static void CloseSegmentCore(SessionRuntime runtime)
+    {
+        FinalizeAssistantTail(runtime);
+        CloseThought(runtime);
     }
 
     /// <summary>Apply 的目标就是当前显示的视图（决定是否触发滚动 / 全局状态）；Super 表面下后台会话不算。</summary>
@@ -782,9 +853,8 @@ public partial class MainWindowViewModel
         var isPatch = isUpdate && _toolRows.ContainsKey(id);
         if (!isPatch)
         {
-            FinalizeAssistantTail();
-            _assistantRow = null;
-            CloseThought();
+            var target = RenderState;
+            if (target is not null) CloseSegmentCore(target);
         }
         else
         {
@@ -1273,6 +1343,8 @@ public partial class MainWindowViewModel
     private void ApplyPlan(JsonObject payload)
     {
         if (payload["entries"] is not JsonArray entries) return;
+        // 计划更新是输出段边界（ChatACP planUpdate 递增 streamSeg）：后续分片另起气泡与思考行。
+        if (RenderState is { } boundary) CloseSegmentCore(boundary);
         var list = new List<PlanEntryViewModel>();
         foreach (var item in entries.OfType<JsonObject>())
         {

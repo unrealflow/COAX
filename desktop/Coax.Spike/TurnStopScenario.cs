@@ -250,6 +250,13 @@ public static class TurnStopScenario
             runtime.Busy = true;
         }
 
+        public void CloseSegment(SessionRuntime runtime)
+        {
+            runtime.AssistantRow?.FinalizeStreaming();
+            runtime.AssistantRow = null;
+            runtime.ThoughtRow = null;
+        }
+
         public Task CaptureTurnBaselineAsync(SessionRuntime runtime, string text, bool userTurn) =>
             Task.CompletedTask;
 
@@ -384,6 +391,7 @@ public static class TurnStopScenario
         public bool IsActive(SessionRuntime runtime) => false;
         public void ApplyRuntimeStatus(SessionRuntime runtime) { }
         public void OnTurnEnded(SessionRuntime runtime, bool reviewChain, int userTurnSeq, TurnEndedInfo info) { }
+        public void CloseSegment(SessionRuntime runtime) { }
         public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq) { }
         public Task RefreshBillingAsync(GrokSession session) => Task.CompletedTask;
         public void OnTurnIdle(SessionRuntime runtime) { }
