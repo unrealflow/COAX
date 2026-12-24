@@ -180,31 +180,31 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 
 ## 2.19 会话身份与路由重构（2026-12-24）
 
-来源：`todo/2026-12-24-session-identity-and-routing-refactor-todo.md`（设计文档，未获同意前不改代码）。背景：历史载入空屏根因（`LoadAsync` 在回放后才写 `LoadingSessionId`，回放行被 `AcceptsSession` 按旧 `SessionId` 整批丢弃）；本轮已做最小修复并新增 `TranscriptLoadSessionTests`，残存结构性脆弱点转本表跟踪。
+来源：`done/2026-12-24-session-identity-and-routing-refactor-todo.md`（2026-12-24 归档）。背景：历史载入空屏根因（`LoadAsync` 在回放后才写 `LoadingSessionId`，回放行被 `AcceptsSession` 按旧 `SessionId` 整批丢弃）；P0 / P1 六项已落地，P2 三项留在本表。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| P0-1 | 会话身份收敛为单一来源（`SessionRuntime.SessionId` / `LoadingSessionId`、`GrokSessionState.SessionId` / `LoadingSessionId`、`runtime.Session?.SessionId` 统一封装） | 待实现 |
-| P0-2 | 路由规则单点定义：`GrokSession.IsForeignSession` 与 `MainWindowViewModel.AcceptsSession` 共用同一判定矩阵；裁决 `InteractionResolved` 过滤顺序 | 待实现 |
-| P0-3 | 载入流程显式化：`ReplayTranscriptAsync(targetSessionId, …)` 去 `adoptIdentity` 分支；`PrepareLoadState` / 失败 / 启动失败统一复位身份与 `_compactionPairing` 等派生状态 | 待实现 |
-| P0-4 | 回归测试补齐：`ApplyEarlierPage` 身份透传、`ReplayTranscriptAsync` 独立调用、`MemReplay` / `ApplyUpdate` 注入路径路由；回退实现应转红 | 待实现 |
-| P1-1 | 渲染目标显式化：`Apply` / `ApplyNotification` 目标参数贯穿，清零 `_renderTarget` 隐式读取点 | 待实现 |
-| P1-2 | 直接注入路径统一入口：`MemReplay`、`CompactionProbe`、`Send.ApplyUpdate`、`ApplyEarlierPage` scratch runtime | 待实现 |
+| P0-1 | 会话身份收敛为单一来源（`SessionRuntime.SessionId` / `LoadingSessionId`、`GrokSessionState.SessionId` / `LoadingSessionId`、`runtime.Session?.SessionId` 统一封装） | 已完成（2026-12-24）：`SessionRuntime` 两个 id 改 `private set`，只经 `BeginLoad` / `CommitLoaded` / `FailLoad` / `SetSessionId` / `CopyIdentityTo` 迁移；`SessionIdentityTests` 5 例 |
+| P0-2 | 路由规则单点定义：`GrokSession.IsForeignSession` 与 `MainWindowViewModel.AcceptsSession` 共用同一判定矩阵；裁决 `InteractionResolved` 过滤顺序 | 已完成（2026-12-24）：新增 `desktop/Coax.Acp/SessionRouting.cs`（`SessionRouteState` + `SessionRouting.Accepts`），网络层 `allowWhenUnbound: false`、VM `true`；`SessionRoutingTests` 规则表 |
+| P0-3 | 载入流程显式化：`ReplayTranscriptAsync(targetSessionId, …)` 去 `adoptIdentity` 分支；`PrepareLoadState` / 失败 / 启动失败统一复位身份与 `_compactionPairing` 等派生状态 | 已完成（2026-12-24）：`ReplayTranscriptAsync(string? targetSessionId, bool agentReplaysBody)` + 作用域 `BeginLoad` / `FailLoad`；`CompactionPairing.Reset(runtime)` 进 `PrepareLoadState` |
+| P0-4 | 回归测试补齐：`ApplyEarlierPage` 身份透传、`ReplayTranscriptAsync` 独立调用、`MemReplay` / `ApplyUpdate` 注入路径路由；回退实现应转红 | 已完成（2026-12-24）：`SessionApplyRoutingTests` 覆盖后台会话注入不污染前台行；`TranscriptLoadSessionTests` 覆盖独立回放 |
+| P1-1 | 渲染目标显式化：`Apply` / `ApplyNotification` 目标参数贯穿，清零 `_renderTarget` 隐式读取点 | 已完成（2026-12-24）：删除 `_renderTarget` 字段，`Apply` / `ApplyCore` / `ApplyNotification` 及全部 helper 收 `SessionRuntime runtime`；`grep _renderTarget` 0 命中 |
+| P1-2 | 直接注入路径统一入口：`MemReplay`、`CompactionProbe`、`Send.ApplyUpdate`、`ApplyEarlierPage` scratch runtime | 已完成（2026-12-24）：注入路径全部汇入 `Apply(update, runtime)`；`ApplyEarlierPage` 影子 runtime 用 `CopyIdentityTo` 继承身份 |
 | P2-1 | 拆分 `MainWindowViewModel`（26 文件 / 19,240 行）：先拆会话路由、回放编排、压缩配对 | 后续期 |
 | P2-2 | 收口 `ISessionControllerHost` 宽接口（聚合五个窄接口） | 后续期 |
 | P2-3 | `WorkerPool` 多会话路由复用同一 id 匹配原语 | 后续期 |
 
-验收方式见该文档 §3、§6（每批 `build.ps1 -Dev -Fast` 0/0 + desktop 全量单测 + 必要时 mock 探针；`git diff --check` 干净）。
+验收方式见该文档 §3、§6 与 §8 实施记录（`build.ps1 -Dev -Fast` 0/0 + desktop 全量单测 1521/1521；`git diff --check` 干净）。
 
 ## 2.20 会话流对标复核后续项（2026-12-24）
 
-来源：`todo/2026-12-24-session-parity-followups-todo.md`。对上一轮「类似 ChatACP 踩坑点」15 条逐条复核：3 条判为真问题、1 条待产品确认，其余不成立或已对齐（含盘符大写在 grok 1.0.116 上实测不成立、9 个既有测试失败已被工作树修复）。
+来源：`done/2026-12-24-session-parity-followups-todo.md`（2026-12-24 归档）。对上一轮「类似 ChatACP 踩坑点」15 条逐条复核：3 条判为真问题并已修复、1 条待产品确认，其余不成立或已对齐（含盘符大写在 grok 1.0.116 上实测不成立、9 个既有测试失败已被工作树修复）。
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| A1 | auto-continue 判定改读回合末权威正文（`TurnAssistant` 一次性快照），不再依赖仅 ≤64 000 字符写回的 `TurnAssistantText` | 待实现 |
-| A2 | worker 多会话连接的模式 / 配置项按 `sessionId` 分桶，修后台标签覆盖前台显示 | 待实现（排期） |
-| A3 | `interaction_resolved` 提到会话过滤之前，并按同一规则过滤反向权限请求 | 待实现 |
+| A1 | auto-continue 判定改读回合末权威正文（`TurnAssistant` 一次性快照），不再依赖仅 ≤64 000 字符写回的 `TurnAssistantText` | 已完成（2026-12-24）：`SessionController` 在 UI 线程取 `runtime.TurnAssistant.ToString()`，`DecideAutoContinue` 增 `turnText` 参数；`AutoContinue_Decision_Uses_Full_Turn_Buffer` |
+| A2 | worker 多会话连接的模式 / 配置项按 `sessionId` 分桶，修后台标签覆盖前台显示 | 已完成（2026-12-24）：`GrokSessionState` 增 `_configBySession` 快照、`ModeIdForSession` / `ConfigOptionsForSession`；`WorkerPool` 按 slot 会话取值；`SessionConfigRoutingTests` |
+| A3 | `interaction_resolved` 提到会话过滤之前，并按同一规则过滤反向权限请求 | 已完成（2026-12-24）：解决帧先于过滤（`B4dGrokSplitTests`）；请求侧经 ChatACP `requestPermission` 核对同为不过滤，不新增过滤 |
 | C1 | 子代理时间线（ChatACP child listener 卡片）是否补齐 | 待产品确认 |
 
 ### 2.20.1 已关闭（复核不成立）

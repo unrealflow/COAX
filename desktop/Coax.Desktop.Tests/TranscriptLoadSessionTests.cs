@@ -57,8 +57,8 @@ public sealed class TranscriptLoadSessionTests
                 {
                     LocalId = "session-1",
                     Session = session,
-                    SessionId = OldSessionId,
                 };
+                runtime.SetSessionId(OldSessionId);
                 vm.RegisterRuntime(vm.State, runtime);
                 runtime.Controller = new SessionController(runtime, vm.SessionHost, ui, workScheduler);
 
@@ -107,10 +107,10 @@ public sealed class TranscriptLoadSessionTests
             {
                 LocalId = "route-1",
                 Session = session,
-                SessionId = OldSessionId,
-                LoadingSessionId = TargetSessionId,
                 Replaying = true,
             };
+            runtime.SetSessionId(OldSessionId);
+            runtime.BeginLoad(TargetSessionId);
             vm.RegisterRuntime(vm.State, runtime);
 
             // 载入在飞：旧会话的迟到更新不得混进正在重建的新会话流。
@@ -123,7 +123,7 @@ public sealed class TranscriptLoadSessionTests
             Assert.Equal("目标会话历史", ((AssistantRow)runtime.Rows[0]).Text);
 
             // 载入收尾撤掉临时键后，旧会话 id 重新可达（例如载入失败、连接仍停在旧会话）。
-            runtime.LoadingSessionId = "";
+            runtime.FailLoad();
             vm.ApplyUpdate(runtime, AssistantUpdate("旧会话恢复", OldSessionId));
             (runtime.AssistantRow as IStreamingRow)?.FlushStreaming();
             Assert.Single(runtime.Rows);

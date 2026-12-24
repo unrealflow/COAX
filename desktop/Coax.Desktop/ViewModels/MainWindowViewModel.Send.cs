@@ -960,7 +960,7 @@ public partial class MainWindowViewModel
         Exception ex, SystemRow? replayNotice) => Post(() =>
     {
         // 启动失败：解除回放态；队列封口与释放由 SessionController 的统一清理完成（C-19 / C-20）。
-        runtime.LoadingSessionId = "";
+        runtime.FailLoad();
         runtime.Replaying = false;
         if (replayNotice is not null) runtime.Rows.Remove(replayNotice);
         runtime.StatusPill = "错误";
@@ -1161,8 +1161,8 @@ public partial class MainWindowViewModel
             runtime.Session!.SessionId, runtime.AgentName);
     }
 
-    public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
-        => _automation.EvaluateAutoContinue(runtime.TurnAssistantText, stopReason, runtime.AutoContinues);
+    public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason, string turnText)
+        => _automation.EvaluateAutoContinue(turnText, stopReason, runtime.AutoContinues);
 
     public void LogAutoContinue(AutoContinueDecision decision) =>
         Post(() => AddLog("auto-continue：" + decision.Reason, "automation"));

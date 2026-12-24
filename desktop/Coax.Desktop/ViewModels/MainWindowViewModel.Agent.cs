@@ -471,27 +471,29 @@ public partial class MainWindowViewModel
     /// 流式追加 / 工具更新的跟随请求：同一拍内的多次合并成一次。
     /// 每个分片都直接抛事件会让宿主为每一片排一次滚动回调（含布局），流式输出时这是主要的 UI 线程开销。
     /// </summary>
-    private void RequestFollow()
+    private void RequestFollow(SessionRuntime? runtime = null)
     {
-        if (!TargetIsActive || TargetReplaying) return;
+        var target = runtime ?? _activeSession;
+        if (!IsTargetActive(target) || IsTargetReplaying(target)) return;
         if (Interlocked.Exchange(ref _followQueued, 1) != 0) return;
         _ui.Post(() =>
         {
             Volatile.Write(ref _followQueued, 0);
-            if (!TargetIsActive || TargetReplaying) return;
+            if (!IsTargetActive(target) || IsTargetReplaying(target)) return;
             FollowRequested?.Invoke();
         }, UiDispatchPriority.Background);
     }
 
     /// <summary>新尾行请求：与流式请求同拍合并，但走 12 帧收敛（见 <see cref="NewTailRequested"/>）。</summary>
-    private void RequestNewTail()
+    private void RequestNewTail(SessionRuntime? runtime = null)
     {
-        if (!TargetIsActive || TargetReplaying) return;
+        var target = runtime ?? _activeSession;
+        if (!IsTargetActive(target) || IsTargetReplaying(target)) return;
         if (Interlocked.Exchange(ref _tailQueued, 1) != 0) return;
         _ui.Post(() =>
         {
             Volatile.Write(ref _tailQueued, 0);
-            if (!TargetIsActive || TargetReplaying) return;
+            if (!IsTargetActive(target) || IsTargetReplaying(target)) return;
             NewTailRequested?.Invoke();
         }, UiDispatchPriority.Background);
     }
@@ -1504,7 +1506,7 @@ public partial class MainWindowViewModel
             InputText, AtBottom, StatusPill, StatusText, StatusState,
             UsageText, IsBusy, ActiveSessionTitle, Composer.TurnUsage));
         // id 以 ACP 连接返回的为准；页头文本可能已被 agent 推来的标题替换。
-        if (runtime.Session?.SessionId is { Length: > 0 } sessionId) runtime.SessionId = sessionId;
+        if (runtime.Session?.SessionId is { Length: > 0 } sessionId) runtime.SetSessionId(sessionId);
     }
 
     /// <summary>

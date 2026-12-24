@@ -1,27 +1,26 @@
 # docs/design 索引
 
-> 最后整理：2026-12-24。目录按状态划分，129 篇文档：待实现 2 篇、已完成 106 篇、废弃 21 篇。
+> 最后整理：2026-12-24。目录按状态划分，129 篇文档：待实现 0 篇、已完成 108 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 106 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 0 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 108 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
 
-- `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构、验收缺口、明确不做）。
+- `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构 P2、会话流对标复核 C1、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（2）
+## 2. 待实现（0）
 
-| 文件 | 结论 | 备注 |
-|---|---|---|
-| `todo/2026-12-24-session-identity-and-routing-refactor-todo.md` | 会话身份与路由重构：从历史载入空屏根因（初始化顺序与按会话过滤错位）出发，收敛会话身份单一来源、路由规则单点定义、载入流程显式化与状态复位统一；P0 分两批 + P1 渲染目标显式化 / 注入路径统一 + P2 拆分 VM、收口宽接口与 worker 原语复用 | 待实现（2026-12-24）：文档先立，未获同意前不改代码；待跟踪项见 `BACKLOG.md` §2.19 |
-| `todo/2026-12-24-session-parity-followups-todo.md` | 会话流对标复核（ChatACP 踩坑点 15 条）：3 条真问题（auto-continue 长回合读不到定稿正文、worker 多会话连接模式显示串台、`interaction_resolved` 过滤顺序与权限请求不对称）、1 条待产品确认（子代理时间线）、其余判为不成立或已对齐；盘符大写在 grok 1.0.116 上实测不成立 | 待实现（2026-12-24）：A1 + A3 先做，A2 排期；待跟踪项见 `BACKLOG.md` §2.20 |
+当前没有待实现的 TODO 文档。新增 TODO 仍放 `todo/`，并在本索引与 `BACKLOG.md` 同步登记。
+
+原 `todo/2026-12-24-session-identity-and-routing-refactor-todo.md` 与 `todo/2026-12-24-session-parity-followups-todo.md` 的 P0 / P1 与 A1–A3 已实施，两份文档已移入 `done/`（见 §3）；其 P2 与 C1 仍在 `BACKLOG.md` §2.19 / §2.20 跟踪。
 
 原 `todo/2026-12-18-cross-domain-architecture-review.md` 的 B0–B4 路线图已全部实施，文档已移入 `deprecated/`，记录见 §4。
 
@@ -31,10 +30,12 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（106）
+## 3. 已完成（108）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-24-session-identity-and-routing-refactor-todo.md` | 会话身份与路由重构：收敛会话身份单一来源（`SessionRuntime` 身份字段私有化，只经具名方法迁移）、路由规则单点定义（新增 `SessionRouting`，网络层与 VM 共用一条判定，`allowWhenUnbound` 区分两层）、载入流程显式化（`ReplayTranscriptAsync(targetSessionId)` + `CompactionPairing.Reset`）、渲染目标显式化（删除 `_renderTarget`），注入路径统一入口；P2-1~P2-3 留 BACKLOG §2.19 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1521 / 0；新增 `SessionRoutingTests` / `SessionIdentityTests` / `SessionConfigRoutingTests` / `SessionApplyRoutingTests`；`grep _renderTarget` 0 命中；§8 实施记录逐项列出落点 |
+| `done/2026-12-24-session-parity-followups-todo.md` | 会话流对标复核（ChatACP 踩坑点 15 条）：3 条真问题已修复（A1 auto-continue 读回合缓冲全文快照、A2 worker 多会话模式 / 配置项按 `sessionId` 分桶、A3 `interaction_resolved` 提到会话过滤之前）、1 条待产品确认（C1 子代理时间线）、其余判为不成立或已对齐；盘符大写在 grok 1.0.116 上实测不成立 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1521 / 0；`AutoContinue_Decision_Uses_Full_Turn_Buffer` / `SessionConfigRoutingTests` / `B4dGrokSplitTests.InteractionResolved_Closes_Card_Even_For_Foreign_Session`；A3 请求侧经 ChatACP 核对不做过滤；C1 转 BACKLOG §2.20 |
 | `done/2026-12-23-vulkan-render-backend-evaluation.md` | Vulkan 渲染后端评估（`COAX_RENDER=vulkan`）：9 个探针场景 75 项断言全绿、布局树/样式转储与 ANGLE 完全一致、截图 MAE 0.0029–0.0314；采样 CPU 持平、线程 48 vs 173、GPU 3D 峰值 7% vs 2–3%；私有提交峰值 542–564 MB vs 428–433 MB、共享显存 67 MB vs 5 MB；`image-attach` 3/3 次 143–396 ms GC 暂停（ANGLE 3–9 ms）；结论：保持 ANGLE 默认，Vulkan 保留实验开关 | 已完成（2026-12-23 归档）：PerfProbe Vulkan r1–r3 vs ANGLE v2–v3；探针 ui-surface 30/30、a11y 11/11、md-cards 5/5、wallpaper 2/2、visual 1/1、selection 2/2、diff-5k 14/14、panes 6/6、keys 4/4；chat-column / agent-terminals / source-control 两侧同为 exit=2（脚本或夹具问题）；未验真实回合与 RenderDoc Vulkan 抓帧 |
 | `done/2026-12-23-gpu-render-perf-optimization.md` | GPU 渲染与性能优化收尾：Unreal Insights GPU 维度映射 + RenderDoc 离线解析 + PerfProbe / 进程采样；首帧 draw 100→22、字体逐键通知改批量、stream-append 批处理、MarkdownView 合并 token / 裁剪绘制 / 缓存、settings 延迟挂载、TurnHistory 基线不阻塞发送；默认渲染后端保持 ANGLE | 已完成（2026-12-23 归档）：`font-switch` actMs 1389.5→374.6、gt100 4→0；`stream-append` actMs 108.6→6.4；`code-block` allocMB 6.6→4.2；`diff-5k` ANGLE 14/14、software 12/14（DP1d / DP3 超阈值）；收尾 `privMB=410.4 wsMB=469.2 LOH=16.0 gcFrag=4.5 threads=173`；工具脚本入仓 `scripts/renderdoc/`；遗留见该文 §6 |
 | `done/2026-12-22-vendor-log-classification-and-session-info-wire-prefix.md` | vendor 日志标红与上下文窗口线名：vendor / permission 不再按类别标红，vendor 协议通知降为 debug，真实失败归 error；ACP 扩展方法补前导下划线（`_x.ai/session/info` 等） | 真实 grok 1.0.116 探测：`x.ai/session/info` 回 -32601 / `_x.ai/session/info` 返回 400k；`update_mcp_servers` 同样；build 0/0；单测 23/23；mock `context-window` 探针 ok=True |

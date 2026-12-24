@@ -45,7 +45,8 @@ public sealed class AutomationTurnInputTests
     [Fact]
     public void TakesLastAssistantMessageOfSelectedSession()
     {
-        var session = new SessionRuntime { LocalId = "s", SessionId = "sess", TurnSeq = 4 };
+        var session = new SessionRuntime { LocalId = "s", TurnSeq = 4 };
+        session.SetSessionId("sess");
         session.Rows.Add(new UserRow("第一轮"));
         session.Rows.Add(new AssistantRow("第一轮回答"));
         session.Rows.Add(new UserRow("第二轮"));
@@ -58,7 +59,8 @@ public sealed class AutomationTurnInputTests
 
     private static SessionRuntime Session(string id, string answer)
     {
-        var runtime = new SessionRuntime { LocalId = id, SessionId = id, TurnSeq = 1 };
+        var runtime = new SessionRuntime { LocalId = id, TurnSeq = 1 };
+        runtime.SetSessionId(id);
         runtime.Rows.Add(new AssistantRow(answer));
         return runtime;
     }

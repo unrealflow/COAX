@@ -229,6 +229,53 @@ public sealed class B4dGrokSplitTests
     }
 
     [Fact]
+    public async Task InteractionResolved_Closes_Card_Even_For_Foreign_Session()
+    {
+        var session = new GrokSession(new GrokSessionOptions
+        {
+            Cwd = Path.GetTempPath(),
+            LeaderEnabled = false,
+            FsBridgeEnabled = false,
+            TerminalBridgeEnabled = false,
+        });
+        var resolved = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var updates = 0;
+        try
+        {
+            session.InteractionResolved += toolCallId => resolved.TrySetResult(toolCallId);
+            session.Update += _ => Interlocked.Increment(ref updates);
+
+            // 子代理审批的解决帧带子会话 id：请求侧不按会话过滤，解决侧必须先关卡片再谈过滤。
+            session.OnNotification(GrokProtocol.SessionUpdate, new JsonObject
+            {
+                ["sessionId"] = "child-1",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = GrokProtocol.NotificationKind.InteractionResolved,
+                    ["tool_call_id"] = "tc-child",
+                },
+            });
+            Assert.Equal("tc-child", await resolved.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // 同一条外部会话的正文仍按会话过滤丢弃。
+            session.OnNotification(GrokProtocol.SessionUpdate, new JsonObject
+            {
+                ["sessionId"] = "child-1",
+                ["update"] = new JsonObject
+                {
+                    ["sessionUpdate"] = GrokProtocol.UpdateKind.AgentMessageChunk,
+                    ["content"] = new JsonObject { ["type"] = "text", ["text"] = "child text" },
+                },
+            });
+            Assert.Equal(0, Volatile.Read(ref updates));
+        }
+        finally
+        {
+            await session.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Shutdown_Session_Stop_Suppresses_Host_Recovery_And_Leader_Reconnect_On_Exit()
     {
         var (session, _, duplex) = CreateWiredSession(leaderAttached: true, hostTransport: true);

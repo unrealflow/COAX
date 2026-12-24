@@ -330,7 +330,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     public string? ActiveSessionModeId(string? workerId)
     {
         if (string.IsNullOrEmpty(workerId) || !_slots.TryGetValue(workerId, out var slot)) return null;
-        lock (slot) return slot.Session?.CurrentModeId;
+        lock (slot) return slot.Session?.ModeIdForSession(slot.SessionId);
     }
 
     /// <summary>焦点会话的配置项（nx `Mh` 的 config 组：reasoning_effort 等的当前值）。</summary>
@@ -338,7 +338,13 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     {
         // 读路径：同上，worker 刚被回收时按「无配置项」处理。
         if (!_slots.TryGetValue(workerId, out var slot)) return [];
-        lock (slot) return slot.Session?.ConfigOptions is { Count: > 0 } opts ? [.. opts] : [];
+        lock (slot)
+        {
+            var session = slot.Session;
+            if (session is null) return [];
+            var options = session.ConfigOptionsForSession(slot.SessionId);
+            return options is { Count: > 0 } ? [.. options] : [];
+        }
     }
 
     /// <summary>该 worker 选用的 agent 预设 id（nx 头部 `agent-select` 的选中项）。</summary>

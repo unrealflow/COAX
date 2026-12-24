@@ -278,8 +278,10 @@ public sealed class HibernationTests
     public async Task Wake_Applies_Draft_Only_To_Snapshot_Session()
     {
         var ui = new SynchronousUiDispatcher();
-        var target = new SessionRuntime(ui) { LocalId = "session-1", Session = null!, SessionId = "sid-target" };
-        var other = new SessionRuntime(ui) { LocalId = "session-1", Session = null!, SessionId = "sid-other" };
+        var target = new SessionRuntime(ui) { LocalId = "session-1", Session = null! };
+        target.SetSessionId("sid-target");
+        var other = new SessionRuntime(ui) { LocalId = "session-1", Session = null! };
+        other.SetSessionId("sid-other");
         var service = new HibernationService();
         service.Enter(target.SessionId, "只属于目标", [target.SessionKey]);
         var active = target;
@@ -318,7 +320,8 @@ public sealed class HibernationTests
         Assert.False(HibernationDraftRouting.ApplyPending(target, pending));
 
         // 目标仍在前台且输入框为空：唤醒时直接写回目标输入框。
-        var direct = new SessionRuntime(ui) { LocalId = "direct", Session = null!, SessionId = "sid-direct" };
+        var direct = new SessionRuntime(ui) { LocalId = "direct", Session = null! };
+        direct.SetSessionId("sid-direct");
         var directService = new HibernationService();
         directService.Enter(direct.SessionId, "直接写回", [direct.SessionKey]);
         var directApplied = "";
@@ -354,8 +357,8 @@ public sealed class HibernationTests
             {
                 LocalId = "hib-retry",
                 Session = null!,
-                SessionId = sessionId,
             };
+            runtime.SetSessionId(sessionId);
             runtime.Transcript = GrokTranscriptLog.Open(sessionId, cwd);
             Assert.NotNull(runtime.Transcript);
             await runtime.Transcript!.IndexReady;
@@ -427,8 +430,8 @@ public sealed class HibernationTests
             {
                 LocalId = "hib-mark",
                 Session = null!,
-                SessionId = sessionId,
             };
+            runtime.SetSessionId(sessionId);
             runtime.Transcript = GrokTranscriptLog.Open(sessionId, cwd);
             Assert.NotNull(runtime.Transcript);
             await runtime.Transcript!.IndexReady;

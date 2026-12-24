@@ -1525,7 +1525,11 @@ public sealed class SessionRuntime
     /// <summary>页头 / 标签显示标题；历史会话用磁盘标题，新会话为空。</summary>
     public string Title { get; set; } = "";
 
-    public string SessionId { get; set; } = "";
+    /// <summary>
+    /// 当前会话 id。写入只走 <see cref="SetSessionId"/> / <see cref="BeginLoad"/> / <see cref="CommitLoaded"/> /
+    /// <see cref="FailLoad"/>，路由判定统一从 <see cref="SessionRouting"/> 读取这三个字段。
+    /// </summary>
+    public string SessionId { get; private set; } = "";
 
     /// <summary>
     /// 派发会话绑定的 TODO（设计文档 §3.3.1）：非空表示本会话是该条目的执行者。
@@ -1534,10 +1538,41 @@ public sealed class SessionRuntime
     public string? BoundTodoId { get; set; }
 
     /// <summary>
-    /// 本次运行时要载入的历史会话 id（`session/load` 在飞期间 <see cref="SessionId"/> 还是空串）；
-    /// 同一会话被重复点开时靠它命中已有运行时，不会再起一个 agent。
+    /// 本次运行时要载入的历史会话 id（`session/load` 在飞期间 <see cref="SessionId"/> 还是空串或旧会话）；
+    /// 同一会话被重复点开时靠它命中已有运行时。写入只走载入生命周期方法。
     /// </summary>
-    public string LoadingSessionId { get; set; } = "";
+    public string LoadingSessionId { get; private set; } = "";
+
+    /// <summary>载入在飞（目标会话已登记、agent 尚未返回）。</summary>
+    public bool IsLoading => LoadingSessionId.Length > 0;
+
+    /// <summary>进入载入：登记目标会话 id。旧 <see cref="SessionId"/> 保留到 <see cref="CommitLoaded"/>。</summary>
+    public void BeginLoad(string targetSessionId)
+    {
+        if (string.IsNullOrEmpty(targetSessionId))
+            throw new ArgumentException("载入目标会话 id 不能为空", nameof(targetSessionId));
+        LoadingSessionId = targetSessionId;
+    }
+
+    /// <summary>载入成功：以 agent 返回的 id 为准落定当前会话，并撤销在飞标记。</summary>
+    public void CommitLoaded(string liveSessionId)
+    {
+        if (!string.IsNullOrEmpty(liveSessionId)) SessionId = liveSessionId;
+        LoadingSessionId = "";
+    }
+
+    /// <summary>载入失败 / 取消：撤销在飞标记；旧 <see cref="SessionId"/> 保留（连接仍停在旧会话）。</summary>
+    public void FailLoad() => LoadingSessionId = "";
+
+    /// <summary>新建 / 恢复 / 跨工作区交接：直接落定当前会话 id。</summary>
+    public void SetSessionId(string sessionId) => SessionId = sessionId ?? "";
+
+    /// <summary>把本会话的身份复制给回放用的 scratch 运行时（直接注入路径统一从这里取）。</summary>
+    public void CopyIdentityTo(SessionRuntime scratch)
+    {
+        scratch.SetSessionId(SessionId);
+        if (LoadingSessionId.Length > 0) scratch.BeginLoad(LoadingSessionId);
+    }
 
     public string AgentName { get; set; } = "";
 

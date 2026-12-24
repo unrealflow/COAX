@@ -292,7 +292,7 @@ public sealed class TranscriptRevealTests
                 // Open 已持有句柄与索引；随后档案被删除，长度读取会抛 FileNotFoundException。
                 File.Delete(fixture.UpdatesPath);
 
-                var result = await controller.ReplayTranscriptAsync(agentReplaysBody);
+                var result = await controller.ReplayTranscriptAsync(agentReplaysBody: agentReplaysBody);
                 Assert.Equal(TranscriptReplayStatus.ReadFailed, result.Status);
                 Assert.Equal(0, result.Applied);
                 // 长度不可得 → 尾页重试点与游标都是 0（不保留脏值）。
@@ -301,7 +301,7 @@ public sealed class TranscriptRevealTests
                 Assert.Empty(runtime.Rows);
 
                 // 同一策略重试：依旧 ReadFailed、不应用行、不抛。
-                var retry = await controller.ReplayTranscriptAsync(agentReplaysBody);
+                var retry = await controller.ReplayTranscriptAsync(agentReplaysBody: agentReplaysBody);
                 Assert.Equal(TranscriptReplayStatus.ReadFailed, retry.Status);
                 Assert.Equal(0, retry.Applied);
                 Assert.Empty(runtime.Rows);

@@ -112,8 +112,12 @@ public interface ISessionUiBridge
     /// <summary>auto-continue 开关是否开启。</summary>
     bool AutoContinueEnabled { get; }
 
-    /// <summary>按本会话的续跑计数与回合文本给出续跑决定。</summary>
-    AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason);
+    /// <summary>
+    /// 按本会话的续跑计数与回合正文给出续跑决定。
+    /// <paramref name="turnText"/> 由控制层在 UI 线程取回合缓冲的权威快照（可能超过 64 000 字符），
+    /// 不再读 <see cref="SessionRuntime.TurnAssistantText"/> 那个按分片落盘的近似值。
+    /// </summary>
+    AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason, string turnText);
 
     /// <summary>记录续跑判定原因。</summary>
     void LogAutoContinue(AutoContinueDecision decision);

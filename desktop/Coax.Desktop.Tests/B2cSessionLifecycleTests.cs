@@ -120,7 +120,8 @@ public sealed class B2cSessionLifecycleTests
         var proxy = DispatchProxy.Create<ISessionControllerHost, CleanupHostProxy>();
         var host = (CleanupHostProxy)(object)proxy;
         host.State = state;
-        var runtime = new SessionRuntime { LocalId = "local-claim", Session = session, SessionId = "sid-claim-test" };
+        var runtime = new SessionRuntime { LocalId = "local-claim", Session = session };
+        runtime.SetSessionId("sid-claim-test");
 
         var claimed = await SessionController.ClaimLeaderForLoadedSessionAsync(proxy, runtime);
         Assert.False(claimed);

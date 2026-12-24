@@ -1,8 +1,8 @@
 # 会话身份与路由重构 TODO（2026-12-24）
 
-> 状态：待实现（设计文档；未获用户同意前不改代码）。
+> 状态：已完成（P0-1 ~ P0-4、P1-1、P1-2 已落地；P2-1 ~ P2-3 按原排期留在 `BACKLOG.md` §2.19 后续期）。
 > 来源：2026-12-24 排查「从会话历史加载会话始终显示初始画面」时的根因与架构分析。
-> 基线：`D:\SDK\COAX` 工作树（HEAD `1440278` + 未提交改动，含本轮历史载入修复与 `TranscriptLoadSessionTests`）。
+> 基线：`D:\SDK\COAX` 工作树（HEAD `1440278` 之后的会话流修复提交 + 本轮重构）。实施记录见 §8。
 > 门禁：自动编译 / 自动跑测试 / 允许新增和修改测试均已获用户确认。
 
 ## 0. 合同（5 行）
@@ -170,3 +170,16 @@
 - `docs/design/BACKLOG.md` §2.19（本重构的待办登记）
 - `docs/design/done/2026-12-10-coax-refactor-plan.md`（MVVM 边界收口与窄接口的早期约定）
 - `docs/design/deprecated/2026-12-18-cross-domain-architecture-review.md`（B2 会话正确性与生命周期批次）
+
+## 8. 实施记录（2026-12-24）
+
+| 项 | 落点 | 验收 |
+|---|---|---|
+| P0-1 | `SessionRuntime`：`SessionId` / `LoadingSessionId` 改为 `private set`，新增 `BeginLoad` / `CommitLoaded` / `FailLoad` / `SetSessionId` / `CopyIdentityTo` / `IsLoading`；`SessionController`、`MainWindowViewModel.Session/Send/Agent` 的全部写入点改走方法 | `SessionIdentityTests` 5 例（载入在飞保留旧 id、成功 / 失败 / 空 live id、空目标拒绝、身份复制） |
+| P0-2 | 新增 `desktop/Coax.Acp/SessionRouting.cs`（`SessionRouteState` + `Accepts` 规则表，含 `allowWhenUnbound` 开关）；网络层 `GrokSession.IsForeignSession` 与 VM `AcceptsSession` 共用；worker 已知集合仍走 `KnowsSession`（哈希查找，避免逐帧复制） | `SessionRoutingTests` 6 组规则表用例 |
+| P0-3 | `ReplayTranscriptAsync(targetSessionId, agentReplaysBody)` 显式接收目标：档案与目标不一致时跳过并记日志；`LoadAsync` 入口 `BeginLoad`；`ApplyLoadCompleted` → `CommitLoaded`；载入失败 / 启动失败 → `FailLoad`；`PrepareLoadState` 额外重置 `CompactionPairing`（新增 `Reset`） | `TranscriptLoadSessionTests`、`TranscriptSegmentTests`、`TranscriptRevealTests`（直接调用回放的 adopt / 复位） |
+| P0-4 | 新增 `SessionIdentityTests` / `SessionRoutingTests` / `SessionApplyRoutingTests`；`TranscriptLoadSessionTests` 适配新 API；`B4dGrokSplitTests` 增加外部会话 `interaction_resolved` 用例 | 见各行；全量单测见下 |
+| P1-1 | `Apply` / `ApplyCore` / `ApplyNotification` 以 `runtime` 参数贯穿；`RenderState` 只代表活动会话；删除 `_renderTarget` 字段；`TargetIsActive` / `TargetReplaying` 改为按 runtime 判定；工具台账、轨迹、跟随、计划、命令、压缩、思考释放全部按目标运行时读取 | `SessionApplyRoutingTests`（向后台会话 Apply 不动活动会话）；`grep _renderTarget` 0 命中 |
+| P1-2 | `ApplyEarlierPage` 的 scratch runtime 改用 `CopyIdentityTo`；`MemReplay` / `Send.ApplyUpdate` / `ApplyTranscriptUpdate` 统一经 `Apply` 路由 | 同上 + 现有回放用例 |
+
+**未做**：P2-1 / P2-2 / P2-3（按本文 §4「后续期」保留在 `BACKLOG.md` §2.19）。

@@ -147,7 +147,7 @@ public sealed class TranscriptSegmentTests
     public void Foreign_Session_Update_Is_Rejected_By_View_Model()
     {
         using var fx = new VmFixture();
-        fx.Runtime.SessionId = "parent";
+        fx.Runtime.SetSessionId("parent");
         fx.Push(Thought("子会话思考", "child"));
         fx.Push(Assistant("子会话正文", "child"));
         Assert.Empty(fx.Runtime.Rows);
@@ -162,7 +162,7 @@ public sealed class TranscriptSegmentTests
         // 历史载入复用当前 agent 连接：运行时还挂着上一会话的 id，档案行带的是目标会话 id。
         // 磁盘回放必须按档案会话登记身份，否则 Apply 的会话过滤丢掉整段历史，载入后只剩空态。
         using var fx = new VmFixture();
-        fx.Runtime.SessionId = "previous-session";
+        fx.Runtime.SetSessionId("previous-session");
 
         var home = Path.Combine(Path.GetTempPath(), "coax-replay-" + Guid.NewGuid().ToString("N"));
         var sessionId = Guid.NewGuid().ToString();

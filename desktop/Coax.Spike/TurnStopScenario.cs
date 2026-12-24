@@ -284,7 +284,7 @@ public static class TurnStopScenario
 
         public bool AutoContinueEnabled => NextAutoContinue is not null;
 
-        public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason)
+        public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason, string turnText)
         {
             var prompt = NextAutoContinue;
             NextAutoContinue = null;
@@ -452,7 +452,7 @@ public static class TurnStopScenario
             Task.CompletedTask;
         public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => throw Unsupported();
         public bool AutoContinueEnabled => false;
-        public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason) => throw Unsupported();
+        public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason, string turnText) => throw Unsupported();
         public void LogAutoContinue(AutoContinueDecision decision) => throw Unsupported();
         public void OnTurnFailed(SessionRuntime runtime, Exception ex) => throw Unsupported();
         public void LogAutoContinueAttempt(int count, string prompt) => throw Unsupported();

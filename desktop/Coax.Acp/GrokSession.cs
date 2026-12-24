@@ -300,6 +300,13 @@ public sealed class GrokSession : IAsyncDisposable
     /// <summary>会话级配置项（<c>configOptions</c>：reasoning_effort 等的当前值）。</summary>
     public IReadOnlyList<GrokConfigOption> ConfigOptions => _state.ConfigOptions;
 
+    /// <summary>指定会话的模式 id：多会话连接的 worker 面板按各自会话读取（无快照退回连接级值）。</summary>
+    public string? ModeIdForSession(string? sessionId) => _state.ModeIdForSession(sessionId);
+
+    /// <summary>指定会话的配置项：多会话连接各存一份（无快照退回连接级值）。</summary>
+    public IReadOnlyList<GrokConfigOption> ConfigOptionsForSession(string? sessionId) =>
+        _state.ConfigOptionsForSession(sessionId);
+
     public string? SessionId
     {
         get => _state.SessionId;
@@ -765,13 +772,10 @@ public sealed class GrokSession : IAsyncDisposable
                     Emit($"[leader] replay frame skipped: {update.RawKind}");
                     return;
                 }
-                if (IsForeignSession(update.SessionId))
-                {
-                    NoteForeignSession(update.SessionId, update.RawKind);
-                    return;
-                }
                 // Leader broadcast resolution: another subscriber answered this tool call.
                 // Close the card locally and swallow the JSON-RPC reply (no second answer).
+                // 先于会话过滤：权限请求不走按会话过滤，子代理的审批卡可能挂在本会话上，
+                // 而解决帧带的是子会话 id；按 toolCallId 关卡片对未知 id 是无操作。
                 if (update.RawKind == GrokProtocol.NotificationKind.InteractionResolved)
                 {
                     var toolCallId = Json.StrOf(update.Payload, "tool_call_id")
@@ -779,6 +783,11 @@ public sealed class GrokSession : IAsyncDisposable
                     _state.DismissInteraction(toolCallId);
                     Emit($"[leader] interaction_resolved toolCallId={toolCallId ?? "(none)"}");
                     Safe(() => InteractionResolved?.Invoke(toolCallId), "InteractionResolved");
+                    return;
+                }
+                if (IsForeignSession(update.SessionId))
+                {
+                    NoteForeignSession(update.SessionId, update.RawKind);
                     return;
                 }
                 _transcript.AddUpdate(update);
@@ -829,16 +838,14 @@ public sealed class GrokSession : IAsyncDisposable
 
     /// <summary>
     /// 报文是否属于当前会话之外的会话（子代理 / 其它连接上的会话）。
-    /// 空 sessionId 放行（兼容不带 id 的 mock 与测试）；正在 session/load 的设备放行目标会话；
-    /// worker 等多会话连接（<see cref="GrokSessionOptions.MultiSession"/>）放行本连接登记过的会话。
+    /// 判定走 <see cref="SessionRouting"/> 的单一规则；多会话连接（worker）额外放行本连接登记过的会话。
     /// </summary>
     private bool IsForeignSession(string? sessionId)
     {
-        if (string.IsNullOrEmpty(sessionId)) return false;
-        if (string.Equals(sessionId, _state.SessionId, StringComparison.Ordinal)) return false;
-        if (string.Equals(sessionId, _state.LoadingSessionId, StringComparison.Ordinal)) return false;
-        if (_options.MultiSession && _state.KnowsSession(sessionId)) return false;
-        return true;
+        // 多会话连接：本连接登记过的会话一律放行（hash 查找，避免逐帧复制已知集合）。
+        if (_options.MultiSession && sessionId is { Length: > 0 } && _state.KnowsSession(sessionId)) return false;
+        var state = new SessionRouteState(_state.SessionId, _state.LoadingSessionId, _state.SessionId);
+        return !SessionRouting.Accepts(sessionId, state, allowWhenUnbound: false);
     }
 
     private readonly object _foreignLogGate = new();

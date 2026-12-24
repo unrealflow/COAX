@@ -258,7 +258,7 @@ public sealed class SessionControllerConcurrencyTests : IDisposable
         var decisions = 0;
         var busyAtDecision = new List<bool>();
         var events = new List<string>();
-        h.State.DecideAutoContinueHandler = (runtime, _) =>
+        h.State.DecideAutoContinueHandler = (runtime, _, _) =>
         {
             lock (events) events.Add("decide");
             busyAtDecision.Add(runtime.Busy);
@@ -298,6 +298,32 @@ public sealed class SessionControllerConcurrencyTests : IDisposable
         Assert.True(events.IndexOf("idle") < events.IndexOf("prompt:late"));
         Assert.False(h.Runtime.Busy);
         Assert.Equal(0, h.State.QueueCount(h.Runtime));
+    }
+
+    [Fact]
+    public async Task AutoContinue_Decision_Uses_Full_Turn_Buffer()
+    {
+        var h = NewHarness();
+        h.State.AutoContinueEnabled = true;
+        string? seen = null;
+        h.State.DecideAutoContinueHandler = (_, _, text) =>
+        {
+            seen = text;
+            return new AutoContinueDecision(false, null, "done");
+        };
+        h.Runtime.PromptOverride = (_, _) =>
+        {
+            // 长回合：TurnAssistant 持有全文，TurnAssistantText 只是 ≤64 000 字符的落盘近似值。
+            h.Runtime.TurnAssistant.Append(new string('x', 70_000));
+            h.Runtime.TurnAssistant.Append("serialization error: unknown variant network_error");
+            return Task.FromResult(PromptDone());
+        };
+
+        await h.Controller.SendAsync("long");
+
+        Assert.NotNull(seen);
+        Assert.Equal(70_000 + "serialization error: unknown variant network_error".Length, seen!.Length);
+        Assert.EndsWith("network_error", seen);
     }
 
     [Fact]
@@ -772,7 +798,7 @@ public sealed class RecordingHostState
     public bool CancelOnSendBegin { get; set; }
     public List<string> CallOrder { get; } = [];
 
-    public Func<SessionRuntime, string?, AutoContinueDecision>? DecideAutoContinueHandler { get; set; }
+    public Func<SessionRuntime, string?, string?, AutoContinueDecision>? DecideAutoContinueHandler { get; set; }
     public Action<SessionRuntime>? OnTurnIdleAction { get; set; }
     public Func<SessionRuntime, QueuedMessage, Task<bool>>? SendQueuedHandler { get; set; }
     public Task? LastIdleDrainTask { get; set; }
@@ -936,12 +962,12 @@ public class RecordingHostProxy : DispatchProxy
                 }
                 return null;
             case "DecideAutoContinue":
-                if (args is { Length: >= 2 } && args[0] is SessionRuntime decisionRuntime)
+                if (args is { Length: >= 3 } && args[0] is SessionRuntime decisionRuntime)
                 {
                     var handler = state.DecideAutoContinueHandler;
                     return handler is null
                         ? new AutoContinueDecision(false, null, "off")
-                        : handler(decisionRuntime, args[1] as string);
+                        : handler(decisionRuntime, args[1] as string, args[2] as string ?? "");
                 }
                 return new AutoContinueDecision(false, null, "off");
             case "LogAutoContinue":

@@ -1660,15 +1660,15 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         }
 
         // 临时运行时承接这一页的渲染：不占进程额度、不动当前会话流；行对象随后搬到真实集合。
+        // 身份从真实运行时一次性复制（CopyIdentityTo），新增身份字段不会在这里漏拷。
         var scratch = new SessionRuntime
         {
             LocalId = runtime.LocalId + ":transcript",
             Session = runtime.Session,
-            SessionId = runtime.SessionId,
-            LoadingSessionId = runtime.LoadingSessionId,
             Workspace = runtime.Workspace,
             Replaying = true,
         };
+        runtime.CopyIdentityTo(scratch);
         var rowCounts = new int[slice.Count];
         for (var i = 0; i < slice.Count; i++)
         {

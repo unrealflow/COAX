@@ -43,6 +43,77 @@ internal sealed class GrokSessionState
 
     public IReadOnlyList<GrokConfigOption> ConfigOptions { get; internal set; } = [];
 
+    /// <summary>
+    /// 每条会话的 mode / configOptions 快照。多会话连接（worker 标签页）各存一份：
+    /// 后台会话的上报不再覆盖焦点会话的显示，切焦点时按快照还原。
+    /// </summary>
+    private sealed class SessionConfigSnapshot
+    {
+        public string? ModeId { get; set; }
+        public IReadOnlyList<GrokConfigOption> Options { get; set; } = [];
+    }
+
+    private readonly Dictionary<string, SessionConfigSnapshot> _configBySession = new(StringComparer.Ordinal);
+
+    /// <summary>指定会话的当前模式 id；没有快照时退回连接级值。</summary>
+    public string? ModeIdForSession(string? sessionId)
+    {
+        var sid = string.IsNullOrEmpty(sessionId) ? SessionId : sessionId;
+        if (sid is { Length: > 0 })
+        {
+            lock (_configBySession)
+            {
+                if (_configBySession.TryGetValue(sid, out var snapshot)
+                    && snapshot.ModeId is { Length: > 0 } mode)
+                    return mode;
+            }
+        }
+        return CurrentModeId;
+    }
+
+    /// <summary>指定会话的配置项；没有快照时退回连接级值。</summary>
+    public IReadOnlyList<GrokConfigOption> ConfigOptionsForSession(string? sessionId)
+    {
+        var sid = string.IsNullOrEmpty(sessionId) ? SessionId : sessionId;
+        if (sid is { Length: > 0 })
+        {
+            lock (_configBySession)
+            {
+                if (_configBySession.TryGetValue(sid, out var snapshot) && snapshot.Options.Count > 0)
+                    return snapshot.Options;
+            }
+        }
+        return ConfigOptions;
+    }
+
+    private SessionConfigSnapshot SnapshotFor(string sessionId)
+    {
+        lock (_configBySession)
+        {
+            if (!_configBySession.TryGetValue(sessionId, out var snapshot))
+            {
+                snapshot = new SessionConfigSnapshot();
+                _configBySession[sessionId] = snapshot;
+            }
+            return snapshot;
+        }
+    }
+
+    /// <summary>把当前连接级 mode / configOptions 记到会话名下（session/new / load 成功时调用）。</summary>
+    private void RememberSessionConfig(string? sessionId)
+    {
+        var sid = string.IsNullOrEmpty(sessionId) ? SessionId : sessionId;
+        if (string.IsNullOrEmpty(sid)) return;
+        var snapshot = SnapshotFor(sid);
+        if (CurrentModeId is { Length: > 0 } mode) snapshot.ModeId = mode;
+        if (ConfigOptions.Count > 0) snapshot.Options = ConfigOptions;
+    }
+
+    private bool IsFocusedSession(string? sessionId) =>
+        string.IsNullOrEmpty(sessionId)
+        || string.Equals(sessionId, SessionId, StringComparison.Ordinal)
+        || (LoadingSessionId is { Length: > 0 } loading && string.Equals(sessionId, loading, StringComparison.Ordinal));
+
     public string? SessionId { get; internal set; }
 
     /// <summary><c>session/load</c> 在途的目标会话 id：加载期间该会话的回放帧要放行。</summary>
@@ -55,6 +126,16 @@ internal sealed class GrokSessionState
     }
 
     private readonly List<string> _sessionIds = [];
+
+    /// <summary>登记本连接创建的会话 id（session/new / load 成功时；去重）。</summary>
+    private void AddSessionId(string sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return;
+        lock (_sessionIds)
+        {
+            if (!_sessionIds.Contains(sessionId)) _sessionIds.Add(sessionId);
+        }
+    }
 
     public IReadOnlyList<string> SessionIds
     {
@@ -72,6 +153,16 @@ internal sealed class GrokSessionState
         }
 
         SessionId = sessionId;
+        // 切焦点按该会话的快照还原模式与配置：多会话连接共用一份连接级字段。
+        lock (_configBySession)
+        {
+            if (_configBySession.TryGetValue(sessionId, out var snapshot))
+            {
+                if (snapshot.ModeId is { Length: > 0 } mode) CurrentModeId = mode;
+                if (snapshot.Options.Count > 0) ConfigOptions = snapshot.Options;
+            }
+        }
+        _owner.RaiseSessionConfigChanged();
         _owner.Emit($"session/focus -> {sessionId}");
         return true;
     }
@@ -185,19 +276,14 @@ internal sealed class GrokSessionState
         var created = GrokSessionCreated.Parse(result);
         SessionId = created.SessionId;
         if (_owner.TerminalBridge is not null) _owner.TerminalBridge.SessionId = SessionId;
-        lock (_sessionIds)
-        {
-            if (created.SessionId.Length > 0 && !_sessionIds.Contains(created.SessionId))
-            {
-                _sessionIds.Add(created.SessionId);
-            }
-        }
+        AddSessionId(created.SessionId);
 
         Models = created.Models.AvailableModels;
         CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
         Modes = created.Modes.AvailableModes;
         CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
         if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+        RememberSessionConfig(SessionId);
         // 证据口径：数量 + 实际下发的服务器名，便于核对「预设声明的 MCP 是否真的带上了」。
         var serverNames = string.Join(",", servers.Select(s =>
             s is JsonObject o && o["name"] is { } n &&
@@ -271,16 +357,14 @@ internal sealed class GrokSessionState
             var created = GrokSessionCreated.Parse(result);
             SessionId = string.IsNullOrEmpty(created.SessionId) ? sessionId : created.SessionId;
             if (_owner.TerminalBridge is not null) _owner.TerminalBridge.SessionId = SessionId;
-            lock (_sessionIds)
-            {
-                if (!_sessionIds.Contains(SessionId)) _sessionIds.Add(SessionId);
-            }
+            AddSessionId(SessionId);
 
             Models = created.Models.AvailableModels;
             CurrentModelId = created.Models.CurrentModelId ?? CurrentModelId;
             Modes = created.Modes.AvailableModes;
             CurrentModeId = created.Modes.CurrentModeId ?? CurrentModeId;
             if (created.ConfigOptions.Count > 0) ConfigOptions = created.ConfigOptions;
+            RememberSessionConfig(SessionId);
             LoadedCwd = loadCwd;
             _owner.Emit($"session/load -> {SessionId} (cwd={loadCwd}, modes={Modes.Count}, mcpServers={servers.Count})");
             // 载回的会话有自己的有效窗口（可能带 override）：先按模型元数据，再异步问一次。
@@ -667,16 +751,19 @@ internal sealed class GrokSessionState
 
     internal void TrackSessionConfig(GrokUpdate update)
     {
+        var sid = string.IsNullOrEmpty(update.SessionId) ? SessionId : update.SessionId;
         switch (update.Kind)
         {
             case GrokUpdateKind.CurrentModeUpdate:
             {
                 var modeId = Json.StrOf(update.Payload, "currentModeId") ?? Json.StrOf(update.Payload, "modeId");
-                if (modeId is { Length: > 0 } && !string.Equals(CurrentModeId, modeId, StringComparison.Ordinal))
-                {
-                    CurrentModeId = modeId;
-                    _owner.RaiseSessionConfigChanged();
-                }
+                if (modeId is not { Length: > 0 }) return;
+                if (sid is { Length: > 0 }) SnapshotFor(sid).ModeId = modeId;
+                var focused = IsFocusedSession(sid);
+                if (focused && string.Equals(CurrentModeId, modeId, StringComparison.Ordinal)) return;
+                if (focused) CurrentModeId = modeId;
+                // 后台会话也通知一次：worker 面板按焦点会话 id 重读快照。
+                _owner.RaiseSessionConfigChanged();
                 return;
             }
 
@@ -684,7 +771,8 @@ internal sealed class GrokSessionState
             {
                 var options = GrokConfigOption.ParseList(update.Payload["configOptions"]);
                 if (options.Count == 0) return;
-                ConfigOptions = options;
+                if (sid is { Length: > 0 }) SnapshotFor(sid).Options = options;
+                if (IsFocusedSession(sid)) ConfigOptions = options;
                 _owner.RaiseSessionConfigChanged();
                 return;
             }

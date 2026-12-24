@@ -75,6 +75,12 @@ public sealed class CompactionPairing
         return new CompactionCompletion(false, marker);
     }
 
+    /// <summary>丢弃这条会话的配对状态（换会话 / 重新载入前调用：旧 checkpoint 标记不再参与配对）。</summary>
+    public void Reset(SessionRuntime runtime)
+    {
+        _sessions.Remove(runtime);
+    }
+
     private SessionState State(SessionRuntime runtime)
     {
         if (!_sessions.TryGetValue(runtime, out var state))

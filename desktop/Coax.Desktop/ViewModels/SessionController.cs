@@ -224,13 +224,17 @@ public sealed class SessionController
             Workspace = workspace,
             Session = new GrokSession(profile),
             AgentName = preset?.DisplayName ?? host.AgentText,
-            SessionId = loadSessionId ?? "",
-            LoadingSessionId = loadSessionId ?? "",
             Title = title ?? replacing?.Title ?? "",
             AgentPreset = preset,
             LaunchProfile = profile,
             ProcessLease = lease,
         };
+        // 载入路径先登记目标身份；新建会话等 session/new 返回后再落定。
+        if (loadSessionId is { Length: > 0 } initialLoad)
+        {
+            runtime.SetSessionId(initialLoad);
+            runtime.BeginLoad(initialLoad);
+        }
         runtime.Controller = sessionControllers is null
             ? new SessionController(runtime, host)
             : sessionControllers.Create(runtime, host);
@@ -251,7 +255,7 @@ public sealed class SessionController
                 runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
                 if (runtime.Transcript is not null)
                     // agent 载入会把整段历史再推一遍：读尾失败时游标归 0，避免磁盘分页重复读尾部。
-                    replayResult = await runtime.Controller.ReplayTranscriptAsync(agentReplaysBody: true)
+                    replayResult = await runtime.Controller.ReplayTranscriptAsync(loadSessionId, agentReplaysBody: true)
                         .ConfigureAwait(true);
             }
             var restored = replayResult.Applied;
@@ -312,12 +316,12 @@ public sealed class SessionController
             }
 
             // load 与 new 都以返回的 id 为准：Grok 的 load 顶层为空，真值在 _meta.sessionId。
-            runtime.SessionId = runtime.Session!.SessionId ?? "";
+            runtime.SetSessionId(runtime.Session!.SessionId ?? "");
             // C-22：leader 共享后端先确认归属再继续；未取得属主时不向 leader 发 session/cancel，
             // 避免打断另一窗口正在驱动的同一会话（接管仲裁最多等待旧属主 3 s）。
             var claimed = await ClaimLeaderForLoadedSessionAsync(host, runtime).ConfigureAwait(true);
             // 载入已返回：之后按正式 sessionId 命中，载入中的临时键撤掉。
-            runtime.LoadingSessionId = "";
+            runtime.FailLoad();
             var loadFallback = runtime.Session!.LastLoadFellBack ? runtime.Session!.LastLoadError : null;
 
             var version = runtime.Session!.InitializeResult?.AgentVersion ?? "?";
@@ -406,16 +410,26 @@ public sealed class SessionController
     /// 从 Grok 的 <c>updates.jsonl</c> 尾部窗口重建会话流：与 live 回放共用
     /// <see cref="ISessionControllerHost.ApplyUpdate"/>，按 8 ms 时间片让出 UI。
     /// 返回结果显式区分「没有档案」「已回填」「读尾失败」，调用方据此决定 agent 回放策略。
+    /// <paramref name="targetSessionId"/> 是本次回放代表的会话（显式传入；为 null 时取档案自己的 id）；
+    /// 调用方已登记同一目标时沿用其身份，否则本次临时登记、结束统一复位。
     /// <paramref name="agentReplaysBody"/> 为 true 表示读尾失败后调用方会采信 agent 全量回放正文。
     /// </summary>
-    public async Task<TranscriptReplayResult> ReplayTranscriptAsync(bool agentReplaysBody = false)
+    public async Task<TranscriptReplayResult> ReplayTranscriptAsync(string? targetSessionId = null,
+        bool agentReplaysBody = false)
     {
         if (Runtime.Transcript is not { } log) return TranscriptReplayResult.NoArchive;
-        // 回放的是这条档案自己的会话：运行时可能还挂着上一会话的 id（session/load 复用连接），
-        // Apply 的会话过滤会把整段历史当成别人的报文丢掉。调用方已登记身份（载入在飞 / 新建载入）
-        // 时沿用它的；只为本次回放临时登记，收尾复位。
-        var adoptIdentity = Runtime.LoadingSessionId.Length == 0;
-        if (adoptIdentity) Runtime.LoadingSessionId = log.SessionId;
+        var target = string.IsNullOrEmpty(targetSessionId) ? log.SessionId : targetSessionId;
+        // 档案与目标不是同一条会话：不能把别的历史铺进这条会话流。
+        if (!string.IsNullOrEmpty(targetSessionId) && log.SessionId is { Length: > 0 } archiveSession
+            && !string.Equals(archiveSession, targetSessionId, StringComparison.Ordinal))
+        {
+            _diag.PostAgentLog($"[session] 档案会话 {archiveSession} 与载入目标 {targetSessionId} 不一致，跳过回放");
+            return TranscriptReplayResult.NoArchive;
+        }
+        // 运行时可能还挂着上一会话的 id（session/load 复用连接）：回放行会被按会话路由整批丢弃。
+        // 调用方已登记身份（载入在飞 / 新建载入）时沿用；否则只为本次回放临时登记，收尾复位。
+        var scoped = Runtime.LoadingSessionId.Length == 0 && !string.IsNullOrEmpty(target);
+        if (scoped) Runtime.BeginLoad(target!);
         try
         {
             TranscriptSlice slice;
@@ -487,7 +501,7 @@ public sealed class SessionController
         }
         finally
         {
-            if (adoptIdentity) Runtime.LoadingSessionId = "";
+            if (scoped) Runtime.FailLoad();
         }
     }
 
@@ -510,16 +524,15 @@ public sealed class SessionController
 
         // 同一条连接只保留一条当前会话：换会话前把会话流与回合状态清空（对齐 ChatACP 的 clearChat）。
         _lifecycle.PrepareLoadState(runtime);
-        // 载入在飞期间用 LoadingSessionId 命中；必须在读档案回放之前写入：
-        // 回放行同样经过视图模型的按会话路由，届时身份还是旧会话会被整批丢弃。
-        // 重复点同一条历史只切视图。
-        runtime.LoadingSessionId = sessionId;
+        // 载入身份在入口显式登记：回放行同样经过视图模型的按会话路由，
+        // 晚于回放再写会把整段历史当成旧会话的迟到更新丢掉。重复点同一条历史只切视图。
+        runtime.BeginLoad(sessionId);
         // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
         runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
         var replayResult = runtime.Transcript is null
             ? TranscriptReplayResult.NoArchive
             // 读尾失败时按本次是否采信 agent 正文决定分页边界（见 OnTranscriptTailReadFailed）。
-            : await runtime.Controller!.ReplayTranscriptAsync(agentReplaysBody: replay).ConfigureAwait(true);
+            : await runtime.Controller!.ReplayTranscriptAsync(sessionId, agentReplaysBody: replay).ConfigureAwait(true);
         var restored = replayResult.Applied;
         var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
         // 抑制标记按会话记：并行载入时另一条会话的收尾不会把它清掉。
@@ -760,9 +773,18 @@ public sealed class SessionController
                     stopReason = result.StopReason;
                     ok = TurnOutcome.Classify(result.StopReason) == TurnOutcomeKind.Completed;
                     // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
-                    decision = _uiBridge.AutoContinueEnabled
-                        ? _uiBridge.DecideAutoContinue(runtime, result.StopReason)
-                        : new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
+                    // 文本取回合缓冲的权威快照：UI 线程一次性 ToString，避免在控制线程读 StringBuilder
+                    // 与 UI 线程的 Append 竞争，也不受 TurnAssistantText 的 64 000 字符落盘阈值影响。
+                    if (_uiBridge.AutoContinueEnabled)
+                    {
+                        var turnText = await _ui.InvokeAsync(() => runtime.TurnAssistant.ToString())
+                            .ConfigureAwait(true);
+                        decision = _uiBridge.DecideAutoContinue(runtime, result.StopReason, turnText);
+                    }
+                    else
+                    {
+                        decision = new AutoContinueDecision(false, null, "auto-continue 未启用（界面开关关）");
+                    }
                     _uiBridge.LogAutoContinue(decision);
                 }
                 catch (OperationCanceledException) when (baselineCaptureActive)

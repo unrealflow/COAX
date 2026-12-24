@@ -337,7 +337,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private WireLogRecorder? _wireLog;
 
     /// <summary>当前渲染目标（Apply 期间可能是后台会话）；会话流字段都转发到它。</summary>
-    private SessionRuntime? RenderState => _renderTarget ?? _activeSession;
+    private SessionRuntime? RenderState => _activeSession;
 
     private static readonly Dictionary<string, ToolRow> EmptyToolRows = new(StringComparer.Ordinal);
 
@@ -883,9 +883,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>中栏会话是否仍在回放历史（探针等待 session/load 收尾用）。</summary>
     public bool IsReplaying => ChatSurface?.Replaying == true;
 
-    /// <summary>Apply 期间指向被更新的会话：后台会话的流写进自己的集合。</summary>
-    private SessionRuntime? _renderTarget;
-
     private static readonly ObservableCollection<TranscriptRow> EmptyRows = [];
 
     /// <summary>中栏会话的全量行（绑定的是分页视图 <see cref="DisplayRows"/>）；Super 表面接自己的运行时。</summary>
@@ -1301,7 +1298,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     bool IComposerHost.IsApplyingState => _applyingState;
     SessionRuntime? IComposerHost.ActiveSession => ChatSurface;
     GrokSession? IComposerHost.Session => ChatSurface?.Session;
-    ContextBudget.LiveUsageGate? IComposerHost.LiveUsageGate => (_renderTarget ?? ChatSurface)?.LiveUsageGate;
+    ContextBudget.LiveUsageGate? IComposerHost.LiveUsageGate => ChatSurface?.LiveUsageGate;
     ObservableCollection<ImageAttachment> IComposerHost.IdleImages => _state.PendingImages;
     IReadOnlyList<SessionRuntime> IComposerHost.SessionRuntimes => _sessionRuntimes;
     bool IComposerHost.IsSuperSurface => IsSuperSurface;

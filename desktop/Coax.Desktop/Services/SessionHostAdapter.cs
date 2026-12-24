@@ -115,7 +115,8 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public bool AutoContinueEnabled => _vm.AutoContinueEnabled;
 
-    public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason) => _vm.DecideAutoContinue(runtime, stopReason);
+    public AutoContinueDecision DecideAutoContinue(SessionRuntime runtime, string? stopReason, string turnText) =>
+        _vm.DecideAutoContinue(runtime, stopReason, turnText);
 
     public void LogAutoContinue(AutoContinueDecision decision) => _vm.LogAutoContinue(decision);
 

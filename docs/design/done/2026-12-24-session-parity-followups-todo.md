@@ -1,6 +1,6 @@
 # 会话流对标复核与后续项（ChatACP 踩坑点）TODO（2026-12-24）
 
-> 状态：待实现（复核完成，代码未改；A 类未修，B 类建议关闭，C 类待产品确认）。
+> 状态：已完成（A1 / A2 / A3 已落地并通过全量单测；C1 子代理时间线待产品确认，转 `BACKLOG.md` §2.20 跟踪）。
 > 来源：`docs/design/todo/New.md` 的「类似 ChatACP 踩坑点」15 条逐条复核，结论以本文为准；`New.md` 复核后删除。
 > 基线：`D:\SDK\COAX` 工作树 HEAD `1440278` + 未提交改动（回合结算读 `TurnFinalText`、`TranscriptSegmentTests` / `TranscriptLoadSessionTests`）。行号随工作树变化，改动前先 `grep` 复核。
 > 门禁：自动编译 / 自动跑测试 / 允许新增和修改测试均已获用户确认；本轮只跑测试与只读探针，未改代码。
@@ -18,10 +18,10 @@
 | 原编号 | 原判 | 复核结论 | 关键依据 |
 |---|---|---|---|
 | 1 | `safeCwd` 盘符必须大写，Coax 未归一 | **不成立**：grok 1.0.116 实测小写盘符 `session/new` / `session/load` 均正常；真正敏感的只有分隔符形态，Coax 已覆盖 | §4.1 探针表；`GrokSessionDisk.cs:344-351` |
-| 2 | `TrackSessionConfig` 未按 `sessionId` 过滤 | **成立（显示层）**：连接级 `CurrentModeId` / `ConfigOptions` 被 worker 同连接的多条会话互相覆盖 | `GrokSessionState.cs:668-691`；`WorkerPool.cs:540`、`:958-965`、`:330-342` |
-| 3 | `DecideAutoContinue` 只读 `TurnAssistantText`，长回合读不到定稿文本 | **成立**：字段只在 ≤64 000 字符时写回，判定又早于段落收尾 | `SessionController.cs:1263-1271`、`:759-766`、`:789`；`MainWindowViewModel.Send.cs:1164-1165` |
+| 2 | `TrackSessionConfig` 未按 `sessionId` 过滤 | **已修复**：按会话快照分桶，连接级字段只跟随焦点会话 | `GrokSessionState.cs`；`WorkerPool.cs:330-342`；`SessionConfigRoutingTests` |
+| 3 | `DecideAutoContinue` 只读 `TurnAssistantText`，长回合读不到定稿文本 | **已修复**：判定参数改为 UI 线程取的回合缓冲全文快照 | `SessionController.cs`；`MainWindowViewModel.Send.cs:1164`；`AutoContinue_Decision_Uses_Full_Turn_Buffer` |
 | 4 | `SuperagentSession.CloseAssistantAsync` 未清 `_runtime.AssistantRow` | **不成立**：该流从不写 `AssistantRow`，正文行只存在局部变量 `assistant` | `SuperagentSession.cs:196`、`:354-358`、`:238-243` |
-| 5 | `IsForeignSession` 位于 `InteractionResolved` 分支之前 | **成立（低概率）**：权限**请求**不过滤、解决帧先过滤，子代理审批卡可能关不掉 | `GrokSession.cs:768-782`；`GrokSessionState.cs:813-826`；`MainWindowViewModel.Agent.cs:2002-2011` |
+| 5 | `IsForeignSession` 位于 `InteractionResolved` 分支之前 | **已修复**：解决帧先于会话过滤；请求侧经核对不做过滤（ChatACP 同口径） | `GrokSession.cs`；`B4dGrokSplitTests` |
 | 6 | 子代理只有生命周期行，没有 ChatACP 子代理时间线 | **产品确认项**：确为现状，非缺陷 | `MainWindowViewModel.Session.cs:406-490`；ChatACP `sessionController.ts` + `subagentCard.test.ts` |
 | 7 | `WorkerPool.Apply` 未知 sid 回退焦点会话 | **设计如此**：空 sid 帧依赖该兜底；非空未知 sid 已被网络层丢弃 | `WorkerPool.cs:1457-1461`；`GrokSession.cs:835-842` |
 | 8 | `session/prompt` 不设超时 | 已对齐 | `GrokSessionState.cs:388-393` |
@@ -33,9 +33,18 @@
 | 14 | `toolCallEmitted` 等四条 | 不适用 | Coax 无对应实现 |
 | 15 | 全量测试 9 个既有失败 | **不成立（已过时）**：全量复跑 1503/1503 通过，失败已被后续测试与契约改动修掉 | §4.4 |
 
-## 2. A 类：需要处理
+## 2. A 类：需要处理（均已落地）
 
-### A1（原第 3 项）auto-continue 在长回合读不到定稿正文
+### A1（原第 3 项）auto-continue 在长回合读不到定稿正文 —— 已修复
+
+**实现**：`SessionController.SendCoreAsync` 在 prompt 返回后、判定之前，于 UI 线程取
+`runtime.TurnAssistant.ToString()` 的完整快照，作为 `turnText` 参数传给
+`ISessionControllerHost.DecideAutoContinue(runtime, stopReason, turnText)`；
+`MainWindowViewModel` 直接交给 `EvaluateAutoContinue`，不再读 `TurnAssistantText`。
+接口实现与 Spike stub（`TurnStopScenario`）同步改签名。
+
+**回归**：`SessionControllerConcurrencyTests.AutoContinue_Decision_Uses_Full_Turn_Buffer`
+（70 000 字符 + 尾部错误文本，断言判定收到的长度与结尾）；回退到旧实现时该用例失败。
 
 **现状**
 
@@ -64,7 +73,7 @@
 - 定向：`SessionControllerConcurrencyTests`、`AutomationService` 相关用例、`TranscriptSegmentTests`。
 - `build.ps1 -Dev -Fast` 0 warning / 0 error。
 
-### A2（原第 2 项）worker 多会话连接的模式 / 配置项串台
+### A2（原第 2 项）worker 多会话连接的模式 / 配置项串台 —— 已修复
 
 **现状**
 
@@ -88,7 +97,17 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 - 单测：同一连接两条 `sessionId` 交替发 `CurrentModeUpdate` / `ConfigOptionUpdate`，断言各自会话读到自己的值；回退旧实现转红。
 - 未做真实 worker 多标签目视与真 agent 复现，实施后补一次 `superagent` 或 worker 面板探针。
 
-### A3（原第 5 项）`interaction_resolved` 在会话过滤之后
+**实现（方案 a）**
+
+- `GrokSessionState` 增加 `_configBySession` 快照与 `ModeIdForSession` / `ConfigOptionsForSession`；
+  `TrackSessionConfig` 按 `update.SessionId ?? SessionId` 写入快照，只有焦点会话（当前 / 载入目标）才更新连接级字段。
+- `session/new` / `session/load` 成功后把返回的 mode / configOptions 记到该会话名下；`ActivateSession` 切焦点时按快照还原连接级字段并通知一次。
+- `GrokSession` 暴露 `ModeIdForSession` / `ConfigOptionsForSession`；`WorkerPool.ActiveSessionModeId` / `ConfigOptions` 改为按 `slot.SessionId` 读取。
+
+**回归**：`SessionConfigRoutingTests.Mode_And_Config_Are_Per_Session_On_MultiSession_Connection`
+（两条 session 交替上报，断言各自快照与连接级字段只跟随焦点会话）。未做真实 worker 多标签目视。
+
+### A3（原第 5 项）`interaction_resolved` 在会话过滤之后 —— 已修复（只修正顺序）
 
 **现状**
 
@@ -100,16 +119,15 @@ worker 开多个标签后，后台标签的 mode / config 更新会覆盖前台�
 
 若 Grok 以子会话 id 下发子代理的审批请求，主窗口会显示该卡片；卡片在别处被应答后，`interaction_resolved` 因 `sessionId` 不同被丢弃，本地卡片停在等待态。未在真实子代理审批上复现；判定依据是请求 / 解决两侧过滤不对称。
 
-**方案要点**
+**实现**
 
-- 把 `InteractionResolved` 分支提到 `IsForeignSession` 之前；`DismissInteraction` 对未知 `toolCallId` 是无操作，提前处理没有副作用。
-- 反向权限请求按同一规则过滤：`request.SessionId` 非空且属外部会话时不建卡（子代理审批未进入主会话流），与 `session/update` 的隔离口径一致。
-- 保留日志：外部解决帧仍记一行 `[route]` 便于取证。
+- `InteractionResolved` 分支移到 `IsForeignSession` 之前：按 `toolCallId` 关卡片 / 吞回包，对未知 id 是无操作；
+  其后的正文 / 通知仍按会话过滤。
+- 反向权限请求**不新增过滤**：核对 ChatACP 后确认子代理审批卡同样挂在父会话上（`agent.ts` 的
+  `requestPermission` 不分会话，`interaction_resolved` 负责关卡），过滤会改变审批可见性。此项只修顺序。
 
-**验收**
-
-- 单测：本地挂起一条交互，推送带外部 `sessionId` 的 `interaction_resolved`，断言 `InteractionResolved` 事件触发且回包被吞（参照 `B4dGrokSplitTests.cs:195-215` 的现有用例扩一例）。
-- 单测：带外部 `sessionId` 的 `session/request_permission` 不触发 `PermissionRequested`。
+**回归**：`B4dGrokSplitTests.InteractionResolved_Closes_Card_Even_For_Foreign_Session`
+（外部会话 id 的解决帧触发 `InteractionResolved`；同一条外部会话的正文仍被丢弃）。
 
 ## 3. C 类：待产品确认
 
