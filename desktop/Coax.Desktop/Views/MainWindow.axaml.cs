@@ -789,7 +789,7 @@ public partial class MainWindow : Window
     {
         if (_memoryReadoutText is not { } text) return;
         var mb = MemoryGuard.PrivateMb;
-        text.Text = mb > 0 ? $"Memory {mb:N0} MB" : "Memory —";
+        text.Text = mb > 0 ? $"MEMORY {mb:N0} MB" : "MEMORY —";
     }
 
     /// <summary>

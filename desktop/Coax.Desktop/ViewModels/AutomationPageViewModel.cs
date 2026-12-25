@@ -23,7 +23,7 @@ public sealed record AutomationJobOption(string Id, string Name)
 }
 
 /// <summary>自动化任务列表的一行（cron 作业的展示投影，随共享表刷新重建）。</summary>
-public sealed class AutomationTaskRow
+public sealed partial class AutomationTaskRow : ObservableObject
 {
     public AutomationTaskRow(CronJob job, string workspaceName)
     {
@@ -92,6 +92,10 @@ public sealed class AutomationTaskRow
     public bool StatusOk => LastStatus is "passed" or "pushed";
 
     public bool StatusErr => HasLastStatus && !StatusOk;
+
+    /// <summary>条目下方展开编辑器（页面同一时刻只展开一条）。</summary>
+    [ObservableProperty]
+    private bool _isEditing;
 
     private static string FallbackName(string prompt)
     {
@@ -236,12 +240,38 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         }
         Tasks.Clear();
         foreach (var row in view) Tasks.Add(row);
+        RestoreEditingRow();
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(EmptyTitle));
         OnPropertyChanged(nameof(CountText));
         OnPropertyChanged(nameof(ToolsPanel));
         RefreshTargetJobs();
+    }
+
+    /// <summary>
+    /// 重建列表后把行内编辑状态挪到新行上：共享表变更触发的自动刷新
+    /// （<see cref="Refresh"/> 会重建行对象）不能把正在编辑的条目收走。
+    /// 草稿字段在页面上，行对象换了输入也不丢。
+    /// </summary>
+    private void RestoreEditingRow()
+    {
+        var previous = _editingRow;
+        _editingRow = null;
+        if (previous is null || EditingId.Length == 0) return;
+        foreach (var row in Tasks)
+        {
+            if (!string.Equals(row.Id, EditingId, StringComparison.Ordinal)) continue;
+            if (!string.Equals(row.Workspace, _editingWorkspace, StringComparison.OrdinalIgnoreCase)) continue;
+            _editingRow = row;
+            row.IsEditing = true;
+            return;
+        }
+        // 条目已被删除、停用或被筛掉：编辑态收口，避免草稿还认为在编辑一条不存在的作业。
+        EditingId = "";
+        _editingWorkspace = "";
+        DraftError = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
     }
 
     /// <summary>当前工作区的提醒 / 验证 / 快照面板；切工作区后由 Refresh 重新广播。</summary>
@@ -337,14 +367,18 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         Refresh();
     }
 
-    // ── 新建 / 编辑抽屉 ──
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DrawerTitle))]
-    private bool _drawerOpen;
+    // ── 新建 / 行内编辑 ──
 
     [ObservableProperty]
     private string _editingId = "";
+
+    /// <summary>行内展开编辑的那一行；null = 没有条目在编辑。</summary>
+    private AutomationTaskRow? _editingRow;
+
+    /// <summary>编辑行的归属工作区：刷新重建行后按 Id + 工作区找回（Id 只保证工作区内唯一）。</summary>
+    private string _editingWorkspace = "";
+
+    public bool HasInlineEdit => _editingRow is not null;
 
     [ObservableProperty]
     private string _draftName = "";
@@ -564,8 +598,6 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private string _draftError = "";
 
-    public string DrawerTitle => EditingId.Length > 0 ? "Edit Automation Task" : "New Automation Task";
-
     public bool IsCustom => DraftRepeatIndex == 3;
 
     public bool ShowWeekday => DraftRepeatIndex == 2;
@@ -583,45 +615,75 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsCustom));
     }
 
+    /// <summary>
+    /// 新建：直接落一条默认作业（每天 09:00、无脚本 / 目标动作、停用），再切到它的行内编辑器。
+    /// 停用保证默认条目不会真的触发；用户保存时再决定启用。
+    /// </summary>
     [RelayCommand]
     private void NewTask()
     {
-        EditingId = "";
-        DraftName = "";
-        DraftPrompt = "";
-        DraftActionIndex = 0;
-        DraftTriggerIndex = 0;
-        DraftTargetJob = null;
-        DraftTargetEnabledIndex = 0;
-        RefreshWorkspaceChoices();
-        DraftWorkspace = WorkspaceChoices.FirstOrDefault(w =>
-            string.Equals(w.Path, _currentCwd(), StringComparison.OrdinalIgnoreCase))
-            ?? WorkspaceChoices.FirstOrDefault();
-        DraftRepeatIndex = 1;
-        DraftTime = NextHourText();
-        DraftWeekday = (int)DateTime.Now.DayOfWeek;
-        DraftCron = "0 9 * * *";
-        DraftEnabled = true;
-        DraftPrecheck = "";
-        DraftReuseSession = false;
-        DraftGraceMinutes = "0";
-        DraftTask = "";
-        DraftScript = "";
-        DraftInputIndex = 1;
-        DraftChannels = "";
-        DraftRunAgent = false;
-        DraftAgentPrompt = "";
-        DraftAgentTimeoutMinutes = "";
+        CollapseEditingRow();
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftError = "";
-        DrawerOpen = true;
-        RefreshTargetJobs();
+        // 停用作业落在 Paused 分区：先回到「All / 清空搜索」，否则新条目在列表里不可见。
+        FilterIndex = 2;
+        SearchText = "";
+        RefreshWorkspaceChoices();
+        var workspace = WorkspaceChoices.FirstOrDefault(w =>
+                            string.Equals(w.Path, _currentCwd(), StringComparison.OrdinalIgnoreCase))?.Path
+                        ?? WorkspaceChoices.FirstOrDefault()?.Path
+                        ?? _currentCwd();
+        var name = NewTaskName();
+        var id = NewId(name);
+        try
+        {
+            AutomationService.UpsertJob(id, name, "0 9 * * *", "", workspace, enabled: false);
+        }
+        catch (ArgumentException ex)
+        {
+            StatusText = "Create failed: " + ex.Message;
+            return;
+        }
+        Refresh();
+        if (Tasks.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal)) is { } row)
+        {
+            EditTask(row);
+            return;
+        }
+        StatusText = $"Created \"{name}\"";
+    }
+
+    /// <summary>默认名：`New automation task`、`New automation task 2`…，保证 id 也不撞。</summary>
+    private static string NewTaskName()
+    {
+        var names = AutomationService.AllJobs.Select(j => j.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        const string baseName = "New automation task";
+        if (!names.Contains(baseName)) return baseName;
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = $"{baseName} {i}";
+            if (!names.Contains(candidate)) return candidate;
+        }
+        return $"{baseName} {DateTime.Now:HHmmss}";
     }
 
     [RelayCommand]
     private void EditTask(AutomationTaskRow? row)
     {
         if (row is null) return;
+        // 再点同一条的 Edit 视为收起；换一条则先收起上一条。
+        if (ReferenceEquals(_editingRow, row))
+        {
+            CancelEdit();
+            return;
+        }
+        CollapseEditingRow();
         EditingId = row.Id;
+        _editingRow = row;
+        _editingWorkspace = row.Workspace;
+        row.IsEditing = true;
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftName = row.Name;
         DraftPrompt = row.Prompt;
         var toggle = row.Job.Action;
@@ -664,15 +726,25 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             ? (ms / 60_000.0).ToString("0.##")
             : "";
         DraftError = "";
-        DrawerOpen = true;
         NotifyActionFlags();
     }
 
+    /// <summary>收起行内编辑器（草稿丢弃，不写盘）。</summary>
     [RelayCommand]
-    private void CloseDrawer()
+    private void CancelEdit()
     {
-        DrawerOpen = false;
+        CollapseEditingRow();
+        EditingId = "";
         DraftError = "";
+        RefreshTargetJobs();
+        OnPropertyChanged(nameof(HasInlineEdit));
+    }
+
+    private void CollapseEditingRow()
+    {
+        if (_editingRow is { IsEditing: true } row) row.IsEditing = false;
+        _editingRow = null;
+        _editingWorkspace = "";
     }
 
     [RelayCommand]
@@ -718,7 +790,10 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             }
             StatusText = EditingId.Length > 0 ? $"Updated \"{name}\"" : $"Created \"{name}\"";
             _toast?.Invoke(StatusText);
-            DrawerOpen = false;
+            // 行内编辑器先收起；Refresh 会把列表换成新快照（编辑状态由 RestoreEditingRow 判定）。
+            CollapseEditingRow();
+            EditingId = "";
+            OnPropertyChanged(nameof(HasInlineEdit));
             DraftError = "";
             Refresh();
             return;
@@ -829,7 +904,9 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         }
         StatusText = EditingId.Length > 0 ? $"Updated \"{name}\"" : $"Created \"{name}\"";
         _toast?.Invoke(StatusText);
-        DrawerOpen = false;
+        CollapseEditingRow();
+        EditingId = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftError = "";
         Refresh();
     }

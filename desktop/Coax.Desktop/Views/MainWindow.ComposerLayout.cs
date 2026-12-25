@@ -75,6 +75,8 @@ public partial class MainWindow : Window
         SetCardWidth(StickyPrompt, width);
         SetCardWidth(ChangesGlass, width);
         SetCardWidth(ChangesBar, width);
+        // 用户气泡上限吃同一条列宽：窄列铺满、宽列 75% 封顶（规则见 UserBubbleWidthFor）。
+        if (_vm is { } vm) vm.UserBubbleMaxWidth = UserBubbleWidthFor(width);
 
         // 浮动件贴「内容列右缘 - 14」：列外留白补进右外边距（窄栏时留白为 0，就是原来的 14）。
         var right = Math.Max(0, (chat - width) / 2) + 14;
@@ -97,6 +99,17 @@ public partial class MainWindow : Window
 
     private static double ChatColumnWidthFor(double available) =>
         Math.Min(ChatColumnMaxWidth, Math.Max(0, available - ComposerSideInset));
+
+    /// <summary>
+    /// 用户气泡的最大宽度 = <c>min(列宽, max(618, 0.75 × 列宽))</c>。
+    /// 618 是 ZCode 的用户气泡上限（max-w-xl = 36rem），0.75 是本轮确认的宽窗口比例；
+    /// 列宽 ≤ 618 时气泡铺满整列，列宽 618–824 固定 618，再宽按 75% 随列宽增长（交点 824 = 618 / 0.75）。
+    /// </summary>
+    internal static double UserBubbleWidthFor(double column)
+    {
+        if (!double.IsFinite(column) || column <= 0) return 618;
+        return Math.Min(column, Math.Max(618, column * 0.75));
+    }
 
     /// <summary>写宽度；初值是 NaN（未设过），所以非有限值必须先归到「要写」这一支。</summary>
     private static bool SetCardWidth(Control? target, double width)

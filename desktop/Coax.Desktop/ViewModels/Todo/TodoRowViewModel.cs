@@ -1,14 +1,16 @@
 using System;
 using System.Linq;
 using Coax.Desktop.Services.Todo;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
 
 /// <summary>
 /// TODO 列表的一行（<see cref="TodoItem"/> 的展示投影，随队列快照重建）。
 /// 只读字段，不反向写存储：状态变化一律走页面命令重新读盘。
+/// 唯一的可写状态是 <see cref="IsEditing"/>：页面用它控制条目下方的行内编辑器。
 /// </summary>
-public sealed class TodoRowViewModel
+public sealed partial class TodoRowViewModel : ObservableObject
 {
     public TodoRowViewModel(TodoItem item, TodoAutopilot? autopilot)
         : this(item, autopilot, null, false)
@@ -148,6 +150,10 @@ public sealed class TodoRowViewModel
     public string MetaText { get; }
 
     public string DetailText { get; }
+
+    /// <summary>条目下方展开编辑器（页面同一时刻只展开一条）。</summary>
+    [ObservableProperty]
+    private bool _isEditing;
 
     public string BodyPreview => Item.Body.Length <= 240 ? Item.Body : Item.Body[..240] + "…";
 

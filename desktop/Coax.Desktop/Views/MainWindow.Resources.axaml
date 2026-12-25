@@ -47,16 +47,16 @@
             AutomationProperties.Name="{Binding A11yName}"
             ToolTip.Tip="{Binding ToolTip}"
             Command="{Binding Command}"
-            Margin="10,2,8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-        <ctl:CoaxIcon Grid.Column="0" Width="14" Height="14" StrokeThickness="1.8"
+            Margin="10,1,8,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceLg}">
+        <ctl:CoaxIcon Grid.Column="0" Width="15" Height="15" StrokeThickness="1.8"
                       Data="{Binding IconKey, Converter={x:Static cx:IconKeyConverter.Instance}}" />
         <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="{DynamicResource CoaxFsChrome}" FontWeight="SemiBold"
                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        <Border Grid.Column="2" IsVisible="{Binding BadgeVisible}"
-                Background="{DynamicResource CoaxFg09}" CornerRadius="{StaticResource CoaxRadiusPill}"
+        <Border Grid.Column="2" Classes="sideNavBadge" IsVisible="{Binding BadgeVisible}"
+                CornerRadius="{StaticResource CoaxRadiusPill}"
                 Padding="6,1" VerticalAlignment="Center">
-          <TextBlock Text="{Binding BadgeText}" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxAccent}" />
+          <TextBlock Text="{Binding BadgeText}" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxAccentFg}" />
         </Border>
       </Grid>
     </Button>

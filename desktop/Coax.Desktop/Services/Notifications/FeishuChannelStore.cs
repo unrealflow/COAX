@@ -105,8 +105,9 @@ public static class FeishuChannelStore
             else target.Remove("domain");
             if (channel.Enabled) target.Remove("enabled");
             else target["enabled"] = false;
-            if (index < 0) array.Add((JsonNode)target);
-            else array[index] = target;
+            // 命中已有条目时已就地改过；JsonNode 不能有两个 parent，
+            // 把同一个节点再赋回数组会抛「The node already has a parent」。
+            if (index < 0) array.Add(target);
             root["version"] = 1;
             root["channels"] = array;
             Save(root);

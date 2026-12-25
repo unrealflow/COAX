@@ -17,6 +17,34 @@
     <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Automation.axaml" />
   </UserControl.Styles>
 
+  <UserControl.Resources>
+    <!-- 行内编辑器的内容模板：由 ctl:CollapsiblePanel 在第一次展开时才构建，
+         未进入编辑态的行不创建表单控件。DataContext 由 CollapsiblePanel.ContentContext 注入页面 VM，
+         内容里不写 $parent 查找（模板在挂树前构建）；行刷新不重建页面 VM，输入不丢。 -->
+    <DataTemplate x:Key="AutomationInlineEditor" x:DataType="vm:AutomationPageViewModel">
+      <Border Classes="inlineEditor">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="Edit Automation Task" />
+            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    ToolTip.Tip="Collapse editor" AutomationProperties.Name="Collapse editor"
+                    Command="{Binding CancelEditCommand}" />
+          </Grid>
+          <views:AutomationEditorFields />
+          <TextBlock Classes="blockReason" Margin="0,8,0,0"
+                     Text="{Binding DraftError}"
+                     IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+          <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+            <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
+                    Command="{Binding CancelEditCommand}" />
+            <Button Grid.Column="1" Classes="tool primary" Content="Save"
+                    Command="{Binding SaveCommand}" />
+          </Grid>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
     <!-- 窗口标题条（面板路由文档 §5.4）：42px 与 ExtendClientAreaTitleBarHeightHint 对齐，
          右侧复用窗口三钮；空白处是窗口拖动区（与 ChatHeader 同一套手势）。 -->
@@ -68,9 +96,9 @@
       </StackPanel>
     </Grid>
 
-    <!-- ── 列表 + 抽屉 ── -->
-    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
-      <DockPanel Grid.Column="0" Margin="0,0,16,0">
+    <!-- ── 列表（编辑 / 新建都在条目下方展开）── -->
+    <Grid Grid.Row="2" Margin="28,16,28,0">
+      <DockPanel>
         <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
         <ctl:InlineConfirmBar DockPanel.Dock="Top"
                               IsVisible="{Binding HasPendingDeleteTask}"
@@ -103,62 +131,68 @@
             <ItemsControl ItemsSource="{Binding Tasks}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:AutomationTaskRow">
-                  <Border Classes="listCard" AutomationProperties.AutomationId="{Binding Id, StringFormat='job:{0}'}">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                      <Border Grid.Column="0" Classes="itemIcon">
-                        <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                      VerticalAlignment="Center" Data="{StaticResource IconZap}" />
-                      </Border>
-                      <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
-                          <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
-                          <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                  Content="{Binding EnabledText}"
-                                  AutomationProperties.AutomationId="{Binding Id, StringFormat='job-toggle:{0}'}"
-                                  ToolTip.Tip="Click to enable or pause"
-                                  Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
+                  <StackPanel>
+                    <Border Classes="listCard" AutomationProperties.AutomationId="{Binding Id, StringFormat='job:{0}'}">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <Border Grid.Column="0" Classes="itemIcon">
+                          <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Data="{StaticResource IconZap}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+                            <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
+                            <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                    Content="{Binding EnabledText}"
+                                    AutomationProperties.AutomationId="{Binding Id, StringFormat='job-toggle:{0}'}"
+                                    ToolTip.Tip="Click to enable or pause"
+                                    Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Border Grid.Column="2" Classes="statusChip" Classes.ok="{Binding StatusOk}"
+                                    Classes.err="{Binding StatusErr}" IsVisible="{Binding HasLastStatus}">
+                              <TextBlock Classes="statusChipText" Text="{Binding LastStatus}" />
+                            </Border>
+                            <Border Grid.Column="4" Classes="statusChip" VerticalAlignment="Center">
+                              <TextBlock Classes="meta" Text="{Binding WorkspaceName}" />
+                            </Border>
+                          </Grid>
+                          <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" />
+                          <TextBlock Classes="meta" Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
+                                     TextWrapping="Wrap" TextTrimming="None" />
+                          <TextBlock Classes="meta" Text="{Binding MetaText}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                    VerticalAlignment="Center">
+                          <Button Classes="tool" Content="Run Now"
+                                  AutomationProperties.AutomationId="{Binding Id, StringFormat='job-run:{0}'}"
+                                  Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RunNowCommand}"
                                   CommandParameter="{Binding}" />
-                          <Border Grid.Column="2" Classes="statusChip" Classes.ok="{Binding StatusOk}"
-                                  Classes.err="{Binding StatusErr}" IsVisible="{Binding HasLastStatus}">
-                            <TextBlock Classes="statusChipText" Text="{Binding LastStatus}" />
-                          </Border>
-                          <Border Grid.Column="4" Classes="statusChip" VerticalAlignment="Center">
-                            <TextBlock Classes="meta" Text="{Binding WorkspaceName}" />
-                          </Border>
-                        </Grid>
-                        <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" />
-                        <TextBlock Classes="meta" Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
-                                   TextWrapping="Wrap" TextTrimming="None" />
-                        <TextBlock Classes="meta" Text="{Binding MetaText}" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
-                                  VerticalAlignment="Center">
-                        <Button Classes="tool" Content="Run Now"
-                                AutomationProperties.AutomationId="{Binding Id, StringFormat='job-run:{0}'}"
-                                Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RunNowCommand}"
-                                CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="Edit"
-                                AutomationProperties.AutomationId="{Binding Id, StringFormat='job-edit:{0}'}"
-                                Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).EditTaskCommand}"
-                                CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="⋯"
-                                ToolTip.Tip="More actions: enable, pause, delete task"
-                                AutomationProperties.Name="More actions">
-                          <Button.Flyout>
-                            <MenuFlyout Placement="BottomEdgeAlignedRight">
-                              <MenuItem Header="{Binding ToggleText}"
-                                        Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
-                                        CommandParameter="{Binding}" />
-                              <Separator />
-                              <MenuItem Header="Delete Task"
-                                        Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RequestDeleteCommand}"
-                                        CommandParameter="{Binding}" />
-                            </MenuFlyout>
-                          </Button.Flyout>
-                        </Button>
-                      </StackPanel>
-                    </Grid>
-                  </Border>
+                          <Button Classes="tool" Content="Edit"
+                                  AutomationProperties.AutomationId="{Binding Id, StringFormat='job-edit:{0}'}"
+                                  Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).EditTaskCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Classes="tool" Content="⋯"
+                                  ToolTip.Tip="More actions: enable, pause, delete task"
+                                  AutomationProperties.Name="More actions">
+                            <Button.Flyout>
+                              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                <MenuItem Header="{Binding ToggleText}"
+                                          Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
+                                          CommandParameter="{Binding}" />
+                                <Separator />
+                                <MenuItem Header="Delete Task"
+                                          Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RequestDeleteCommand}"
+                                          CommandParameter="{Binding}" />
+                              </MenuFlyout>
+                            </Button.Flyout>
+                          </Button>
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                    <!-- 点 Edit 在条目下方展开编辑器（同一时刻只展开一条）。 -->
+                    <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext)}"
+                                         IsExpanded="{Binding IsEditing}"
+                                         DeferredTemplate="{StaticResource AutomationInlineEditor}" />
+                  </StackPanel>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -180,164 +214,6 @@
           </StackPanel>
         </Panel>
       </DockPanel>
-
-      <!-- 新建 / 编辑抽屉 -->
-      <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding DrawerOpen}">
-        <DockPanel>
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
-            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
-                    Command="{Binding CloseDrawerCommand}" />
-          </Grid>
-          <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="{DynamicResource CoaxFsCaption}"
-                         Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
-                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
-                      HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
-                      Command="{Binding SaveCommand}" />
-            </Grid>
-          </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
-            <StackPanel>
-              <TextBlock Classes="fieldLabel" Text="Task name" Margin="0,4,0,5" />
-              <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="e.g. Daily session summary" />
-
-              <TextBlock Classes="fieldLabel" Text="Action type" />
-              <ComboBox Classes="field" ItemsSource="{Binding ActionOptions}"
-                        SelectedIndex="{Binding DraftActionIndex}" HorizontalAlignment="Stretch" />
-
-              <TextBlock Classes="fieldLabel" Text="Prompt" IsVisible="{Binding ShowPrompt}" />
-              <TextBox Classes="field" Text="{Binding DraftPrompt}" AcceptsReturn="True" MinHeight="88"
-                       TextWrapping="Wrap" PlaceholderText="Describe what the agent should do and produce"
-                       IsVisible="{Binding ShowPrompt}" />
-
-              <StackPanel IsVisible="{Binding IsJobToggleJob}" Margin="0,12,0,0">
-                <TextBlock Classes="fieldLabel" Text="Target primary job" ToolTip.Tip="Formerly the Primary job" />
-                <ComboBox Classes="field" ItemsSource="{Binding TargetJobOptions}"
-                          SelectedItem="{Binding DraftTargetJob}" HorizontalAlignment="Stretch">
-                  <ComboBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:AutomationJobOption">
-                      <TextBlock Text="{Binding Display}" />
-                    </DataTemplate>
-                  </ComboBox.ItemTemplate>
-                </ComboBox>
-                <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,6,0,0"
-                           IsVisible="{Binding !HasTargetJobs}"
-                           Text="No cross-workspace primary job yet; create one with the Prompt / Script action first." />
-                <TextBlock Classes="fieldLabel" Text="Due action" />
-                <ComboBox Classes="field" ItemsSource="{Binding TargetEnabledOptions}"
-                          SelectedIndex="{Binding DraftTargetEnabledIndex}" HorizontalAlignment="Stretch" />
-                <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,8,0,0"
-                           Text="Enables or disables the target job itself; sends no prompt and runs no script." />
-              </StackPanel>
-
-              <TextBlock Classes="fieldLabel" Text="Trigger" IsVisible="{Binding ShowTrigger}" />
-              <ComboBox Classes="field" ItemsSource="{Binding TriggerOptions}"
-                        SelectedIndex="{Binding DraftTriggerIndex}" HorizontalAlignment="Stretch"
-                        IsVisible="{Binding ShowTrigger}" />
-
-              <TextBlock Classes="fieldLabel" Text="Linked workspace" IsVisible="{Binding ShowWorkspace}" />
-              <ComboBox Classes="field" ItemsSource="{Binding WorkspaceChoices}"
-                        SelectedItem="{Binding DraftWorkspace}" HorizontalAlignment="Stretch"
-                        IsVisible="{Binding ShowWorkspace}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:AutomationWorkspaceOption">
-                    <TextBlock Text="{Binding Display}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Classes="optionBtn" Content="Use 'After-turn Feishu push' preset"
-                      ToolTip.Tip="Formerly the 'Primary turn to Feishu' preset"
-                      Command="{Binding UsePrimaryTurnPresetCommand}" HorizontalAlignment="Left"
-                      IsVisible="{Binding ShowWorkspace}" Margin="0,8,0,0" />
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="Task content is sent to the Super agent as a user message; it queues while Super is busy and is dispatched 10 minutes after you leave."
-                         IsVisible="{Binding IsSuperTarget}" />
-              <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                         Text="'All workspaces' applies to primary turns only: a successful primary-session turn in any workspace triggers this job."
-                         IsVisible="{Binding IsCrossWorkspaceTarget}" />
-
-              <TextBlock Classes="fieldLabel" Text="Schedule" IsVisible="{Binding ShowSchedule}" />
-              <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowSchedule}">
-                <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding RepeatOptions}"
-                          SelectedIndex="{Binding DraftRepeatIndex}" HorizontalAlignment="Stretch" />
-                <TextBox Grid.Column="1" Classes="field" Text="{Binding DraftTime}"
-                         IsVisible="{Binding !IsCustom}" PlaceholderText="HH:mm" />
-              </Grid>
-              <ComboBox Classes="field" Margin="0,6,0,0" ItemsSource="{Binding WeekdayOptions}"
-                        SelectedIndex="{Binding DraftWeekday}" IsVisible="{Binding ShowWeekday}"
-                        HorizontalAlignment="Stretch" />
-              <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftCron}"
-                       IsVisible="{Binding IsCustom}" PlaceholderText="min hour day month weekday, e.g. 0 9 * * 1-5" />
-
-              <TextBlock Classes="fieldLabel" Text="Precheck (optional)" Margin="0,12,0,5"
-                         IsVisible="{Binding ShowCronOptions}" />
-              <TextBox Classes="field" Text="{Binding DraftPrecheck}"
-                       IsVisible="{Binding ShowCronOptions}"
-                       PlaceholderText="PowerShell command; a non-zero exit skips this run" />
-
-              <TextBlock Classes="fieldLabel" Text="Missed-run grace (minutes)" IsVisible="{Binding ShowCronOptions}" />
-              <TextBox Classes="field" Text="{Binding DraftGraceMinutes}"
-                       IsVisible="{Binding ShowCronOptions}" PlaceholderText="0 = disabled" />
-
-              <StackPanel IsVisible="{Binding ShowTaskTarget}" Margin="0,12,0,0">
-                <TextBlock Classes="fieldLabel" Text="Target (optional)" />
-                <TextBox Classes="field" Text="{Binding DraftTask}"
-                         ToolTip.Tip="The task list is in the workspace's .vscode/tasks.json"
-                         PlaceholderText="Task label; use this or the script" />
-                <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftScript}"
-                         PlaceholderText="Script command; use this or the task" />
-                <TextBlock Classes="fieldLabel" Text="Input to the script" />
-                <ComboBox Classes="field" ItemsSource="{Binding InputOptions}"
-                          SelectedIndex="{Binding DraftInputIndex}" HorizontalAlignment="Stretch" />
-              </StackPanel>
-
-              <!-- turn 校验失败回传（对齐 ChatACP ValidationOracle validation_fix）：
-                   脚本失败时把日志路径交给原会话，自动修 1 轮，再跑一次只复检。 -->
-              <StackPanel IsVisible="{Binding ShowTurnValidation}" Margin="0,12,0,0">
-                <CheckBox Content="On script failure, send the log back to the source session and auto-fix for 1 turn"
-                          IsChecked="{Binding DraftRunAgent}" FontSize="{DynamicResource CoaxFsChrome}" />
-                <TextBlock Classes="fieldLabel" Text="Fix prompt (empty = built-in template; supports {logPath} / {exitCode})"
-                           Margin="0,8,0,5" IsVisible="{Binding DraftRunAgent}" />
-                <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
-                         TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
-                         PlaceholderText="Empty uses the built-in template: read the log, fix only the failures, keep the validation job" />
-                <TextBlock Classes="fieldLabel" Text="Fix turn timeout (minutes, empty = 3)"
-                           IsVisible="{Binding DraftRunAgent}" />
-                <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
-                         IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
-              </StackPanel>
-
-              <!-- agent 段（ChatACP cronScheduler runAgent）：脚本跑完后把日志路径交给 agent，
-                   卡片正文换成 agent 的结论。仅定时作业可见（turn 作业正文本来就是 Primary 输出）。 -->
-              <StackPanel IsVisible="{Binding ShowAgentSegment}" Margin="0,12,0,0">
-                <CheckBox Content="After the script finishes, have the agent analyze the log" IsChecked="{Binding DraftRunAgent}"
-                          FontSize="{DynamicResource CoaxFsChrome}" />
-                <TextBlock Classes="fieldLabel" Text="Agent prompt" Margin="0,8,0,5"
-                           IsVisible="{Binding DraftRunAgent}" />
-                <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
-                         TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
-                         PlaceholderText="e.g. Read {logPath}, group the failing cases, and suggest next steps" />
-                <TextBlock Classes="fieldLabel" Text="Agent timeout (minutes, empty = 3)" IsVisible="{Binding DraftRunAgent}" />
-                <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
-                         IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
-              </StackPanel>
-              <TextBlock Classes="fieldLabel" Text="Feishu channels (optional)" IsVisible="{Binding ShowChannels}" />
-              <TextBox Classes="field" Text="{Binding DraftChannels}" IsVisible="{Binding ShowChannels}"
-                       PlaceholderText="Channel names, comma-separated; empty = no push; * or @all = all enabled channels" />
-
-              <CheckBox Content="At due time, continue in the current idle session" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
-                        FontSize="{DynamicResource CoaxFsChrome}" IsVisible="{Binding ShowCronOptions}" />
-              <CheckBox Content="Enable right after creation" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
-                        FontSize="{DynamicResource CoaxFsChrome}" />
-            </StackPanel>
-          </ScrollViewer>
-        </DockPanel>
-      </Border>
     </Grid>
 
     <!-- ── 提醒 / 验证 / git 快照抽屉（当前工作区）── -->

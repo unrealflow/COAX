@@ -232,15 +232,19 @@
                   PointerPressed="OnHeaderPointerPressed" PointerMoved="OnHeaderPointerMoved"
                   PointerReleased="OnHeaderPointerReleased" DoubleTapped="OnHeaderDoubleTapped">
               <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
-                <ctl:CoaxIcon Width="24" Height="24" StrokeThickness="0"
-                              Fill="{DynamicResource CoaxBrandBrush}"
-                              Data="{StaticResource IconAcpMark}" />
-                <StackPanel VerticalAlignment="Center" Spacing="0" MaxWidth="150">
+                <!-- 参考稿的品牌标记：圆角方块底 + 单色字形，比裸图标更像产品 logo。 -->
+                <Border Classes="sideBrandMark">
+                  <ctl:CoaxIcon Width="18" Height="18" StrokeThickness="0"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Fill="{DynamicResource CoaxAccentFg}"
+                                Data="{StaticResource IconAcpMark}" />
+                </Border>
+                <StackPanel VerticalAlignment="Center" Spacing="1" MaxWidth="150">
                   <TextBlock Classes="brandTitle" Text="Coax" />
                   <TextBlock Classes="brandSubtitle" Text="AGENT CLIENT" />
                 </StackPanel>
               </StackPanel>
-              <Button Grid.Column="2" Classes="railBtn" VerticalAlignment="Center"
+              <Button Grid.Column="2" Classes="railBtn sideCollapseBtn" VerticalAlignment="Center"
                       ToolTip.Tip="Collapse sidebar (Ctrl+B)"
                       AutomationProperties.Name="Collapse sidebar"
                       Click="OnToggleSidebarClick">
@@ -248,11 +252,17 @@
               </Button>
             </Grid>
 
-            <!-- X-07：左栏工作区 / 会话树过滤（复用 TextBox.field，不新增页面）。 -->
-            <TextBox Classes="field" Text="{Binding SidebarFilter}" Margin="10,0,8,2"
-                     PlaceholderText="Filter workspaces and sessions"
-                     AutomationProperties.Name="Filter workspaces and sessions"
-                     ToolTip.Tip="Filter by name or path" />
+            <!-- X-07：左栏工作区 / 会话树过滤（复用 TextBox.field，不新增页面）。
+                 参考稿的搜索框：整条浅填充胶囊 + 左缘放大镜，图标只做装饰、不吃点击。 -->
+            <Grid Margin="10,4,8,8">
+              <TextBox Classes="field sideFilter" Text="{Binding SidebarFilter}"
+                       PlaceholderText="Filter workspaces and sessions"
+                       AutomationProperties.Name="Filter workspaces and sessions"
+                       ToolTip.Tip="Filter by name or path"
+                       VerticalContentAlignment="Center" />
+              <ctl:CoaxIcon Classes="sideFilterIcon" Data="{StaticResource IconSearch}"
+                            IsHitTestVisible="False" />
+            </Grid>
 
             <!-- 应用级入口（文件菜单 + 待处理提示）；一级导航来自同一 NavEntries 清单。 -->
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="10,0,8,2">
@@ -286,7 +296,7 @@
                                 Data="{StaticResource IconChevronDown}" />
                 </StackPanel>
               </Button>
-              <Button Classes="railBtn" ToolTip.Tip="{Binding AttentionSummary}"
+              <Button Classes="railBtn sideActionBtn" ToolTip.Tip="{Binding AttentionSummary}"
                       AutomationProperties.Name="Pending prompts"
                       IsVisible="{Binding HasAttention}"
                       Command="{Binding DismissAttentionCommand}">
@@ -297,15 +307,15 @@
                 </StackPanel>
               </Button>
               <!-- 命令面板 / 主题包 / 设置：低频入口，恢复为与「文件」同排的独立图标按钮。 -->
-              <Button Classes="railBtn" AutomationProperties.Name="Command palette"
+              <Button Classes="railBtn sideActionBtn" AutomationProperties.Name="Command palette"
                       ToolTip.Tip="Command palette (Ctrl+K)" Command="{Binding TogglePaletteCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconCommand}" />
               </Button>
-              <Button Classes="railBtn" AutomationProperties.Name="Theme pack"
+              <Button Classes="railBtn sideActionBtn" AutomationProperties.Name="Theme pack"
                       ToolTip.Tip="Theme pack: colors and wallpaper" Command="{Binding ToggleThemeMenuCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconPalette}" />
               </Button>
-              <Button Classes="railBtn" AutomationProperties.Name="Settings"
+              <Button Classes="railBtn sideActionBtn" AutomationProperties.Name="Settings"
                       ToolTip.Tip="Settings (Ctrl+,)" Command="{Binding ToggleSettingsCommand}">
                 <ctl:CoaxIcon Data="{StaticResource IconSettings}" />
               </Button>
@@ -316,8 +326,8 @@
 
             <!-- AGENT 预设：nx `label.agent-wrap{inline-flex;gap:6px}` 的 `select#agentSelect.header-select`，
                  候选 displayName ?? name，切换即重启，回合进行中 disabled。 -->
-            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="10,0,8,6">
-              <TextBlock Classes="agentLabel" Text="agent" ToolTip.Tip="AGENT" VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" Margin="10,6,8,6">
+              <TextBlock Classes="agentLabel" Text="AGENT" ToolTip.Tip="AGENT" VerticalAlignment="Center" />
               <Panel VerticalAlignment="Center">
                 <ComboBox Classes="headerSelect" ItemsSource="{Binding AgentOptions}"
                           SelectedItem="{Binding SelectedAgent}" PlaceholderText="No agent configured"
@@ -326,7 +336,21 @@
                 <Path Classes="selectChevron" Data="{StaticResource GeoSelectChevron}" />
               </Panel>
             </StackPanel>
-            <Button Classes="optionBtn" Content="Add workspace…" Command="{Binding AddWorkspaceCommand}"
+
+            <!-- 分组标题行：一条 1px 分隔线 + 全大写小标题，标题右端承载该组的动作（新建工作区）。
+                 参考稿里分组标题就是「细分隔线 + 宽字距小标题 + 组动作」这一段。 -->
+            <Border Classes="sideDivider" Margin="10,2,8,0" Height="1" />
+            <Grid ColumnDefinitions="*,Auto" Margin="10,8,8,0">
+              <TextBlock Classes="sideSectionTitle" Text="WORKSPACE" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Classes="railBtn sideSectionBtn"
+                      ToolTip.Tip="New workspace"
+                      AutomationProperties.Name="New workspace"
+                      Command="{Binding AddWorkspaceCommand}">
+                <ctl:CoaxIcon Data="{StaticResource IconPlus}" Width="13" Height="13" />
+              </Button>
+            </Grid>
+
+            <Button Classes="optionBtn sideAddWorkspace" Content="Add workspace…" Command="{Binding AddWorkspaceCommand}"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
             <Border Classes="card" IsVisible="{Binding HasRenamingWorkspace}" Padding="8,6">
               <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
@@ -338,20 +362,21 @@
                         Command="{Binding CancelRenameWorkspaceCommand}" />
               </Grid>
             </Border>
-            <TextBlock Classes="insNavSection" Text="Workspace" Margin="2,6,0,0" />
             <!-- X-07：过滤后没有任何命中时给出空结果提示。 -->
-            <TextBlock Classes="fieldDesc" Text="No matching workspace or session" Margin="12,4,8,4"
+            <TextBlock Classes="fieldDesc" Text="No matching workspace or session" Margin="10,4,8,4"
                        IsVisible="{Binding Sidebar.FilterEmpty}" />
           </StackPanel>
 
-          <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+          <StackPanel DockPanel.Dock="Bottom">
+            <!-- 底部读数行：一整条分隔线 + 全大写小字，与上方树区断开（参考稿的用户行同形）。 -->
+            <Border Classes="sideDivider" Margin="10,6,8,0" Height="1" />
             <!-- 上一行提示改成本进程内存占用读数：5 s 刷新一次，code-behind 直写，不走绑定。 -->
-            <TextBlock Grid.Column="0" x:Name="MemoryUsageText" Classes="fieldDesc"
-                       Text="Memory —"
-                       VerticalAlignment="Center" />
-          </Grid>
+            <TextBlock x:Name="MemoryUsageText" Classes="sideFooterText"
+                       Text="MEMORY —"
+                       Margin="10,6,10,8" />
+          </StackPanel>
 
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer Margin="0,4,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <ItemsControl x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:WorkspaceRow">
@@ -359,8 +384,8 @@
                               IsVisible="{Binding IsFilterVisible}">
                     <!-- 工作区行：单击切主区视图；双击在该工作区起一个新 agent（见 code-behind
                          的 OnWorkspaceTreePressed）。行序稳定，双击不会落到别的行上。 -->
-                    <Grid ColumnDefinitions="*,Auto">
-                      <Button Grid.Column="0" Classes="rowBtn" Classes.active="{Binding IsCurrent}"
+                    <Grid ColumnDefinitions="*,Auto" Margin="10,0,8,0">
+                      <Button Grid.Column="0" Classes="rowBtn sideWsRow" Classes.active="{Binding IsCurrent}"
                               AutomationProperties.AutomationId="{Binding Path, StringFormat='workspace:{0}'}"
                               Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                               CommandParameter="{Binding}" HorizontalAlignment="Stretch"
@@ -368,7 +393,7 @@
                               Tag="workspace-row"
                               ToolTip.Tip="{Binding Tip}">
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                          <ctl:CoaxIcon Grid.Column="0" Width="13" Height="13" StrokeThickness="1.8"
+                          <ctl:CoaxIcon Grid.Column="0" Classes="sideWsIcon"
                                         Data="{StaticResource IconFolderTree}" />
                           <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
                                 VerticalAlignment="Center">
@@ -396,7 +421,7 @@
                           </MenuFlyout>
                         </Button.ContextFlyout>
                       </Button>
-                      <Button Grid.Column="1" Classes="iconBtn"
+                      <Button Grid.Column="1" Classes="iconBtn sideRowAction"
                               ToolTip.Tip="New agent in this workspace"
                               AutomationProperties.Name="New agent in this workspace"
                               Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LaunchAgentCommand}"
@@ -405,8 +430,9 @@
                       </Button>
                     </Grid>
 
-                    <!-- 该工作区当前启动的 agent：一条会话一行；没有时整段为空（默认零 agent）。 -->
-                    <ItemsControl ItemsSource="{Binding Agents}" Margin="16,0,0,0">
+                    <!-- 该工作区当前启动的 agent：一条会话一行；没有时整段为空（默认零 agent）。
+                         参考稿的树形只靠缩进表达层级，不画竖向引导线。 -->
+                    <ItemsControl ItemsSource="{Binding Agents}" Margin="20,2,8,2">
                       <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                           <StackPanel Spacing="{StaticResource CoaxSpace2xs}" />
@@ -434,11 +460,10 @@
                                   <TextBlock Classes="toolKind" Text="{Binding Status}"
                                              TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <Border Grid.Column="2" IsVisible="{Binding HasUnread}"
-                                        VerticalAlignment="Center" Background="{DynamicResource CoaxFg09}"
-                                        CornerRadius="{StaticResource CoaxRadiusSm}" Padding="5,1">
+                                <Border Grid.Column="2" Classes="sideUnreadBadge" IsVisible="{Binding HasUnread}"
+                                        VerticalAlignment="Center" Padding="5,1">
                                   <TextBlock Text="{Binding UnreadText}" FontSize="{DynamicResource CoaxFsBadge}"
-                                             Foreground="{DynamicResource CoaxAccent}" />
+                                             Foreground="{DynamicResource CoaxFg}" />
                                 </Border>
                               </Grid>
                               <Button.ContextFlyout>
@@ -455,11 +480,11 @@
                                 </MenuFlyout>
                               </Button.ContextFlyout>
                             </Button>
-                            <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="End this agent"
+                            <Button Grid.Column="1" Classes="iconBtn sideRowAction" ToolTip.Tip="End this agent"
                                     AutomationProperties.Name="End this agent"
                                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CloseAgentCommand}"
                                     CommandParameter="{Binding}">
-                              <ctl:CoaxIcon Data="{StaticResource IconX}" Width="11" Height="11" />
+                              <ctl:CoaxIcon Data="{StaticResource IconX}" Width="12" Height="12" />
                             </Button>
                           </Grid>
                         </DataTemplate>

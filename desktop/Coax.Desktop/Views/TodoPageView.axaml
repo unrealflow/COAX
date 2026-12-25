@@ -2,12 +2,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Coax.Desktop.ViewModels"
              xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:views="using:Coax.Desktop.Views"
              xmlns:conv="using:Avalonia.Data.Converters"
              x:Class="Coax.Desktop.Views.TodoPageView"
              x:DataType="vm:TodoPageViewModel">
 
   <!--
-    工作区级 TODO 顶层页：自动驾驶状态条 + 队列分区 + 新建 / 编辑 / 导入 / 设置抽屉。
+    工作区级 TODO 顶层页：自动驾驶状态条 + 队列分区 + 新建抽屉 + 条目下方展开的编辑器。
     页头、列表卡、工具按钮、输入框与抽屉外壳与自动化任务页共用 Themes/PagePanels.axaml。
     数据来自 <工作区>/.wci/todo/queue.json；颜色与间距全部走 Coax* 主题键。
   -->
@@ -15,6 +16,34 @@
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
     <StyleInclude Source="avares://Coax.Desktop/Themes/Scoped.Todo.axaml" />
   </UserControl.Styles>
+
+  <UserControl.Resources>
+    <!-- 行内编辑器的内容模板：由 ctl:CollapsiblePanel 在第一次展开时才构建，
+         未进入编辑态的行不创建表单控件。DataContext 由 CollapsiblePanel.ContentContext 注入页面 VM，
+         内容里不写 $parent 查找（模板在挂树前构建）；行刷新不重建页面 VM，输入不丢。 -->
+    <DataTemplate x:Key="TodoInlineEditor" x:DataType="vm:TodoPageViewModel">
+      <Border Classes="inlineEditor">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="Edit TODO" />
+            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    ToolTip.Tip="Collapse editor" AutomationProperties.Name="Collapse editor"
+                    Command="{Binding CancelEditCommand}" />
+          </Grid>
+          <views:TodoEditorFields />
+          <TextBlock Classes="blockReason" Margin="0,8,0,0"
+                     Text="{Binding DraftError}"
+                     IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+          <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+            <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
+                    Command="{Binding CancelEditCommand}" />
+            <Button Grid.Column="1" Classes="tool primary" Content="Save"
+                    Command="{Binding SaveCommand}" />
+          </Grid>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
 
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
     <!-- 窗口标题条（面板路由文档 §5.4）：42px 与 ExtendClientAreaTitleBarHeightHint 对齐，
@@ -106,63 +135,69 @@
                 <ItemsControl ItemsSource="{Binding NeedsYou}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:TodoRowViewModel">
-                      <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                          <Border Grid.Column="0" Classes="itemIcon">
-                            <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                          VerticalAlignment="Center" Foreground="{DynamicResource CoaxDanger}"
-                                          Data="{StaticResource IconCircleX}" />
-                          </Border>
-                          <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                              <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
-                              <Border Grid.Column="1" Classes="statusChip blocked">
-                                <TextBlock Classes="meta" Text="{Binding StatusText}" />
-                              </Border>
-                              <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
-                                      ToolTip.Tip="{Binding WorkspaceTip}">
-                                <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
-                              </Border>
-                              <Border Grid.Column="3" Classes="statusChip">
-                                <TextBlock Classes="meta" Text="{Binding ShortId}" />
-                              </Border>
-                            </Grid>
-                            <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
-                            <TextBlock Classes="meta" Text="{Binding MetaText}" />
-                            <TextBlock Classes="blockReason" Text="{Binding BlockedText}" IsVisible="{Binding HasBlocked}" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
-                                    ToolTip.Tip="Start this TODO now (skips the idle threshold)"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="Retry"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="Edit"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="More actions: cancel, open session, delete"
-                                    AutomationProperties.Name="More actions">
-                              <Button.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <MenuItem Header="Open Session" IsVisible="{Binding HasSession}"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <Separator />
-                                  <MenuItem Header="Delete"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                </MenuFlyout>
-                              </Button.Flyout>
-                            </Button>
-                          </StackPanel>
-                        </Grid>
-                      </Border>
+                      <StackPanel>
+                        <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <Border Grid.Column="0" Classes="itemIcon">
+                              <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" Foreground="{DynamicResource CoaxDanger}"
+                                            Data="{StaticResource IconCircleX}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
+                                <Border Grid.Column="1" Classes="statusChip blocked">
+                                  <TextBlock Classes="meta" Text="{Binding StatusText}" />
+                                </Border>
+                                <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
+                                        ToolTip.Tip="{Binding WorkspaceTip}">
+                                  <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                                </Border>
+                                <Border Grid.Column="3" Classes="statusChip">
+                                  <TextBlock Classes="meta" Text="{Binding ShortId}" />
+                                </Border>
+                              </Grid>
+                              <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
+                              <TextBlock Classes="meta" Text="{Binding MetaText}" />
+                              <TextBlock Classes="blockReason" Text="{Binding BlockedText}" IsVisible="{Binding HasBlocked}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
+                                      ToolTip.Tip="Start this TODO now (skips the idle threshold)"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="Retry"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="Edit"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="⋯"
+                                      ToolTip.Tip="More actions: cancel, open session, delete"
+                                      AutomationProperties.Name="More actions">
+                                <Button.Flyout>
+                                  <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                    <MenuItem Header="Open Session" IsVisible="{Binding HasSession}"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
+                                              CommandParameter="{Binding}" />
+                                    <Separator />
+                                    <MenuItem Header="Delete"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                  </MenuFlyout>
+                                </Button.Flyout>
+                              </Button>
+                            </StackPanel>
+                          </Grid>
+                        </Border>
+                        <!-- 点 Edit 在条目下方展开编辑器（同一时刻只展开一条）。 -->
+                        <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext)}"
+                                             IsExpanded="{Binding IsEditing}"
+                                             DeferredTemplate="{StaticResource TodoInlineEditor}" />
+                      </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -174,54 +209,59 @@
                 <ItemsControl ItemsSource="{Binding Running}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:TodoRowViewModel">
-                      <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                          <Border Grid.Column="0" Classes="itemIcon">
-                            <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                          VerticalAlignment="Center" Foreground="{DynamicResource CoaxAccent}"
-                                          Data="{StaticResource IconLoaderCircle}" />
-                          </Border>
-                          <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                              <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
-                              <Border Grid.Column="1" Classes="statusChip running">
-                                <TextBlock Classes="meta" Text="{Binding StatusText}" />
-                              </Border>
-                              <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
-                                      ToolTip.Tip="{Binding WorkspaceTip}">
-                                <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
-                              </Border>
-                              <Border Grid.Column="3" Classes="statusChip">
-                                <TextBlock Classes="meta" Text="{Binding ShortId}" />
-                              </Border>
-                            </Grid>
-                            <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
-                            <TextBlock Classes="meta" Text="{Binding MetaText}" />
-                            <TextBlock Classes="meta" Text="{Binding AcceptanceText}"
-                                       IsVisible="{Binding AcceptanceText, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="Session" IsVisible="{Binding HasSession}"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="Interrupt" Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).InterruptAutopilotCommand}" />
-                            <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="More actions: cancel, edit"
-                                    AutomationProperties.Name="More actions">
-                              <Button.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <MenuItem Header="Edit"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                </MenuFlyout>
-                              </Button.Flyout>
-                            </Button>
-                          </StackPanel>
-                        </Grid>
-                      </Border>
+                      <StackPanel>
+                        <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <Border Grid.Column="0" Classes="itemIcon">
+                              <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" Foreground="{DynamicResource CoaxAccent}"
+                                            Data="{StaticResource IconLoaderCircle}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
+                                <Border Grid.Column="1" Classes="statusChip running">
+                                  <TextBlock Classes="meta" Text="{Binding StatusText}" />
+                                </Border>
+                                <Border Grid.Column="2" Classes="statusChip" HorizontalAlignment="Right"
+                                        ToolTip.Tip="{Binding WorkspaceTip}">
+                                  <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                                </Border>
+                                <Border Grid.Column="3" Classes="statusChip">
+                                  <TextBlock Classes="meta" Text="{Binding ShortId}" />
+                                </Border>
+                              </Grid>
+                              <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
+                              <TextBlock Classes="meta" Text="{Binding MetaText}" />
+                              <TextBlock Classes="meta" Text="{Binding AcceptanceText}"
+                                         IsVisible="{Binding AcceptanceText, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <Button Classes="tool" Content="Session" IsVisible="{Binding HasSession}"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="Interrupt" Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).InterruptAutopilotCommand}" />
+                              <Button Classes="tool" Content="⋯"
+                                      ToolTip.Tip="More actions: cancel, edit"
+                                      AutomationProperties.Name="More actions">
+                                <Button.Flyout>
+                                  <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                    <MenuItem Header="Edit"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                  </MenuFlyout>
+                                </Button.Flyout>
+                              </Button>
+                            </StackPanel>
+                          </Grid>
+                        </Border>
+                        <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext)}"
+                                             IsExpanded="{Binding IsEditing}"
+                                             DeferredTemplate="{StaticResource TodoInlineEditor}" />
+                      </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -233,70 +273,75 @@
                 <ItemsControl ItemsSource="{Binding Pending}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:TodoRowViewModel">
-                      <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                          <Border Grid.Column="0" Classes="itemIcon">
-                            <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                          VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
-                                          Data="{StaticResource IconCircle}" />
-                          </Border>
-                          <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                              <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
-                              <Border Grid.Column="1" Classes="statusChip">
-                                <TextBlock Classes="meta" Text="{Binding StatusText}" />
-                              </Border>
-                              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
-                                          HorizontalAlignment="Right" VerticalAlignment="Center">
-                                <Border Classes="statusChip" IsVisible="{Binding HasChecks}">
-                                  <TextBlock Classes="meta" Text="Checks" />
+                      <StackPanel>
+                        <Border Classes="listCard" AutomationProperties.AutomationId="{Binding ShortId, StringFormat='todo:{0}'}">
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <Border Grid.Column="0" Classes="itemIcon">
+                              <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
+                                            Data="{StaticResource IconCircle}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Title}" />
+                                <Border Grid.Column="1" Classes="statusChip">
+                                  <TextBlock Classes="meta" Text="{Binding StatusText}" />
                                 </Border>
-                                <Border Classes="statusChip" ToolTip.Tip="{Binding WorkspaceTip}">
-                                  <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center">
+                                  <Border Classes="statusChip" IsVisible="{Binding HasChecks}">
+                                    <TextBlock Classes="meta" Text="Checks" />
+                                  </Border>
+                                  <Border Classes="statusChip" ToolTip.Tip="{Binding WorkspaceTip}">
+                                    <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
+                                  </Border>
+                                </StackPanel>
+                                <Border Grid.Column="3" Classes="statusChip">
+                                  <TextBlock Classes="meta" Text="{Binding ShortId}" />
                                 </Border>
-                              </StackPanel>
-                              <Border Grid.Column="3" Classes="statusChip">
-                                <TextBlock Classes="meta" Text="{Binding ShortId}" />
-                              </Border>
-                            </Grid>
-                            <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
-                            <TextBlock Classes="meta" Text="{Binding MetaText}" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
-                                    ToolTip.Tip="Start this TODO now (skips the idle threshold)"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="↑" IsVisible="{Binding CanMove}"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveUpCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="↓" IsVisible="{Binding CanMove}"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveDownCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="Edit"
-                                    Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
-                                    CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="More actions: retry, cancel, delete"
-                                    AutomationProperties.Name="More actions">
-                              <Button.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="Retry" IsVisible="{Binding CanRetry}"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <Separator />
-                                  <MenuItem Header="Delete"
-                                            Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
-                                            CommandParameter="{Binding}" />
-                                </MenuFlyout>
-                              </Button.Flyout>
-                            </Button>
-                          </StackPanel>
-                        </Grid>
-                      </Border>
+                              </Grid>
+                              <TextBlock Classes="itemDesc" Text="{Binding BodyPreview}" />
+                              <TextBlock Classes="meta" Text="{Binding MetaText}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
+                                      ToolTip.Tip="Start this TODO now (skips the idle threshold)"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="↑" IsVisible="{Binding CanMove}"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveUpCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="↓" IsVisible="{Binding CanMove}"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveDownCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="Edit"
+                                      Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Classes="tool" Content="⋯"
+                                      ToolTip.Tip="More actions: retry, cancel, delete"
+                                      AutomationProperties.Name="More actions">
+                                <Button.Flyout>
+                                  <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="Retry" IsVisible="{Binding CanRetry}"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
+                                              CommandParameter="{Binding}" />
+                                    <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                    <Separator />
+                                    <MenuItem Header="Delete"
+                                              Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
+                                              CommandParameter="{Binding}" />
+                                  </MenuFlyout>
+                                </Button.Flyout>
+                              </Button>
+                            </StackPanel>
+                          </Grid>
+                        </Border>
+                        <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext)}"
+                                             IsExpanded="{Binding IsEditing}"
+                                             DeferredTemplate="{StaticResource TodoInlineEditor}" />
+                      </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -379,50 +424,6 @@
           </StackPanel>
         </Panel>
       </DockPanel>
-
-      <!-- 新建 / 编辑抽屉 -->
-      <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding DrawerOpen}">
-        <DockPanel>
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
-            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
-                    Command="{Binding CloseDrawerCommand}" />
-          </Grid>
-          <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Classes="blockReason" Text="{Binding DraftError}"
-                         Margin="0,0,0,8"
-                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
-                      HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
-                      Command="{Binding SaveCommand}" />
-            </Grid>
-          </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
-            <StackPanel>
-              <TextBlock Classes="fieldLabel" Text="Title" Margin="0,4,0,5" />
-              <TextBox Classes="field" Text="{Binding DraftTitle}" PlaceholderText="One-line summary" />
-              <TextBlock Classes="fieldLabel" Text="Source (Markdown)" />
-              <TextBox Classes="field" Text="{Binding DraftBody}" AcceptsReturn="True" MinHeight="120"
-                       TextWrapping="Wrap" VerticalContentAlignment="Top" PlaceholderText="Original request / bug report" />
-              <TextBlock Classes="fieldLabel" Text="Acceptance criteria (free text)" />
-              <TextBox Classes="field" Text="{Binding DraftAcceptance}" AcceptsReturn="True" MinHeight="50"
-                       TextWrapping="Wrap" />
-              <TextBlock Classes="fieldLabel" Text="Machine checks (the host actually runs these)" />
-              <TextBox Classes="field" Text="{Binding DraftChecks}" AcceptsReturn="True" MinHeight="70"
-                       TextWrapping="Wrap" PlaceholderText="{Binding ChecksHint}" />
-              <TextBlock Classes="meta" Text="{Binding ChecksHint}" />
-              <TextBlock Classes="fieldLabel" Text="Handoff notes (for the next item)" />
-              <TextBox Classes="field" Text="{Binding DraftHandoff}" AcceptsReturn="True" MinHeight="50"
-                       TextWrapping="Wrap" />
-              <TextBlock Classes="fieldLabel" Text="Order (lower first)" />
-              <TextBox Classes="field" Text="{Binding DraftOrder}" />
-            </StackPanel>
-          </ScrollViewer>
-        </DockPanel>
-      </Border>
 
       <!-- 粘贴导入抽屉 -->
       <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding ImportOpen}">

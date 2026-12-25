@@ -84,10 +84,11 @@
   <Style Selector="Border.bubble.user">
     <Setter Property="Background" Value="{DynamicResource CoaxUserBg}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxUserBorder}" />
-    <!-- `.msg.user{align-self:flex-end;max-width:min(100%,520px);border-bottom-right-radius:4px}`。 -->
+    <!-- 右对齐与 4px 尾角沿用 ChatACP；宽度不再写死：行模板按列宽绑定
+         min(列宽, max(618, 0.75 × 列宽))（App.axaml 的 UserRow 模板 + MainWindow.UserBubbleWidthFor）。
+         618 取自 ZCode 的 max-w-xl（36rem），0.75 为宽窗口比例；列宽 ≤ 618 时铺满。 -->
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusBubbleUser}" />
     <Setter Property="HorizontalAlignment" Value="Right" />
-    <Setter Property="MaxWidth" Value="520" />
   </Style>
   <Style Selector="Border.bubble.user.is-goal">
     <Setter Property="Background" Value="{DynamicResource CoaxGoalBubbleBg}" />

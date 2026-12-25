@@ -1,0 +1,144 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             x:Class="Coax.Desktop.Views.AutomationEditorFields"
+             x:DataType="vm:AutomationPageViewModel">
+
+  <!--
+    自动化任务编辑表单字段：右侧「新建」抽屉与条目下方的行内编辑器共用同一份 markup。
+    外层负责标题、滚动与底部按钮；这里只有字段。
+  -->
+  <StackPanel>
+    <TextBlock Classes="fieldLabel" Text="Task name" Margin="0,4,0,5" />
+    <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="e.g. Daily session summary" />
+
+    <TextBlock Classes="fieldLabel" Text="Action type" />
+    <ComboBox Classes="field" ItemsSource="{Binding ActionOptions}"
+              SelectedIndex="{Binding DraftActionIndex}" HorizontalAlignment="Stretch" />
+
+    <TextBlock Classes="fieldLabel" Text="Prompt" IsVisible="{Binding ShowPrompt}" />
+    <TextBox Classes="field" Text="{Binding DraftPrompt}" AcceptsReturn="True" MinHeight="88"
+             TextWrapping="Wrap" PlaceholderText="Describe what the agent should do and produce"
+             IsVisible="{Binding ShowPrompt}" />
+
+    <StackPanel IsVisible="{Binding IsJobToggleJob}" Margin="0,12,0,0">
+      <TextBlock Classes="fieldLabel" Text="Target primary job" ToolTip.Tip="Formerly the Primary job" />
+      <ComboBox Classes="field" ItemsSource="{Binding TargetJobOptions}"
+                SelectedItem="{Binding DraftTargetJob}" HorizontalAlignment="Stretch">
+        <ComboBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:AutomationJobOption">
+            <TextBlock Text="{Binding Display}" />
+          </DataTemplate>
+        </ComboBox.ItemTemplate>
+      </ComboBox>
+      <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,6,0,0"
+                 IsVisible="{Binding !HasTargetJobs}"
+                 Text="No cross-workspace primary job yet; create one with the Prompt / Script action first." />
+      <TextBlock Classes="fieldLabel" Text="Due action" />
+      <ComboBox Classes="field" ItemsSource="{Binding TargetEnabledOptions}"
+                SelectedIndex="{Binding DraftTargetEnabledIndex}" HorizontalAlignment="Stretch" />
+      <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,8,0,0"
+                 Text="Enables or disables the target job itself; sends no prompt and runs no script." />
+    </StackPanel>
+
+    <TextBlock Classes="fieldLabel" Text="Trigger" IsVisible="{Binding ShowTrigger}" />
+    <ComboBox Classes="field" ItemsSource="{Binding TriggerOptions}"
+              SelectedIndex="{Binding DraftTriggerIndex}" HorizontalAlignment="Stretch"
+              IsVisible="{Binding ShowTrigger}" />
+
+    <TextBlock Classes="fieldLabel" Text="Linked workspace" IsVisible="{Binding ShowWorkspace}" />
+    <ComboBox Classes="field" ItemsSource="{Binding WorkspaceChoices}"
+              SelectedItem="{Binding DraftWorkspace}" HorizontalAlignment="Stretch"
+              IsVisible="{Binding ShowWorkspace}">
+      <ComboBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:AutomationWorkspaceOption">
+          <TextBlock Text="{Binding Display}" />
+        </DataTemplate>
+      </ComboBox.ItemTemplate>
+    </ComboBox>
+    <Button Classes="optionBtn" Content="Use 'After-turn Feishu push' preset"
+            ToolTip.Tip="Formerly the 'Primary turn to Feishu' preset"
+            Command="{Binding UsePrimaryTurnPresetCommand}" HorizontalAlignment="Left"
+            IsVisible="{Binding ShowWorkspace}" Margin="0,8,0,0" />
+    <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+               Text="Task content is sent to the Super agent as a user message; it queues while Super is busy and is dispatched 10 minutes after you leave."
+               IsVisible="{Binding IsSuperTarget}" />
+    <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
+               Text="'All workspaces' applies to primary turns only: a successful primary-session turn in any workspace triggers this job."
+               IsVisible="{Binding IsCrossWorkspaceTarget}" />
+
+    <TextBlock Classes="fieldLabel" Text="Schedule" IsVisible="{Binding ShowSchedule}" />
+    <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowSchedule}">
+      <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding RepeatOptions}"
+                SelectedIndex="{Binding DraftRepeatIndex}" HorizontalAlignment="Stretch" />
+      <TextBox Grid.Column="1" Classes="field" Text="{Binding DraftTime}"
+               IsVisible="{Binding !IsCustom}" PlaceholderText="HH:mm" />
+    </Grid>
+    <ComboBox Classes="field" Margin="0,6,0,0" ItemsSource="{Binding WeekdayOptions}"
+              SelectedIndex="{Binding DraftWeekday}" IsVisible="{Binding ShowWeekday}"
+              HorizontalAlignment="Stretch" />
+    <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftCron}"
+             IsVisible="{Binding IsCustom}" PlaceholderText="min hour day month weekday, e.g. 0 9 * * 1-5" />
+
+    <TextBlock Classes="fieldLabel" Text="Precheck (optional)" Margin="0,12,0,5"
+               IsVisible="{Binding ShowCronOptions}" />
+    <TextBox Classes="field" Text="{Binding DraftPrecheck}"
+             IsVisible="{Binding ShowCronOptions}"
+             PlaceholderText="PowerShell command; a non-zero exit skips this run" />
+
+    <TextBlock Classes="fieldLabel" Text="Missed-run grace (minutes)" IsVisible="{Binding ShowCronOptions}" />
+    <TextBox Classes="field" Text="{Binding DraftGraceMinutes}"
+             IsVisible="{Binding ShowCronOptions}" PlaceholderText="0 = disabled" />
+
+    <StackPanel IsVisible="{Binding ShowTaskTarget}" Margin="0,12,0,0">
+      <TextBlock Classes="fieldLabel" Text="Target (optional)" />
+      <TextBox Classes="field" Text="{Binding DraftTask}"
+               ToolTip.Tip="The task list is in the workspace's .vscode/tasks.json"
+               PlaceholderText="Task label; use this or the script" />
+      <TextBox Classes="field" Margin="0,6,0,0" Text="{Binding DraftScript}"
+               PlaceholderText="Script command; use this or the task" />
+      <TextBlock Classes="fieldLabel" Text="Input to the script" />
+      <ComboBox Classes="field" ItemsSource="{Binding InputOptions}"
+                SelectedIndex="{Binding DraftInputIndex}" HorizontalAlignment="Stretch" />
+    </StackPanel>
+
+    <!-- turn 校验失败回传（对齐 ChatACP ValidationOracle validation_fix）：
+         脚本失败时把日志路径交给原会话，自动修 1 轮，再跑一次只复检。 -->
+    <StackPanel IsVisible="{Binding ShowTurnValidation}" Margin="0,12,0,0">
+      <CheckBox Content="On script failure, send the log back to the source session and auto-fix for 1 turn"
+                IsChecked="{Binding DraftRunAgent}" FontSize="{DynamicResource CoaxFsChrome}" />
+      <TextBlock Classes="fieldLabel" Text="Fix prompt (empty = built-in template; supports {logPath} / {exitCode})"
+                 Margin="0,8,0,5" IsVisible="{Binding DraftRunAgent}" />
+      <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
+               TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
+               PlaceholderText="Empty uses the built-in template: read the log, fix only the failures, keep the validation job" />
+      <TextBlock Classes="fieldLabel" Text="Fix turn timeout (minutes, empty = 3)"
+                 IsVisible="{Binding DraftRunAgent}" />
+      <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
+               IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
+    </StackPanel>
+
+    <!-- agent 段（ChatACP cronScheduler runAgent）：脚本跑完后把日志路径交给 agent，
+         卡片正文换成 agent 的结论。仅定时作业可见（turn 作业正文本来就是 Primary 输出）。 -->
+    <StackPanel IsVisible="{Binding ShowAgentSegment}" Margin="0,12,0,0">
+      <CheckBox Content="After the script finishes, have the agent analyze the log" IsChecked="{Binding DraftRunAgent}"
+                FontSize="{DynamicResource CoaxFsChrome}" />
+      <TextBlock Classes="fieldLabel" Text="Agent prompt" Margin="0,8,0,5"
+                 IsVisible="{Binding DraftRunAgent}" />
+      <TextBox Classes="field" Text="{Binding DraftAgentPrompt}" AcceptsReturn="True" MinHeight="64"
+               TextWrapping="Wrap" IsVisible="{Binding DraftRunAgent}"
+               PlaceholderText="e.g. Read {logPath}, group the failing cases, and suggest next steps" />
+      <TextBlock Classes="fieldLabel" Text="Agent timeout (minutes, empty = 3)" IsVisible="{Binding DraftRunAgent}" />
+      <TextBox Classes="field" Text="{Binding DraftAgentTimeoutMinutes}"
+               IsVisible="{Binding DraftRunAgent}" PlaceholderText="3" />
+    </StackPanel>
+    <TextBlock Classes="fieldLabel" Text="Feishu channels (optional)" IsVisible="{Binding ShowChannels}" />
+    <TextBox Classes="field" Text="{Binding DraftChannels}" IsVisible="{Binding ShowChannels}"
+             PlaceholderText="Channel names, comma-separated; empty = no push; * or @all = all enabled channels" />
+
+    <CheckBox Content="At due time, continue in the current idle session" IsChecked="{Binding DraftReuseSession}" Margin="0,12,0,0"
+              FontSize="{DynamicResource CoaxFsChrome}" IsVisible="{Binding ShowCronOptions}" />
+    <CheckBox Content="Enable right after creation" IsChecked="{Binding DraftEnabled}" Margin="0,6,0,0"
+              FontSize="{DynamicResource CoaxFsChrome}" />
+  </StackPanel>
+</UserControl>

@@ -1611,14 +1611,14 @@ public partial class MainWindow : Window
                 await DumpStylesAsync(dir, "22-hover-base");
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    foreach (var cls in new[] { "miniBtn", "pathBtn", "iconBtn", "sendBtn", "railAdd", "rowBtn" })
+                    foreach (var cls in new[] { "miniBtn", "pathBtn", "iconBtn", "sendBtn", "railAdd", "rowBtn", "editorTabLabel" })
                     {
                         var btn = this.GetVisualDescendants().OfType<Button>()
                             .FirstOrDefault(b => b.Classes.Contains(cls) && b.IsEffectivelyVisible && b.Bounds.Width > 0);
                         if (btn is null) continue;
                         var tpl = btn.GetVisualDescendants()
                             .OfType<Avalonia.Controls.Presenters.ContentPresenter>().FirstOrDefault();
-                        hoverBase.Add($"{cls}: before tpl-bg={BrushText(tpl?.Background)} opacity={btn.Opacity:0.##} bounds={btn.Bounds}");
+                        hoverBase.Add($"{cls}: before tpl-bg={BrushText(tpl?.Background)} tpl-fg={BrushText(tpl?.Foreground)} fg={BrushText(btn.Foreground)} tb-fg={BrushText(btn.GetValue(TextBlock.ForegroundProperty) as IBrush)} opacity={btn.Opacity:0.##} bounds={btn.Bounds}");
                         ((Avalonia.Controls.IPseudoClasses)btn.Classes).Add(":pointerover");
                         hovered.Add($"{cls} -> {btn.Bounds}");
                     }
@@ -1626,14 +1626,14 @@ public partial class MainWindow : Window
                 await Task.Delay(300);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    foreach (var cls in new[] { "miniBtn", "pathBtn", "iconBtn", "sendBtn", "railAdd", "rowBtn" })
+                    foreach (var cls in new[] { "miniBtn", "pathBtn", "iconBtn", "sendBtn", "railAdd", "rowBtn", "editorTabLabel" })
                     {
                         var btn = this.GetVisualDescendants().OfType<Button>()
                             .FirstOrDefault(b => b.Classes.Contains(":pointerover") && b.Classes.Contains(cls));
                         if (btn is null) continue;
                         var tpl = btn.GetVisualDescendants()
                             .OfType<Avalonia.Controls.Presenters.ContentPresenter>().FirstOrDefault();
-                        hoverBase.Add($"{cls}: after  tpl-bg={BrushText(tpl?.Background)} opacity={btn.Opacity:0.##} bounds={btn.Bounds}");
+                        hoverBase.Add($"{cls}: after  tpl-bg={BrushText(tpl?.Background)} tpl-fg={BrushText(tpl?.Foreground)} fg={BrushText(btn.Foreground)} tb-fg={BrushText(btn.GetValue(TextBlock.ForegroundProperty) as IBrush)} opacity={btn.Opacity:0.##} bounds={btn.Bounds}");
                     }
                 });
                 await ShotAsync(dir, "22-hover");
@@ -2716,18 +2716,19 @@ public partial class MainWindow : Window
 
                 await Dispatcher.UIThread.InvokeAsync(() => _vm?.AutomationPage?.NewTaskCommand.Execute(null));
                 await Task.Delay(450);
-                await ShotAsync(dir, "52b-automation-drawer");
+                await ShotAsync(dir, "52b-automation-inline-new");
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_vm?.AutomationPage is not { } page) return;
-                    qaProbe.Add($"drawer={page.DrawerOpen} title='{page.DrawerTitle}' " +
+                    qaProbe.Add($"inlineNew open={page.HasInlineEdit} editing='{page.EditingId}' " +
+                        $"name='{page.DraftName}' enabled={page.DraftEnabled} " +
                         $"workspaces={page.WorkspaceChoices.Count} cron='{page.DraftCron}'");
                     page.DraftName = "shot 新建任务";
                     page.DraftPrompt = "整理今天的构建失败并给出修复建议";
                     page.DraftRepeatIndex = 1;
                     page.DraftTime = "08:30";
                     page.SaveCommand.Execute(null);
-                    qaProbe.Add($"afterSave drawer={page.DrawerOpen} status='{page.StatusText}' jobs={AutomationService.AllJobs.Count}");
+                    qaProbe.Add($"afterSave open={page.HasInlineEdit} status='{page.StatusText}' jobs={AutomationService.AllJobs.Count}");
                     qaProbe.Add($"savedCron={AutomationService.AllJobs.FirstOrDefault(j => j.Name == "shot 新建任务")?.Cron}");
                     page.FilterIndex = 1;
                     qaProbe.Add($"pausedFilter={page.Tasks.Count} empty={page.IsEmpty}");
@@ -2735,12 +2736,12 @@ public partial class MainWindow : Window
                     qaProbe.Add($"search='依赖' hits={page.Tasks.Count} first='{page.Tasks.FirstOrDefault()?.Name}'");
                     page.SearchText = "";
                     page.FilterIndex = 0;
-                    page.CloseDrawerCommand.Execute(null);
+                    page.CancelEditCommand.Execute(null);
                     _vm.CloseAutomationPageCommand.Execute(null);
                     qaProbe.Add($"pageClosed={!_vm.AutomationPageOpen}");
                 });
 
-                // Esc 分层：抽屉打开先收抽屉，页面保留；再按 Esc 关整页。
+                // Esc 分层：行内编辑先收起，页面保留；再按 Esc 关整页。
                 await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenAutomationCommand.Execute(null));
                 await Task.Delay(350);
                 await Dispatcher.UIThread.InvokeAsync(() => _vm?.AutomationPage?.NewTaskCommand.Execute(null));
@@ -2756,7 +2757,7 @@ public partial class MainWindow : Window
                 var esc2 = false;
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    qaProbe.Add($"esc1 handled={esc1} drawer={_vm?.AutomationPage?.DrawerOpen} page={_vm?.AutomationPageOpen}");
+                    qaProbe.Add($"esc1 handled={esc1} inline={_vm?.AutomationPage?.HasInlineEdit} page={_vm?.AutomationPageOpen}");
                     var args = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape, Source = this };
                     this.RaiseEvent(args);
                     esc2 = args.Handled;

@@ -4366,6 +4366,14 @@ public partial class MainWindow
         });
         await Task.Delay(700);
 
+        // 造一条足够长的用户消息：气泡只有内容超长时才会取到上限（短消息按内容收缩）。
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.Rows.Add(new UserRow(
+            "COAX 气泡宽度探针：这条消息用来测量用户气泡上限与「窄列铺满」行为，正文长度足以触发换行。" +
+            " bubble width probe: this text is long enough to exceed every candidate cap, so the bubble " +
+            "reports its maximum width instead of shrinking to the text. " +
+            string.Concat(Enumerable.Repeat("填充填充 ", 10)))));
+        await Task.Delay(500);
+
         report.AppendLine(await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var header = this.FindControl<Border>("ChatHeader");
@@ -4382,6 +4390,10 @@ public partial class MainWindow
             var planAt = plan?.TranslatePoint(new Point(0, 0), this);
             var paneMid = header is null || headerAt is null ? -1 : headerAt.Value.X + header.Bounds.Width / 2;
             var columnMid = column is null || columnAt is null ? -1 : columnAt.Value.X + column.Bounds.Width / 2;
+            // 用户气泡（规则：min(列宽, max(618, 0.75 × 列宽))）：回读实际 Border 宽度与绑定值。
+            var bubble = this.GetVisualDescendants().OfType<Border>()
+                .LastOrDefault(b => b.Classes.Contains("bubble") && b.Classes.Contains("user"));
+            var userText = (bubble?.DataContext as UserRow)?.Text.Length ?? -1;
             return $"window={Bounds.Width:0.#} pane={(header?.Bounds.Width ?? -1):0.#} " +
                    $"column={(column?.Bounds.Width ?? -1):0.#} columnMid={columnMid:0.#} paneMid={paneMid:0.#} " +
                    $"composer={(composer?.Bounds.Width ?? -1):0.#} composerLeft={(composerAt?.X ?? -1):0.#} " +
@@ -4390,10 +4402,29 @@ public partial class MainWindow
                    $"jumpRight={(jump is null || jumpAt is null ? -1 : jumpAt.Value.X + jump.Bounds.Width):0.#} " +
                    $"planRight={(plan is null || planAt is null ? -1 : planAt.Value.X + plan.Bounds.Width):0.#} " +
                    $"planVisible={plan?.IsEffectivelyVisible} " +
+                   $"bubble={(bubble?.Bounds.Width ?? -1):0.#} bubbleMax={_vm?.UserBubbleMaxWidth ?? -1:0.#} " +
+                   $"bubbleExpected={(column is null ? -1 : UserBubbleWidthFor(column.Bounds.Width)):0.#} " +
+                   $"userTextLen={userText} " +
                    $"expectedRightEdge={(paneMid < 0 || header is null ? -1 : paneMid + ChatColumnWidthFor(header.Bounds.Width) / 2 - 14):0.#}";
         }));
 
         await CaptureAsync("00s-chat-column-wide", report);
+
+        // 窄窗：列宽 ≤ 618 时气泡应铺满整列（同一段用户消息，验证规则第二段）。
+        await Dispatcher.UIThread.InvokeAsync(() => Width = 900);
+        await Task.Delay(700);
+        report.AppendLine(await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var header = this.FindControl<Border>("ChatHeader");
+            var column = FindNamed<DockPanel>("TranscriptColumn");
+            var bubble = this.GetVisualDescendants().OfType<Border>()
+                .LastOrDefault(b => b.Classes.Contains("bubble") && b.Classes.Contains("user"));
+            return $"narrow window={Bounds.Width:0.#} pane={(header?.Bounds.Width ?? -1):0.#} " +
+                   $"column={(column?.Bounds.Width ?? -1):0.#} bubble={(bubble?.Bounds.Width ?? -1):0.#} " +
+                   $"bubbleMax={_vm?.UserBubbleMaxWidth ?? -1:0.#} " +
+                   $"bubbleExpected={(column is null ? -1 : UserBubbleWidthFor(column.Bounds.Width)):0.#}";
+        }));
+        await CaptureAsync("00s-chat-column-narrow", report);
         File.WriteAllText(Path.Combine(dir, "00s-chat-column.probe.txt"), report.ToString());
 
         await Dispatcher.UIThread.InvokeAsync(() =>

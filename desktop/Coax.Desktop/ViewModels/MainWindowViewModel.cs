@@ -332,6 +332,14 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private static string PrimaryChannelFor(SessionRuntime runtime) =>
         InspectorViewModel.PrimaryChannelId + ":" + (runtime.Workspace?.WorkspaceId ?? "") + ":" + runtime.LocalId;
 
+    /// <summary>
+    /// 用户气泡最大宽度 = <c>min(列宽, max(618, 0.75 × 列宽))</c>：列宽 ≤ 618 铺满，更宽按 75% 封顶。
+    /// 公式与用例在 <c>MainWindow.UserBubbleWidthFor</c>；列宽变化时由 <c>ApplyChatColumnWidths</c> 同步。
+    /// 初值 = 920 列宽下的 690，避免首帧出现无上限的气泡。
+    /// </summary>
+    [ObservableProperty]
+    private double _userBubbleMaxWidth = 690;
+
     private ChangeTracker _changes => Runtime.Changes;
     private GrokSession? _session;
     private WireLogRecorder? _wireLog;

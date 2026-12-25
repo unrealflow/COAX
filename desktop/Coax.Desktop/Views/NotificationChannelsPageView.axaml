@@ -2,17 +2,46 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Coax.Desktop.ViewModels"
              xmlns:ctl="using:Coax.Desktop.Controls"
+             xmlns:views="using:Coax.Desktop.Views"
              xmlns:conv="using:Avalonia.Data.Converters"
              x:Class="Coax.Desktop.Views.NotificationChannelsPageView"
              x:DataType="vm:NotificationChannelsPageViewModel">
 
   <!--
     顶层「通知渠道」页：与自动化任务 / TODO 同一套并列面板与样式（PagePanels.axaml）。
-    左侧渠道列表，右侧新建 / 编辑抽屉；回合推送由自动化任务控制。
+    左侧渠道列表 + 条目下方就地展开的编辑器，右侧抽屉只留给「新建渠道」；回合推送由自动化任务控制。
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
   </UserControl.Styles>
+
+  <UserControl.Resources>
+    <!-- 行内编辑器的内容模板：由 ctl:CollapsiblePanel 在第一次展开时才构建，
+         未进入编辑态的行不创建表单控件。DataContext 由 CollapsiblePanel.ContentContext 注入页面 VM，
+         内容里不写 $parent 查找（模板在挂树前构建）；行刷新不重建页面 VM，输入不丢。 -->
+    <DataTemplate x:Key="ChannelInlineEditor" x:DataType="vm:NotificationChannelsPageViewModel">
+      <Border Classes="inlineEditor">
+        <StackPanel>
+          <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="Edit Channel" />
+            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
+                    ToolTip.Tip="Collapse editor" AutomationProperties.Name="Collapse editor"
+                    Command="{Binding CancelEditCommand}" />
+          </Grid>
+          <views:NotificationEditorFields />
+          <TextBlock Classes="blockReason" Margin="0,8,0,0"
+                     Text="{Binding DraftError}"
+                     IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+          <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+            <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
+                    Command="{Binding CancelEditCommand}" />
+            <Button Grid.Column="1" Classes="tool primary" Content="Save"
+                    Command="{Binding SaveCommand}" />
+          </Grid>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
 
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
     <!-- 窗口标题条：与 TODO / 自动化页同一几何。 -->
@@ -54,9 +83,9 @@
       </StackPanel>
     </Grid>
 
-    <!-- ── 列表 + 抽屉 ── -->
-    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="28,16,28,0">
-      <DockPanel Grid.Column="0" Margin="0,0,16,0">
+    <!-- ── 列表（编辑 / 新建都在条目下方展开）── -->
+    <Grid Grid.Row="2" Margin="28,16,28,0">
+      <DockPanel>
         <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
         <ctl:InlineConfirmBar DockPanel.Dock="Top"
                               IsVisible="{Binding HasPendingDeleteChannel}"
@@ -73,59 +102,65 @@
             <ItemsControl ItemsSource="{Binding Channels}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:NotificationChannelRow">
-                  <Border Classes="listCard"
-                          AutomationProperties.AutomationId="{Binding Name, StringFormat='channel:{0}'}">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                      <Border Grid.Column="0" Classes="itemIcon">
-                        <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                      VerticalAlignment="Center" Data="{StaticResource IconBell}" />
-                      </Border>
-                      <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                          <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
-                          <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                  Content="{Binding EnabledText}"
-                                  AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
-                                  ToolTip.Tip="Click to enable or disable"
-                                  Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                  <StackPanel>
+                    <Border Classes="listCard"
+                            AutomationProperties.AutomationId="{Binding Name, StringFormat='channel:{0}'}">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <Border Grid.Column="0" Classes="itemIcon">
+                          <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Data="{StaticResource IconBell}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                            <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
+                            <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                    Content="{Binding EnabledText}"
+                                    AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
+                                    ToolTip.Tip="Click to enable or disable"
+                                    Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
+                              <TextBlock Classes="meta" Text="{Binding Kind}" />
+                            </Border>
+                          </Grid>
+                          <TextBlock Classes="itemDesc" Text="{Binding Endpoint}" />
+                          <TextBlock Classes="meta" Text="{Binding TestText}" IsVisible="{Binding HasTestText}"
+                                     TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                    VerticalAlignment="Center">
+                          <Button Classes="tool" Content="Test"
+                                  AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
+                                  IsEnabled="{Binding !IsTesting}"
+                                  Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
                                   CommandParameter="{Binding}" />
-                          <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
-                            <TextBlock Classes="meta" Text="{Binding Kind}" />
-                          </Border>
-                        </Grid>
-                        <TextBlock Classes="itemDesc" Text="{Binding Endpoint}" />
-                        <TextBlock Classes="meta" Text="{Binding TestText}" IsVisible="{Binding HasTestText}"
-                                   TextWrapping="Wrap" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
-                                  VerticalAlignment="Center">
-                        <Button Classes="tool" Content="Test"
-                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
-                                IsEnabled="{Binding !IsTesting}"
-                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
-                                CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="Edit"
-                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
-                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
-                                CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="⋯"
-                                ToolTip.Tip="More actions: enable, disable, delete channel"
-                                AutomationProperties.Name="More actions">
-                          <Button.Flyout>
-                            <MenuFlyout Placement="BottomEdgeAlignedRight">
-                              <MenuItem Header="{Binding ToggleText}"
-                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
-                                        CommandParameter="{Binding}" />
-                              <Separator />
-                              <MenuItem Header="Delete Channel"
-                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
-                                        CommandParameter="{Binding}" />
-                            </MenuFlyout>
-                          </Button.Flyout>
-                        </Button>
-                      </StackPanel>
-                    </Grid>
-                  </Border>
+                          <Button Classes="tool" Content="Edit"
+                                  AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
+                                  Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Classes="tool" Content="⋯"
+                                  ToolTip.Tip="More actions: enable, disable, delete channel"
+                                  AutomationProperties.Name="More actions">
+                            <Button.Flyout>
+                              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                <MenuItem Header="{Binding ToggleText}"
+                                          Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                                          CommandParameter="{Binding}" />
+                                <Separator />
+                                <MenuItem Header="Delete Channel"
+                                          Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
+                                          CommandParameter="{Binding}" />
+                              </MenuFlyout>
+                            </Button.Flyout>
+                          </Button>
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                    <!-- 点 Edit 在条目下方展开编辑器（同一时刻只展开一条）。 -->
+                    <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext)}"
+                                         IsExpanded="{Binding IsEditing}"
+                                         DeferredTemplate="{StaticResource ChannelInlineEditor}" />
+                  </StackPanel>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -148,69 +183,6 @@
           </StackPanel>
         </Panel>
       </DockPanel>
-
-      <!-- 新建 / 编辑抽屉 -->
-      <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding DrawerOpen}">
-        <DockPanel>
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
-            <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
-                    Command="{Binding CloseDrawerCommand}" />
-          </Grid>
-          <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-              <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="{DynamicResource CoaxFsCaption}"
-                         Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
-                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
-                      HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
-                      Command="{Binding SaveCommand}" />
-            </Grid>
-          </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
-            <StackPanel>
-              <TextBlock Classes="fieldLabel" Text="Channel name" Margin="0,4,0,5" />
-              <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="e.g. qa" />
-
-              <TextBlock Classes="fieldLabel" Text="Feishu domain" />
-              <ComboBox Classes="field" ItemsSource="{Binding DomainOptions}"
-                        SelectedIndex="{Binding DraftDomainIndex}" HorizontalAlignment="Stretch" />
-
-              <TextBlock Classes="fieldLabel" Text="Endpoint (any one)"
-                         ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…" />
-              <TextBox Classes="field" Text="{Binding DraftWebhook}"
-                       ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…"
-                       PlaceholderText="Enter endpoint" />
-              <TextBlock Classes="fieldLabel" Text="Signing secret (optional)" />
-              <TextBox Classes="field" Text="{Binding DraftSignSecret}" PasswordChar="●"
-                       PlaceholderText="Required when the webhook has signing enabled" />
-
-              <TextBlock Classes="fieldLabel" Text="Chat ID"
-                         ToolTip.Tip="Group chatId: lark-cli only accepts chatId (reuses the local login); OpenAPI also needs app ID and app secret" />
-              <TextBox Classes="field" Text="{Binding DraftChatId}"
-                       ToolTip.Tip="Group chatId (oc_…)"
-                       PlaceholderText="Enter chat ID" />
-              <TextBlock Classes="fieldLabel" Text="App ID"
-                         ToolTip.Tip="OpenAPI appId (cli_…)" />
-              <TextBox Classes="field" Text="{Binding DraftAppId}"
-                       ToolTip.Tip="OpenAPI appId (cli_…)"
-                       PlaceholderText="Enter app ID" />
-              <TextBlock Classes="fieldLabel" Text="App secret"
-                         ToolTip.Tip="OpenAPI appSecret" />
-              <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●"
-                       ToolTip.Tip="OpenAPI appSecret"
-                       PlaceholderText="Enter app secret" />
-
-              <CheckBox Content="Enable this channel" IsChecked="{Binding DraftEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
-              <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
-                         ToolTip.Tip="Advanced: OpenAPI needs chatId + appId + appSecret together; lark-cli only uses chatId with the local login."
-                         Text="Fill at least the endpoint or chat ID; the OpenAPI trio must be filled together." />
-            </StackPanel>
-          </ScrollViewer>
-        </DockPanel>
-      </Border>
     </Grid>
   </Grid>
 </UserControl>

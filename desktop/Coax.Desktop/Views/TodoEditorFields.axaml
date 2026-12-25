@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             x:Class="Coax.Desktop.Views.TodoEditorFields"
+             x:DataType="vm:TodoPageViewModel">
+
+  <!--
+    TODO 编辑表单字段：右侧「新建」抽屉与条目下方的行内编辑器共用同一份 markup。
+    外层负责标题、滚动与底部按钮；这里只有字段。
+  -->
+  <StackPanel>
+    <TextBlock Classes="fieldLabel" Text="Title" Margin="0,4,0,5" />
+    <TextBox Classes="field" Text="{Binding DraftTitle}" PlaceholderText="One-line summary" />
+
+    <TextBlock Classes="fieldLabel" Text="Source (Markdown)" />
+    <TextBox Classes="field" Text="{Binding DraftBody}" AcceptsReturn="True" MinHeight="120"
+             TextWrapping="Wrap" VerticalContentAlignment="Top" PlaceholderText="Original request / bug report" />
+
+    <TextBlock Classes="fieldLabel" Text="Acceptance criteria (free text)" />
+    <TextBox Classes="field" Text="{Binding DraftAcceptance}" AcceptsReturn="True" MinHeight="50"
+             TextWrapping="Wrap" />
+
+    <TextBlock Classes="fieldLabel" Text="Machine checks (the host actually runs these)" />
+    <TextBox Classes="field" Text="{Binding DraftChecks}" AcceptsReturn="True" MinHeight="70"
+             TextWrapping="Wrap" PlaceholderText="{Binding ChecksHint}" />
+    <TextBlock Classes="meta" Text="{Binding ChecksHint}" />
+
+    <TextBlock Classes="fieldLabel" Text="Handoff notes (for the next item)" />
+    <TextBox Classes="field" Text="{Binding DraftHandoff}" AcceptsReturn="True" MinHeight="50"
+             TextWrapping="Wrap" />
+
+    <TextBlock Classes="fieldLabel" Text="Order (lower first)" />
+    <TextBox Classes="field" Text="{Binding DraftOrder}" />
+  </StackPanel>
+</UserControl>

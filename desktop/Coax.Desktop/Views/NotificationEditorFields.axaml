@@ -1,0 +1,49 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Coax.Desktop.ViewModels"
+             x:Class="Coax.Desktop.Views.NotificationEditorFields"
+             x:DataType="vm:NotificationChannelsPageViewModel">
+
+  <!--
+    通知渠道编辑表单字段：右侧「新建」抽屉与条目下方的行内编辑器共用同一份 markup。
+    外层负责标题、滚动与底部按钮；这里只有字段。
+  -->
+  <StackPanel>
+    <TextBlock Classes="fieldLabel" Text="Channel name" Margin="0,4,0,5" />
+    <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="e.g. qa" />
+
+    <TextBlock Classes="fieldLabel" Text="Feishu domain" />
+    <ComboBox Classes="field" ItemsSource="{Binding DomainOptions}"
+              SelectedIndex="{Binding DraftDomainIndex}" HorizontalAlignment="Stretch" />
+
+    <TextBlock Classes="fieldLabel" Text="Endpoint (any one)"
+               ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+    <TextBox Classes="field" Text="{Binding DraftWebhook}"
+             ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…"
+             PlaceholderText="Enter endpoint" />
+    <TextBlock Classes="fieldLabel" Text="Signing secret (optional)" />
+    <TextBox Classes="field" Text="{Binding DraftSignSecret}" PasswordChar="●"
+             PlaceholderText="Required when the webhook has signing enabled" />
+
+    <TextBlock Classes="fieldLabel" Text="Chat ID"
+               ToolTip.Tip="Group chatId: lark-cli only accepts chatId (reuses the local login); OpenAPI also needs app ID and app secret" />
+    <TextBox Classes="field" Text="{Binding DraftChatId}"
+             ToolTip.Tip="Group chatId (oc_…)"
+             PlaceholderText="Enter chat ID" />
+    <TextBlock Classes="fieldLabel" Text="App ID"
+               ToolTip.Tip="OpenAPI appId (cli_…)" />
+    <TextBox Classes="field" Text="{Binding DraftAppId}"
+             ToolTip.Tip="OpenAPI appId (cli_…)"
+             PlaceholderText="Enter app ID" />
+    <TextBlock Classes="fieldLabel" Text="App secret"
+               ToolTip.Tip="OpenAPI appSecret" />
+    <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●"
+             ToolTip.Tip="OpenAPI appSecret"
+             PlaceholderText="Enter app secret" />
+
+    <CheckBox Content="Enable this channel" IsChecked="{Binding DraftEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
+    <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
+               ToolTip.Tip="Advanced: OpenAPI needs chatId + appId + appSecret together; lark-cli only uses chatId with the local login."
+               Text="Fill at least the endpoint or chat ID; the OpenAPI trio must be filled together." />
+  </StackPanel>
+</UserControl>

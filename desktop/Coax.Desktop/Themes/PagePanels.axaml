@@ -200,4 +200,15 @@
     <Setter Property="BorderThickness" Value="0,1,0,0" />
     <Setter Property="Padding" Value="16,10" />
   </Style>
+
+  <!-- 列表条目下方展开的编辑区（ctl:CollapsiblePanel 的内容外壳）：
+       与卡片同宽落在条目正下方，不做抽屉；TODO / 自动化 / 通知渠道共用。 -->
+  <Style Selector="Border.inlineEditor">
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="14,10" />
+    <Setter Property="Margin" Value="0,0,0,8" />
+  </Style>
 </Styles>

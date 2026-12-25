@@ -233,7 +233,10 @@
 
     <!-- 你 -->
     <DataTemplate x:DataType="vm:UserRow">
+      <!-- 气泡宽度跟会话列走：min(列宽, max(618, 0.75 × 列宽))。列宽由 ApplyChatColumnWidths 写进 VM，
+           窄列（≤ 618）铺满、宽列按 75% 封顶；短消息仍随内容收缩（HorizontalAlignment=Right）。 -->
       <Border Classes="bubble user"
+              MaxWidth="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UserBubbleMaxWidth}"
               Classes.is-goal="{Binding IsGoal}"
               Classes.is-goal-cancelled="{Binding IsGoalCancelled}">
         <Grid>

@@ -289,5 +289,196 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
     <Setter Property="BorderThickness" Value="{DynamicResource CoaxFocusVisibleThickness}" />
   </Style>
+  <!-- ══════════ 参考稿（侧栏视觉，2026-12-25）══════════
+       同一份样式来源里按声明顺序覆盖：本块必须留在文件末尾，前面同名类的基础规则才被这里改写。 -->
+
+  <!-- 品牌标记：32 圆角方块，品牌色实底 + accentFg 字形（对白底/深底主题都有足够对比）。 -->
+  <Style Selector="Border.sideBrandMark">
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="CornerRadius" Value="9" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="TextBlock.brandTitle">
+    <Setter Property="FontSize" Value="14.5" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.1" />
+  </Style>
+  <Style Selector="TextBlock.brandSubtitle">
+    <Setter Property="FontSize" Value="9.5" />
+    <Setter Property="LetterSpacing" Value="1.0" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.railBtn.sideCollapseBtn">
+    <Setter Property="Width" Value="28" />
+    <Setter Property="Height" Value="28" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+
+  <!-- 过滤框：浅填充整条胶囊 + 左缘放大镜（图标只装饰，命中由 TextBox 承担）。 -->
+  <Style Selector="TextBox.sideFilter">
+    <Setter Property="Height" Value="32" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="30,0,10,0" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="TextBox.sideFilter:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+  </Style>
+  <Style Selector="TextBox.sideFilter:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+  </Style>
+  <!-- Semi 模板把底/描边画在 PART_ContentPresenterBorder 上：只改 TextBox 自身，聚焦时会被模板态换回默认。 -->
+  <Style Selector="TextBox.sideFilter /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+  </Style>
+  <Style Selector="TextBox.sideFilter:pointerover /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+  </Style>
+  <Style Selector="TextBox.sideFilter:focus /template/ Border#PART_ContentPresenterBorder">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.sideFilterIcon">
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Height" Value="14" />
+    <Setter Property="StrokeThickness" Value="1.8" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Margin" Value="11,0,0,0" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+
+  <!-- 入口排：与过滤框同一条左缘，图标钮收到 26 见方。 -->
+  <Style Selector="Button.railBtn.sideActionBtn">
+    <Setter Property="Width" Value="26" />
+    <Setter Property="Height" Value="26" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="Button.fileMenuBtn">
+    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+
+  <!-- 一级导航：42 高、圆角 10；激活态是中性实底 + accent 字形（参考稿的「药丸」行）。 -->
+  <Style Selector="Button.rowBtn.automationNav">
+    <Setter Property="MinHeight" Value="42" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.rowBtn.automationNav ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.rowBtn.automationNav:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.rowBtn.automationNav.active">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+  </Style>
+  <Style Selector="Button.rowBtn.automationNav.active:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
+  </Style>
+  <Style Selector="Button.rowBtn.automationNav.active ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+  <Style Selector="Border.sideNavBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+  </Style>
+
+  <!-- 分组标题：细分隔线 + 全大写宽字距小标题 + 行尾组动作。 -->
+  <Style Selector="Border.sideDivider">
+    <Setter Property="Background" Value="{DynamicResource CoaxLine82}" />
+  </Style>
+  <Style Selector="TextBlock.sideSectionTitle">
+    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="1.2" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <!-- 22/24 与工作区行的 + 同尺寸同右缘，三个行尾图标在同一条竖线上。 -->
+  <Style Selector="Button.railBtn.sideSectionBtn">
+    <Setter Property="Width" Value="24" />
+    <Setter Property="Height" Value="24" />
+    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="Opacity" Value="0.75" />
+  </Style>
+  <Style Selector="Button.railBtn.sideSectionBtn:pointerover">
+    <Setter Property="Opacity" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+  </Style>
+  <Style Selector="Button.optionBtn.sideAddWorkspace">
+    <Setter Property="Height" Value="30" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="Margin" Value="10,2,8,4" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.optionBtn.sideAddWorkspace:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg14}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+
+  <!-- 工作区行：卡片化（圆角 10、预留 1px 描边），当前工作区浅底 + 可见描边。 -->
+  <Style Selector="Button.rowBtn.sideWsRow">
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="Padding" Value="8,5" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.rowBtn.sideWsRow.active">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg08}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+  </Style>
+  <Style Selector="Button.rowBtn.sideWsRow.active:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.sideWsIcon">
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Height" Value="14" />
+    <Setter Property="StrokeThickness" Value="1.8" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <Style Selector="Button.iconBtn.sideRowAction">
+    <Setter Property="Width" Value="24" />
+    <Setter Property="Height" Value="24" />
+    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+  <Style Selector="Button.iconBtn.sideRowAction:pointerover">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <!-- 会话子项：缩进交给外层 ItemsControl，行本身圆角 8、未读徽章 accent 30% 底。 -->
+  <Style Selector="Button.rowBtn.historyRow">
+    <Setter Property="MinHeight" Value="38" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="Border.sideUnreadBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent30}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+  </Style>
+
+  <!-- 底部读数：上缘分隔线 + 全大写小字。 -->
+  <Style Selector="TextBlock.sideFooterText">
+    <Setter Property="FontSize" Value="10" />
+    <Setter Property="LetterSpacing" Value="0.8" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
 </Styles>
 

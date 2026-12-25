@@ -45,6 +45,10 @@ public sealed partial class NotificationChannelRow : ObservableObject
     [ObservableProperty]
     private bool _isTesting;
 
+    /// <summary>条目下方展开编辑器（页面同一时刻只展开一条）。</summary>
+    [ObservableProperty]
+    private bool _isEditing;
+
     public bool HasTestText => TestText.Length > 0;
 }
 
@@ -74,11 +78,10 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
 
     public bool IsEmpty => Channels.Count == 0;
 
-    [ObservableProperty]
-    private bool _drawerOpen;
+    /// <summary>行内展开编辑的那一行；null = 没有条目在编辑。</summary>
+    private NotificationChannelRow? _editingRow;
 
-    [ObservableProperty]
-    private string _drawerTitle = "New Channel";
+    public bool HasInlineEdit => _editingRow is not null;
 
     [ObservableProperty]
     private string _draftName = "";
@@ -117,6 +120,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         foreach (var channel in FeishuChannelStore.List()
                      .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
             Channels.Add(new NotificationChannelRow(channel));
+        RestoreEditingRow();
         CountText = $"{Channels.Count} channels";
         StatusText = Channels.Count == 0
             ? "No channels yet; create one and use Test to verify delivery."
@@ -124,29 +128,89 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsEmpty));
     }
 
+    /// <summary>
+    /// 重建列表后把行内编辑状态挪到新行上：启停 / 测试 / 删除触发的刷新
+    /// 不能把正在编辑的渠道收走（草稿字段在页面上，输入不丢）。
+    /// </summary>
+    private void RestoreEditingRow()
+    {
+        var previous = _editingRow;
+        _editingRow = null;
+        if (previous is null || _editingName.Length == 0) return;
+        foreach (var row in Channels)
+        {
+            if (!string.Equals(row.Name, _editingName, StringComparison.OrdinalIgnoreCase)) continue;
+            _editingRow = row;
+            row.IsEditing = true;
+            return;
+        }
+        // 渠道已被删除或改名：编辑态收口。
+        _editingName = "";
+        DraftError = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
+    }
+
+    /// <summary>
+    /// 新建：直接落一条默认渠道（停用、无 endpoint），再切到它的行内编辑器；
+    /// 默认名按 `new-channel` / `new-channel-2`… 递增，保存前随时可改。
+    /// </summary>
     [RelayCommand]
     private void NewChannel()
     {
+        CollapseEditingRow();
+        OnPropertyChanged(nameof(HasInlineEdit));
         _editingName = "";
-        DrawerTitle = "New Channel";
-        DraftName = "";
-        DraftDomainIndex = 0;
-        DraftWebhook = "";
-        DraftSignSecret = "";
-        DraftChatId = "";
-        DraftAppId = "";
-        DraftAppSecret = "";
-        DraftEnabled = true;
         DraftError = "";
-        DrawerOpen = true;
+        var name = NewChannelName();
+        try
+        {
+            FeishuChannelStore.Upsert(new FeishuChannel(name, Enabled: false));
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Create failed: " + FeishuChannelStore.Redact(ex.Message);
+            return;
+        }
+        Refresh();
+        if (Channels.FirstOrDefault(r =>
+                string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } row)
+        {
+            Edit(row);
+            return;
+        }
+        StatusText = $"Created channel \"{name}\"";
+    }
+
+    /// <summary>默认名：`new-channel`、`new-channel-2`…，避开已有渠道。</summary>
+    private static string NewChannelName()
+    {
+        var names = FeishuChannelStore.List().Select(c => c.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        const string baseName = "new-channel";
+        if (!names.Contains(baseName)) return baseName;
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = $"{baseName}-{i}";
+            if (!names.Contains(candidate)) return candidate;
+        }
+        return $"{baseName}-{DateTime.Now:HHmmss}";
     }
 
     [RelayCommand]
     private void Edit(NotificationChannelRow? row)
     {
         if (row is null) return;
+        // 再点同一条的 Edit 视为收起；换一条则先收起上一条。
+        if (ReferenceEquals(_editingRow, row))
+        {
+            CancelEdit();
+            return;
+        }
+        CollapseEditingRow();
         _editingName = row.Name;
-        DrawerTitle = "Edit Channel";
+        _editingRow = row;
+        row.IsEditing = true;
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftName = row.Channel.Name;
         DraftDomainIndex = row.Channel.Domain == "lark" ? 1 : 0;
         DraftWebhook = row.Channel.Webhook ?? "";
@@ -156,7 +220,22 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         DraftAppSecret = row.Channel.AppSecret ?? "";
         DraftEnabled = row.Channel.Enabled;
         DraftError = "";
-        DrawerOpen = true;
+    }
+
+    /// <summary>收起行内编辑器（草稿丢弃，不写盘）。</summary>
+    [RelayCommand]
+    private void CancelEdit()
+    {
+        CollapseEditingRow();
+        _editingName = "";
+        DraftError = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
+    }
+
+    private void CollapseEditingRow()
+    {
+        if (_editingRow is { IsEditing: true } row) row.IsEditing = false;
+        _editingRow = null;
     }
 
     /// <summary>X-06：待确认删除的渠道（先挂确认条，确认后才写盘）。</summary>
@@ -282,7 +361,10 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
             if (_editingName.Length > 0
                 && !string.Equals(_editingName, name, StringComparison.OrdinalIgnoreCase))
                 FeishuChannelStore.Delete(_editingName);
-            DrawerOpen = false;
+            // 行内编辑器先收起；Refresh 会把列表换成新数据（编辑状态由 RestoreEditingRow 判定）。
+            CollapseEditingRow();
+            _editingName = "";
+            OnPropertyChanged(nameof(HasInlineEdit));
             Refresh();
             StatusText = $"Saved channel \"{name}\"";
             _toast?.Invoke(StatusText);
@@ -292,9 +374,6 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
             DraftError = "Write failed: " + FeishuChannelStore.Redact(ex.Message);
         }
     }
-
-    [RelayCommand]
-    private void CloseDrawer() => DrawerOpen = false;
 
     [RelayCommand]
     private void Close() => _close();

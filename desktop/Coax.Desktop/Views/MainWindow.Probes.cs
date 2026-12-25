@@ -699,6 +699,9 @@ public partial class MainWindow : Window
     [
         "header", "brandTitle", "brandSubtitle", "agentLabel", "statusPill", "statusText", "iconBtn", "usageText",
         "fileMenuBtn", "composerInput", "paneTab",
+        // 侧栏参考稿（2026-12-25）：品牌方块 / 过滤框 / 分组标题 / 分隔线 / 底部读数。
+        "sideBrandMark", "sideFilter", "sideFilterIcon", "sideSectionTitle", "sideDivider", "sideFooterText",
+        "sideWsRow", "sideRowAction", "sideNavBadge", "sideUnreadBadge", "sideAddWorkspace",
         "bubble", "user", "assistant", "bubbleLabel", "userMark", "body", "msgCopy", "copied",
         "loadEarlier", "emptyState", "emptyArt", "emptyMark", "emptyTitle", "emptyHint",
         "emptyGlow", "emptyRing", "brandMark", "emptyBody", "suggestionChips", "suggestionChip",

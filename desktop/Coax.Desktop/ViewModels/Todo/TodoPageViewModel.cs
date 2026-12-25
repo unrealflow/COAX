@@ -337,6 +337,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                     break;
             }
         }
+        RestoreEditingRow();
         var hiddenByFilter = _totalUnfiltered > 0 && ordered.Count == 0;
         EmptyTitle = hiddenByFilter ? "No matching TODOs" : "Queue is empty";
         EmptyHint = hiddenByFilter
@@ -354,6 +355,35 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(RunningHeader));
         OnPropertyChanged(nameof(PendingHeader));
         RefreshHeader();
+    }
+
+    /// <summary>
+    /// 重建列表后把行内编辑状态挪到新行上：自动驾驶 / 其它入口触发的自动刷新
+    /// （<see cref="Refresh"/> 会重建行对象）不能把正在编辑的条目收走。
+    /// 草稿字段在页面上，行对象换了输入也不丢。
+    /// </summary>
+    private void RestoreEditingRow()
+    {
+        var previous = _editingRow;
+        _editingRow = null;
+        if (previous is null || EditingId.Length == 0) return;
+        var store = _editingStore;
+        foreach (var list in new[] { NeedsYou, Running, Pending, Done })
+        {
+            foreach (var row in list)
+            {
+                if (!string.Equals(row.Id, EditingId, StringComparison.Ordinal)) continue;
+                if (!ReferenceEquals(StoreOf(row), store)) continue;
+                _editingRow = row;
+                row.IsEditing = true;
+                return;
+            }
+        }
+        // 条目已被删除或被筛掉：编辑态收口，避免草稿还认为在编辑一条不存在的条目。
+        EditingId = "";
+        _editingStore = null;
+        DraftError = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
     }
 
     // ── 跨工作区来源与筛选 ──
@@ -689,14 +719,15 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (error is null) RefreshHeader();
     }
 
-    // ── 新建 / 编辑抽屉 ──
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DrawerTitle))]
-    private bool _drawerOpen;
+    // ── 新建 / 行内编辑 ──
 
     [ObservableProperty]
     private string _editingId = "";
+
+    /// <summary>行内展开编辑的那一行；null = 没有条目在编辑（新建抽屉不算）。</summary>
+    private TodoRowViewModel? _editingRow;
+
+    public bool HasInlineEdit => _editingRow is not null;
 
     /// <summary>正在编辑的条目所属队列（聚合面板里可能不是本工作区）；null = 本工作区。</summary>
     private TodoStore? _editingStore;
@@ -722,34 +753,69 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     [ObservableProperty]
     private string _draftError = "";
 
-    public string DrawerTitle => EditingId.Length > 0 ? "Edit TODO" : "New TODO";
-
     public string ChecksHint =>
         "One per line, for example:\ncommand: dotnet test --filter Login => 0\nfile: src/Auth/LoginView.axaml contains TODO";
 
+    /// <summary>新建：直接落一条默认条目（空标题 / 空正文），再切到它的行内编辑器。</summary>
     [RelayCommand]
-    private void NewTodo()
+    private async Task NewTodo()
     {
-        EditingId = "";
-        _editingStore = null;
-        DraftTitle = "";
-        DraftBody = "";
-        DraftAcceptance = "";
-        DraftChecks = "";
-        DraftHandoff = "";
-        DraftOrder = NextOrder();
+        CollapseEditingRow();
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftError = "";
-        DrawerOpen = true;
+        // 新条目要能看见：先回到「全部工作区 / 全部状态」，否则筛选会把它藏在列表外。
+        WorkspaceFilterIndex = 0;
+        StatusFilterIndex = 0;
+        var order = NextOrder();
+        TodoItem? created = null;
+        var error = await WriteAsync(_store, store =>
+            store.AddTodo("", "", null, [], order, TodoOrigin.Manual, out created, out var e)
+                ? null
+                : e ?? "Write failed");
+        if (error is not null)
+        {
+            StatusText = "Create failed: " + error;
+            return;
+        }
+        if (created is not null && FindRow(created.Id) is { } row)
+        {
+            EditTodo(row);
+            return;
+        }
+        StatusText = created is null ? "Create failed" : "Created " + created.ShortId;
+    }
+
+    /// <summary>列表里按 id 找当前行（刷新后行对象会重建，只能按 id 认）。</summary>
+    private TodoRowViewModel? FindRow(string id)
+    {
+        foreach (var list in new[] { NeedsYou, Running, Pending, Done })
+        {
+            foreach (var row in list)
+            {
+                if (string.Equals(row.Id, id, StringComparison.Ordinal)) return row;
+            }
+        }
+        return null;
     }
 
     [RelayCommand]
     private void EditTodo(TodoRowViewModel? row)
     {
         if (row is null) return;
+        // 再点同一条的 Edit 视为收起；换一条则先收起上一条。
+        if (ReferenceEquals(_editingRow, row))
+        {
+            CancelEdit();
+            return;
+        }
+        CollapseEditingRow();
         var item = row.Item;
         EditingId = item.Id;
         // 编辑跨工作区的条目必须写回它自己的队列。
         _editingStore = StoreOf(row);
+        _editingRow = row;
+        row.IsEditing = true;
+        OnPropertyChanged(nameof(HasInlineEdit));
         DraftTitle = item.Title;
         DraftBody = item.Body;
         DraftAcceptance = item.Acceptance ?? "";
@@ -757,14 +823,24 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         DraftHandoff = item.Handoff ?? "";
         DraftOrder = item.Order;
         DraftError = "";
-        DrawerOpen = true;
     }
 
+    /// <summary>收起行内编辑器（草稿丢弃，不写盘）。</summary>
     [RelayCommand]
-    private void CloseDrawer()
+    private void CancelEdit()
     {
-        DrawerOpen = false;
+        CollapseEditingRow();
+        EditingId = "";
+        _editingStore = null;
         DraftError = "";
+        OnPropertyChanged(nameof(HasInlineEdit));
+    }
+
+    /// <summary>行内编辑的收起：行的 IsEditing=false 由 CollapsiblePanel 播收起过渡。</summary>
+    private void CollapseEditingRow()
+    {
+        if (_editingRow is { IsEditing: true } row) row.IsEditing = false;
+        _editingRow = null;
     }
 
     [RelayCommand]
@@ -812,7 +888,11 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             return;
         }
         StatusText = EditingId.Length > 0 ? "Saved" : "Added to queue";
-        DrawerOpen = false;
+        // 行内编辑器先收起；随后的 Refresh 会把列表换成新快照（编辑状态由 RestoreEditingRow 判定）。
+        CollapseEditingRow();
+        EditingId = "";
+        _editingStore = null;
+        OnPropertyChanged(nameof(HasInlineEdit));
         Refresh();
     }
 

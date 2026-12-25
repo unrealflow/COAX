@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-24。目录按状态划分，131 篇文档：待实现 1 篇、已完成 109 篇、废弃 21 篇。
+> 最后整理：2026-12-25。目录按状态划分，134 篇文档：待实现 1 篇、已完成 112 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -35,12 +35,15 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（109）
+## 3. 已完成（112）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
-| `done/2026-12-24-coax-ui-english.md` | 界面文案英文化：COAX 自身界面 chrome（标签 / 按钮 / 菜单 / 工具提示 / 占位符 / 空态 / 状态行 / 错误提示 / toast / 面板标题 / 设置项 / 对话框标题）全部改英文并统一术语；提示词、会话流正文、系统行、日志、MCP 工具描述与用户数据保持中文，设置过滤保留中文别名 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1540 / 0；新增 `UiEnglishGuardTests`（XAML 注释外无 CJK + 展示文案文件无 CJK）；mock `-Shot` 截图留证 |
+| `done/2026-12-25-inline-row-editors.md` | TODO / 自动化 / 通知渠道：`Edit` 在条目下方就地展开同一份表单；`New` 直接落一条默认条目（TODO 空条目 / 自动化停用任务 / 通知停用渠道）并滚进视口进入编辑；右侧新建 / 编辑抽屉整体删除；新增 `CollapsiblePanel`（惰性构建、160 ms 高度 + 透明度过渡、收起后移出可视树）；顺手修 `FeishuChannelStore.Upsert` 对已有渠道保存必抛「node already has a parent」 | 已完成（2026-12-25 归档）：隔离 mock 实例三页逐页截图（New TODO 长列表滚到新行并展开、New Task 停用默认作业、New Channel 停用默认渠道、`✕`/`Cancel` 收起、渠道保存 246 B → 431 B）；动画用临时 20 s 时长抓中间帧后恢复 160 ms 复测；`build.ps1 -Dev -Fast` 0 warning / 0 error；TODO 行内 Save 未在宿主点到、导入 / 设置抽屉保持原样 |
+| `done/2026-12-25-file-tab-hover-contrast.md` | File 页签 hover 文字消失：根因是原 `:pointerover` 把前景设为 `CoaxAccent`（暗主题深色 `#3E4452`）叠在 Semi hover 灰底上；改为基态 `CoaxMuted`、hover/pressed `CoaxFg`、active `CoaxFg`，并把模板根 `PART_ContentPresenter` 背景三态置透明 | 已完成（2026-12-25 归档）：`22-hover.probe.txt` 实测 before `#ABB2BF` → after `#CCCCCC`、`tpl-bg` 透明；局部放大 `docs/evidence/2026-12-25-sidebar-visual/file-tab-hover-after.png`；`build.ps1 -Dev -Fast` 0/0；整轮 `--shot` 启动无异常、`err.txt` 0 |
+| `done/2026-12-25-coax-sidebar-visual-refresh.md` | 左栏视觉对齐参考稿：实底方块品牌标记、胶囊过滤框 + 放大镜、42 高导航药丸（中性激活底）、分隔线 + 全大写 `WORKSPACE` 标题（右侧「新建工作区」入口）、工作区行卡片化、会话缩进、底部读数行；分组 `+` / 工作区 `+` / 会话 `×` 三个行尾图标同列（中心 x=257.5，1440×900 像素实测） | 已完成（2026-12-25 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；静默 mock `--shot` 改前/改后各 115 PNG、`err.txt` 0；亮色主题、折叠 rail、角标 / 未读态、搜索框 focus 态未复核；本轮按用户口径只做编译检查，未跑单测 |
 | `done/2026-12-25-worker-transcript-parity.md` | Worker / Subagent 会话面板与主 Chat 面板对标：行投影收敛为 `TranscriptProjection`（工具气泡名 / 输入段 / Diff / 输出全文 / 图片 / read 行区间 / 引用站点与主面板同一实现），多帧合并收敛为 `GrokToolCallMerge`；`WorkerPool` 与子代理时间线保留合并帧供面板取用；worker 槽位旁观改为文本并尾行、工具按 `toolCallId` 原地更新 | 已完成（2026-12-25 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `WorkerTranscriptParityTests` 10 条，`Transcript` 组 86 条、`Row*` / `SessionStreamViewModelTests` 组 77 条、Subagent / Worker 组 30 条全绿；面板骨架与只读 / 进程级停止等差异按文档保留 |
+| `done/2026-12-24-coax-ui-english.md` | 界面文案英文化：COAX 自身界面 chrome（标签 / 按钮 / 菜单 / 工具提示 / 占位符 / 空态 / 状态行 / 错误提示 / toast / 面板标题 / 设置项 / 对话框标题）全部改英文并统一术语；提示词、会话流正文、系统行、日志、MCP 工具描述与用户数据保持中文，设置过滤保留中文别名 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1540 / 0；新增 `UiEnglishGuardTests`（XAML 注释外无 CJK + 展示文案文件无 CJK）；mock `-Shot` 截图留证 |
 | `done/2026-12-24-session-identity-and-routing-refactor-todo.md` | 会话身份与路由重构：收敛会话身份单一来源（`SessionRuntime` 身份字段私有化，只经具名方法迁移）、路由规则单点定义（新增 `SessionRouting`，网络层与 VM 共用一条判定，`allowWhenUnbound` 区分两层）、载入流程显式化（`ReplayTranscriptAsync(targetSessionId)` + `CompactionPairing.Reset`）、渲染目标显式化（删除 `_renderTarget`），注入路径统一入口；P2-1~P2-3 留 BACKLOG §2.19 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1521 / 0；新增 `SessionRoutingTests` / `SessionIdentityTests` / `SessionConfigRoutingTests` / `SessionApplyRoutingTests`；`grep _renderTarget` 0 命中；§8 实施记录逐项列出落点 |
 | `done/2026-12-24-session-parity-followups-todo.md` | 会话流对标复核（ChatACP 踩坑点 15 条）：3 条真问题已修复（A1 auto-continue 读回合缓冲全文快照、A2 worker 多会话模式 / 配置项按 `sessionId` 分桶、A3 `interaction_resolved` 提到会话过滤之前），C1 子代理时间线按用户确认补齐并对齐 ChatACP 形态（主会话流只读链接行 → 工作台「旁观」只读会话），其余判为不成立或已对齐；盘符大写在 grok 1.0.116 上实测不成立 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1529 / 0；`AutoContinue_Decision_Uses_Full_Turn_Buffer` / `SessionConfigRoutingTests` / `B4dGrokSplitTests.InteractionResolved_Closes_Card_Even_For_Foreign_Session` / `SubagentTimelineTests`（6）/ `SubagentChildRoutingTests`（2）；A3 请求侧经 ChatACP 核对不做过滤；C1 的 mock `fold` 探针 `subagent.spectator ok=True` 与 `spectator.view` 见 §2.20 |
 | `done/2026-12-23-vulkan-render-backend-evaluation.md` | Vulkan 渲染后端评估（`COAX_RENDER=vulkan`）：9 个探针场景 75 项断言全绿、布局树/样式转储与 ANGLE 完全一致、截图 MAE 0.0029–0.0314；采样 CPU 持平、线程 48 vs 173、GPU 3D 峰值 7% vs 2–3%；私有提交峰值 542–564 MB vs 428–433 MB、共享显存 67 MB vs 5 MB；`image-attach` 3/3 次 143–396 ms GC 暂停（ANGLE 3–9 ms）；结论：保持 ANGLE 默认，Vulkan 保留实验开关 | 已完成（2026-12-23 归档）：PerfProbe Vulkan r1–r3 vs ANGLE v2–v3；探针 ui-surface 30/30、a11y 11/11、md-cards 5/5、wallpaper 2/2、visual 1/1、selection 2/2、diff-5k 14/14、panes 6/6、keys 4/4；chat-column / agent-terminals / source-control 两侧同为 exit=2（脚本或夹具问题）；未验真实回合与 RenderDoc Vulkan 抓帧 |
