@@ -938,6 +938,9 @@ public partial class MainWindowViewModel
 
     private readonly Dictionary<string, TranscriptRow> _workerTranscriptRows = new(StringComparer.Ordinal);
 
+    /// <summary>工具行上一次投影用的合并帧：同一帧重复刷新时不再重解析结果、重绑输出正文。</summary>
+    private readonly Dictionary<string, GrokToolCall> _workerToolShapeCalls = new(StringComparer.Ordinal);
+
     /// <summary>
     /// 同步右栏会话流：换 worker / 换焦点会话 / 换旁观条目时整体重建，否则按记录 id 增量更新
     /// （保住工具行的展开态与滚动位置，对齐 nx 的流式追加）。
@@ -953,7 +956,8 @@ public partial class MainWindowViewModel
         }
 
         var localId = _workers.ActiveSessionLocalId(selected.Id) ?? "";
-        SyncTranscript(_workers.Messages(selected.Id, localId), selected.Id, localId, selected.Cwd ?? Cwd);
+        SyncTranscript(_workers.Messages(selected.Id, localId), selected.Id, localId, selected.Cwd ?? Cwd,
+            messageId => _workers.ToolCallOf(selected.Id, messageId));
     }
 
     /// <summary>旁观条目的会话流：同一份只读消息列表按 id 增量映射成行（与 worker 会话流共用模板）。</summary>
@@ -964,20 +968,30 @@ public partial class MainWindowViewModel
             ResetWorkerTranscript();
             return;
         }
-        SyncTranscript(spectator.Messages, spectator.Id, "", Cwd);
+        SyncTranscript(spectator.Messages, spectator.Id, "", Cwd, messageId =>
+            _workers.SpectatorToolCallOf(spectator.Id, messageId)
+            ?? PrimarySpectatorToolCall(spectator.ToolLineId, messageId));
     }
+
+    /// <summary>主会话子代理的合并工具帧（旁观会话流与 worker / 主面板共用同一套工具行投影）。</summary>
+    private GrokToolCall? PrimarySpectatorToolCall(string toolLineId, string messageId) =>
+        _activeSession?.SubagentSpectators.Values
+            .FirstOrDefault(s => string.Equals(s.ToolLineId, toolLineId, StringComparison.Ordinal))
+            ?.ToolCallOf(messageId);
 
     private void SyncTranscript(
         IReadOnlyList<ChatACP.WorkerServer.Core.WorkerMessageRecord> messages,
         string owner,
         string localId,
-        string cwd)
+        string cwd,
+        Func<string, GrokToolCall?>? toolCallOf = null)
     {
         if (_workerTranscriptOwner != owner || _workerTranscriptLocalId != localId)
         {
             _workerTranscriptOwner = owner;
             _workerTranscriptLocalId = localId;
             _workerTranscriptRows.Clear();
+            _workerToolShapeCalls.Clear();
             WorkerTranscript.Clear();
         }
 
@@ -985,12 +999,13 @@ public partial class MainWindowViewModel
         foreach (var message in messages)
         {
             seen.Add(message.Id);
+            var call = toolCallOf?.Invoke(message.Id);
             if (_workerTranscriptRows.TryGetValue(message.Id, out var existing))
             {
-                UpdateWorkerRow(existing, message);
+                UpdateWorkerRow(existing, message, cwd, call);
                 continue;
             }
-            var row = ToTranscriptRow(message, cwd);
+            var row = ToTranscriptRow(message, cwd, call);
             _workerTranscriptRows[message.Id] = row;
             WorkerTranscript.Add(row);
         }
@@ -1011,6 +1026,7 @@ public partial class MainWindowViewModel
         _workerTranscriptOwner = "";
         _workerTranscriptLocalId = "";
         _workerTranscriptRows.Clear();
+        _workerToolShapeCalls.Clear();
         WorkerTranscript.Clear();
         NotifyWorkerTranscript();
     }
@@ -1021,40 +1037,60 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(WorkerTranscriptEmptyText));
     }
 
-    /// <summary>把 worker 的 transcript 记录映射成会话流行（与主会话共用行模板）。</summary>
-    private TranscriptRow ToTranscriptRow(ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd) => m.Kind switch
+    /// <summary>
+    /// 把 worker 的 transcript 记录映射成会话流行（与主会话共用行模板与工具行投影）。
+    /// <paramref name="call"/> 是 WorkerPool 保留的合并工具帧；缺失时按记录字段兜底。
+    /// </summary>
+    private TranscriptRow ToTranscriptRow(
+        ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd, GrokToolCall? call = null) => m.Kind switch
     {
         // 用户消息带图：走主会话同一行模板（UserRow.Images 缩略图）。
         "message" => m.Role == "user"
             ? new UserRow(m.Text, WorkerEchoImages(m.Images))
             : new AssistantRow(m.Text),
-        "thought" => WorkerThought(m),
-        "tool" => ToToolRow(m, cwd),
+        "thought" => TranscriptProjection.CreateThoughtRow(m.Text, m.Status, WorkerThinkingFoldMode),
+        "tool" => ToToolRow(m, cwd, call),
         "plan" => new PlanRow(WorkerPlanEntries(m)),
         "error" => new ErrorRow(m.Text),
         _ => new SystemRow(m.Text),
     };
 
     /// <summary>
-    /// 回放的思考按运行态落默认折叠档；记录首帧即 completed 时直接沿用会话粘性档
-    /// （Grok 的 default_display_mode）。
+    /// worker / 旁观的工具行：有合并帧时与主 Chat 完全同一条投影（气泡名、输入段、结果段、图片段、
+    /// 读取行区间），没有时按消息记录兜底（早期记录 / 外部通道写入）。
     /// </summary>
-    private ThoughtRow WorkerThought(ChatACP.WorkerServer.Core.WorkerMessageRecord m)
+    private ToolRow ToToolRow(
+        ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd, GrokToolCall? call)
     {
-        var running = IsOpenStatus(m.Status);
-        var initial = FoldContract.ThoughtInitial(running);
-        var fold = running
-            ? initial
-            : FoldContract.AfterThoughtDone(initial, WorkerThinkingFoldMode);
-        return new ThoughtRow(m.Text) { IsRunning = running, FoldMode = fold };
+        if (call is not { } raw) return ToToolRowFromRecord(m, cwd);
+
+        var row = TranscriptProjection.CreateToolRow(raw, m.Id);
+        TranscriptProjection.ApplyToolCall(row, raw, isUpdate: true, allowTitleFromUpdate: true, null);
+        HookToolRow(row, cwd);
+        ShapeWorkerTool(row, raw, cwd);
+        return row;
     }
 
-    /// <summary>
-    /// worker 工具行。ACP 的 tool_call 首帧不带 status（那时工具还在跑），兜底用 `in_progress`
-    /// （nx 的 loader 分支），不预设成已完成；标题按记录原文，tool_call_update 到达后原地换成
-    /// 人类可读标题。
-    /// </summary>
-    private ToolRow ToToolRow(ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd)
+    /// <summary>结果段（Diff / Output / 图片 / 行区间）按主面板同一投影落到工具行。</summary>
+    private void ShapeWorkerTool(ToolRow row, GrokToolCall call, string cwd)
+    {
+        // 合并帧只在工具更新时换实例：同一帧重复刷新（列表 / 用量触发）跳过重投影。
+        if (_workerToolShapeCalls.TryGetValue(row.CallId, out var applied) && ReferenceEquals(applied, call)) return;
+        _workerToolShapeCalls[row.CallId] = call;
+
+        var result = GrokToolResult.Parse(call);
+        var absolute = "";
+        var toolPath = result.Path is { Length: > 0 } fromResult ? fromResult : row.Path;
+        if (toolPath.Length > 0)
+        {
+            try { absolute = ResolveToolPath(toolPath, cwd); }
+            catch (Exception) { absolute = toolPath; }
+        }
+        TranscriptProjection.ApplyResult(row, result, isUpdate: true, absolute);
+    }
+
+    /// <summary>没有合并工具帧时的兜底映射：只用记录上的标题 / 类型 / 状态与详情段。</summary>
+    private ToolRow ToToolRowFromRecord(ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd)
     {
         var row = new ToolRow(m.Id, m.Label ?? m.ToolKind ?? "", m.ToolKind ?? "other", m.Label ?? m.Text)
         {
@@ -1104,7 +1140,8 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>流式追加的更新：同一行原地改文本/状态，不重建行集合。</summary>
-    private void UpdateWorkerRow(TranscriptRow row, ChatACP.WorkerServer.Core.WorkerMessageRecord m)
+    private void UpdateWorkerRow(
+        TranscriptRow row, ChatACP.WorkerServer.Core.WorkerMessageRecord m, string cwd, GrokToolCall? call)
     {
         switch (row)
         {
@@ -1112,11 +1149,13 @@ public partial class MainWindowViewModel
                 assistant.Text = m.Text;
                 break;
             case ThoughtRow thought:
-                thought.Text = m.Text;
                 // Worker 记录也带 Status：结束态必须回写运行态与结束档，否则表头恒为「思考中」，
                 // Ctrl+E 的粘性档也不会作用到回放记录。
-                if (IsOpenStatus(m.Status)) thought.Resume();
-                else thought.MarkDone(WorkerThinkingFoldMode);
+                TranscriptProjection.ApplyThoughtUpdate(thought, m.Text, m.Status, WorkerThinkingFoldMode);
+                break;
+            case ToolRow tool when call is { } raw:
+                TranscriptProjection.ApplyToolCall(tool, raw, isUpdate: true, allowTitleFromUpdate: true, null);
+                ShapeWorkerTool(tool, raw, cwd);
                 break;
             case ToolRow tool:
                 if (m.Label is { Length: > 0 }) tool.Title = m.Label;

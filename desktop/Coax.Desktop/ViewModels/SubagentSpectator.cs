@@ -34,6 +34,23 @@ internal sealed class SubagentSpectator
     /// <summary>条目状态跟随所在工具行（运行中 / 完成 / 失败 / 已接管）。</summary>
     public string Status => Row.Status;
 
+    /// <summary>
+    /// 时间线里某条工具消息的合并帧（消息 id 形如 <c>spec_tool_{entryId}</c>）。
+    /// 旁观会话流用它与主 Chat / worker 面板共用同一套工具行投影。
+    /// </summary>
+    public GrokToolCall? ToolCallOf(string messageId)
+    {
+        const string prefix = "spec_tool_";
+        if (!messageId.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var id = messageId[prefix.Length..];
+        foreach (var entry in Model.Timeline)
+        {
+            if (entry.Kind == SubagentTimelineKind.Tool && string.Equals(entry.Id, id, StringComparison.Ordinal))
+                return entry.Call;
+        }
+        return null;
+    }
+
     /// <summary>工作台快照：内容按 <see cref="SubagentTimelineModel.Revision"/> 缓存。</summary>
     public SubagentSpectatorUi Snapshot()
     {

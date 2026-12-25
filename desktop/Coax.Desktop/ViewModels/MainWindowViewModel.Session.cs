@@ -880,33 +880,6 @@ public partial class MainWindowViewModel
     /// <summary>更新所属的会话是否就是当前显示的视图（决定是否触发滚动 / 全局状态）。</summary>
     private bool IsTargetActive(SessionRuntime? runtime) => runtime is not null && ProjectsToComposer(runtime);
 
-    /// <summary>terminal / execute 类工具：气泡名走 ChatACP execute 分支的命名口径。</summary>
-    private static bool IsTerminalTool(GrokToolCall call)
-    {
-        var kind = call.Kind ?? "";
-        var tool = call.ToolName ?? "";
-        return kind.Contains("execute", StringComparison.OrdinalIgnoreCase)
-               || kind.Contains("terminal", StringComparison.OrdinalIgnoreCase)
-               || kind.Contains("shell", StringComparison.OrdinalIgnoreCase)
-               || tool.Contains("terminal", StringComparison.OrdinalIgnoreCase)
-               || tool.Contains("run_terminal", StringComparison.OrdinalIgnoreCase)
-               || tool.Contains("shell", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>工具入参（rawInput / input）；没有对象时返回 null。</summary>
-    private static JsonObject? ToolArgsOf(GrokToolCall call) =>
-        Json.Obj(call.Raw["rawInput"]) ?? Json.Obj(call.Raw["input"]);
-
-    private static string? ToolCommandOf(GrokToolCall call)
-    {
-        if (ToolArgsOf(call) is not { } args) return call.Title;
-        return Json.StrOf(args, "command") ?? Json.StrOf(args, "cmd")
-            ?? Json.StrOf(args, "script") ?? call.Title;
-    }
-
-    private static string? ToolDescriptionOf(GrokToolCall call, GrokUpdate update) =>
-        TerminalEntryNaming.DescriptionOfTool(ToolArgsOf(call), update.Meta);
-
     /// <summary>历史回放期间：滚动与轨迹重建都留到 <c>FinishReplay</c> 收尾，避免逐条 O(n²)。</summary>
     private static bool IsTargetReplaying(SessionRuntime? runtime) => runtime?.Replaying == true;
 
@@ -953,41 +926,20 @@ public partial class MainWindowViewModel
 
         if (!runtime.ToolRows.TryGetValue(id, out var row))
         {
-            var name = call.ToolName ?? call.Title ?? "tool";
-            // MCP 派发（use_tool）按 Grok `UseToolCallBlock::header_line` 显示 `Server Action`；
-            // terminal / execute 类工具按 ChatACP execute 分支生成（有使用描述用 `Run: 说明`）。
-            var bubbleTitle = ToolClassContract.Classify(call.ToolName, call.Kind) == ToolVerb.McpCall
-                ? ToolClassContract.McpTitle(McpToolNameOf(call), call.Title)
-                : IsTerminalTool(call)
-                    ? TerminalEntryNaming.EntryNameOf(ToolCommandOf(call), ToolDescriptionOf(call, update), call.Title, "Run")
-                    : call.Title ?? name;
-            row = new ToolRow(id, name, call.Kind ?? "other", bubbleTitle);
-            row.Sections.Add(new ToolSection("Input", "input", CapToolBody(call.InputJson ?? "{}")));
+            row = TranscriptProjection.CreateToolRow(call, id, update.Meta);
             HookToolRow(row, Cwd);
             runtime.ToolRows[id] = row;
             runtime.Rows.Add(row);
         }
 
-        if (call.ToolName is { Length: > 0 } toolName && row.Name == row.Title) { /* 名称已就绪 */ }
+        var replay = IsTargetReplaying(runtime);
         var statusChanged = call.Status is { Length: > 0 } incomingStatus && row.Status != incomingStatus;
-        if (call.Status is { Length: > 0 } status) row.Status = status;
-        if (call.Kind is { Length: > 0 } kind) row.KindTag = kind;
-        // 回放期的 result 更新不覆盖 tool_call 已确定的标题（ChatACP `055b949`）。
-        // MCP 行例外：tool_call_update 只带 wire 名（`server__action`），标题始终按 Server Action 重算。
-        if (row.Verb == ToolVerb.McpCall)
-        {
-            if (McpToolNameOf(call) is { Length: > 0 } mcpName)
-                row.Title = ToolClassContract.McpTitle(mcpName, call.Title);
-        }
-        else if (call.Title is { Length: > 0 } title && isUpdate && !IsTargetReplaying(runtime)) row.Title = title;
-        // terminal 类工具始终按「使用描述」重算气泡名：回包可能晚到并带来 description。
-        if (IsTerminalTool(call))
-            row.Title = TerminalEntryNaming.EntryNameOf(ToolCommandOf(call), ToolDescriptionOf(call, update), call.Title, "Run");
+        TranscriptProjection.ApplyToolCall(row, call, isUpdate, allowTitleFromUpdate: !replay, update.Meta);
 
         // 运行页与气泡共用同一条命令的条目：描述只在 _meta 里时回填给注册表，两处名字保持同一口径。
-        if (IsTerminalTool(call)
-            && ToolDescriptionOf(call, update) is { } toolDescription
-            && ToolCommandOf(call) is { } toolCommand)
+        if (TranscriptProjection.IsTerminalTool(call)
+            && TranscriptProjection.ToolDescriptionOf(call, update.Meta) is { } toolDescription
+            && TranscriptProjection.ToolCommandOf(call) is { } toolCommand)
         {
             AgentTerminals.DescribeRunning(toolCommand, toolDescription);
         }
@@ -995,39 +947,19 @@ public partial class MainWindowViewModel
         // 需求 2：结果统一解析（diff → rawOutput → content text → rawInput），
         // 同时喂路径、输出段、Diff 段、最近读取基线与写盘台账。
         var result = GrokToolResult.Parse(call);
-        if (call.Path is { Length: > 0 } path) row.Path = path;
         ApplyGrokToolResult(row, result, isUpdate, runtime);
 
         // 完成 / 失败会改写折叠态（read 收起）：独立出来的成员要重新并回相邻动词组。
         if (statusChanged && (row.IsCompleted || row.IsFailed) && !runtime.Replaying)
             NormalizeDisplayRuns(runtime.DisplayRows, runtime);
 
-        // 图片产物（view_image / 截图工具）：路径是本地图片时在详情里出一段缩略图（V3.6）。
-        if (row.ImageSection is null
-            && row.Path is { Length: > 0 } imagePath
-            && ToolSection.LooksLikeImage(imagePath))
-        {
-            row.ImageSection = new ToolSection("Image", "image", "", imagePath);
-            row.Sections.Add(row.ImageSection);
-        }
-
         // 回放期间不逐条重建轨迹：RefreshTrajectory 每次都遍历全部行，1 万多次工具更新
         // 乘上不断增长的行数就是 O(n²)，正是载入时 UI 卡死的来源。收尾时统一重建一次。
-        if (IsTargetActive(runtime) && !IsTargetReplaying(runtime))
+        if (IsTargetActive(runtime) && !replay)
         {
             RefreshTrajectory();
             RequestFollow(runtime);
         }
-    }
-
-    /// <summary>
-    /// MCP 派发的被调工具名（`chatacp-tools__view_image`）：<c>use_tool</c> 的
-    /// <c>rawInput.tool_name</c>。派发调用本身的 <c>title</c> 只有 <c>use_tool</c>，没有信息量。
-    /// </summary>
-    private static string? McpToolNameOf(GrokToolCall call)
-    {
-        var rawInput = Json.Obj(call.Raw["rawInput"]) ?? Json.Obj(call.Raw["input"]);
-        return Json.StrOf(rawInput, "tool_name") ?? Json.StrOf(rawInput, "toolName");
     }
 
     // ── C13：工具调用轨迹（按会话流顺序列出每次工具调用的时刻/类别/状态/目标）──
@@ -1036,6 +968,7 @@ public partial class MainWindowViewModel
     /// 需求 2：把 Grok 工具结果接到会话流与台账。
     /// 路径进 Quick Open，diff 进「修改」段，正文进输出段（完整正文留在 <see cref="ToolRow.ReadFullOutputAsync"/>），
     /// read 结果播种最近读取基线，write / edit 完成后记一条 observed 台账。
+    /// 行的形状（Diff / Output / 图片 / 行区间）与 Worker 面板共用 <see cref="TranscriptProjection"/>。
     /// </summary>
     private void ApplyGrokToolResult(ToolRow row, GrokToolResult result, bool isUpdate, SessionRuntime runtime)
     {
@@ -1049,7 +982,6 @@ public partial class MainWindowViewModel
         {
             try { absolute = ResolveToolPath(toolPath, Cwd); }
             catch (Exception) { absolute = toolPath; }
-            if (row.Path.Length == 0) row.Path = absolute;
             if (!replay && result.Operation is GrokToolOperation.Read or GrokToolOperation.Edit
                 or GrokToolOperation.Write or GrokToolOperation.List or GrokToolOperation.Search)
             {
@@ -1069,46 +1001,12 @@ public partial class MainWindowViewModel
             }
         }
 
-        if (result.Diffs.Count > 0)
-        {
-            var body = DiffBodyOf(result.Diffs);
-            if (row.DiffSection is { } existing) existing.UpdateBody(body);
-            else
-            {
-                row.DiffSection = new ToolSection("Changes", "diff", body);
-                row.Sections.Add(row.DiffSection);
-            }
-        }
-
-        if (result.Text.Length > 0 && isUpdate)
-        {
-            // 完整正文原样保留（大输出由行内落临时文件）；内联段只保存相对全文的区间，
-            // 64K 以内与全文同引用，超过 64K 也不再复制前缀（M3）。全文已落盘时段落挂独立前缀。
-            row.SetFullOutput(result.Text);
-            row.BindOutputBody(result.Text);
-            // WebSearch：引用网站按域名计入动词组（Grok verb_group.rs 的 sources）。
-            if (!row.IsFailed && row.CollectsWebSources)
-            {
-                foreach (var host in WebSources.Extract(result.Text)) row.Sources.Add(host);
-            }
-        }
-        row.RefreshPreview();
-
+        var shape = TranscriptProjection.ApplyResult(row, result, isUpdate, absolute);
         if (absolute.Length == 0) return;
 
         if (result.Operation == GrokToolOperation.Read)
         {
-            // raw_output 是没带行号前缀的原文，最适合当写前基线；只有带行号的 content 时剥掉前缀。
-            // 范围读取（start>1 或带 end/limit）只拿到局部正文，不能当整文件基线，否则
-            // 后续 Edit 的整文件撤销会把文件截成这一段。
-            var slice = result.StartLine is > 1 || result.EndLine is not null;
-            var baseline = result.RawOutput is { Length: > 0 } raw
-                ? raw
-                : StripReadLineNumbers(result.Text);
-            if (!slice && !replay && baseline.Length > 0) changes.NoteRead(absolute, baseline);
-            row.ResultBaseline = !slice && baseline.Length > 0 ? baseline : null;
-            row.StartLine = result.StartLine;
-            row.EndLine = result.EndLine;
+            if (shape.HasReadBaseline && !replay) changes.NoteRead(absolute, shape.ReadBaseline);
             return;
         }
 
@@ -1213,57 +1111,6 @@ public partial class MainWindowViewModel
         return text;
     }
 
-    /// <summary>Diff 段正文：每块先给旧行（-）再给新行（+）；大块只保留前半并标注。</summary>
-    private static string DiffBodyOf(IReadOnlyList<GrokToolDiff> diffs)
-    {
-        const int cap = 200_000;
-        var sb = new System.Text.StringBuilder();
-        foreach (var diff in diffs)
-        {
-            if (sb.Length >= cap) break;
-            if (diffs.Count > 1 && diff.Path.Length > 0) sb.Append("--- ").AppendLine(diff.Path);
-            AppendDiffLines(sb, diff.Before, '-', cap);
-            AppendDiffLines(sb, diff.After, '+', cap);
-        }
-        if (sb.Length >= cap) sb.Append("\n…(diff text exceeds 200,000 characters; open the file page for the full content)");
-        return sb.ToString().TrimEnd();
-    }
-
-    private static void AppendDiffLines(System.Text.StringBuilder sb, string? text, char sign, int cap)
-    {
-        if (string.IsNullOrEmpty(text) || sb.Length >= cap) return;
-        var start = 0;
-        while (start <= text.Length && sb.Length < cap)
-        {
-            var end = text.IndexOf('\n', start);
-            var line = (end < 0 ? text[start..] : text[start..end]).TrimEnd('\r');
-            sb.Append(sign).Append(line).Append('\n');
-            if (end < 0) break;
-            start = end + 1;
-        }
-    }
-
-    /// <summary>读取工具 content 的行号前缀（<c>12→text</c>），得到原始正文。</summary>
-    private static string StripReadLineNumbers(string text)
-    {
-        if (text.Length == 0) return text;
-        var lines = text.Split('\n');
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var arrow = lines[i].IndexOf('→');
-            if (arrow <= 0) continue;
-            var digits = true;
-            for (var j = 0; j < arrow; j++)
-            {
-                if (char.IsDigit(lines[i][j])) continue;
-                digits = false;
-                break;
-            }
-            if (digits) lines[i] = lines[i][(arrow + 1)..];
-        }
-        return string.Join('\n', lines);
-    }
-
     private static string? TryReadText(string path)
     {
         try
@@ -1281,10 +1128,7 @@ public partial class MainWindowViewModel
     private const long MaxObservedToolBytes = 8L * 1024 * 1024;
 
     /// <summary>工具正文超限截断：单行上限之外再给工具输入 / 输出一个可见的字符上限。</summary>
-    private static string CapToolBody(string text) =>
-        text.Length <= SessionRuntime.MaxToolBodyChars
-            ? text
-            : text[..SessionRuntime.MaxToolBodyChars] + ToolRow.InlineTruncationNote;
+    private static string CapToolBody(string text) => TranscriptProjection.CapBody(text);
 
     public ObservableCollection<TrajectoryRow> Trajectory { get; } = [];
 

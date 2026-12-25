@@ -28,6 +28,12 @@ public sealed class SubagentTimelineEntry
     /// <summary>工具条目：toolCallId（没有显式 id 时按到达序号兜底）。</summary>
     public string Id { get; internal set; } = "";
 
+    /// <summary>
+    /// 这条工具调用的合并帧（首帧 rawInput + 末帧 content / title / status）。
+    /// 旁观会话流按它与主 Chat / worker 面板共用同一套工具行投影；缺失时退回 Label / Detail。
+    /// </summary>
+    public GrokToolCall? Call { get; internal set; }
+
     public string Label { get; internal set; } = "";
 
     /// <summary>工具种类原样（<c>read</c> / <c>search</c> / <c>execute</c> …），行模板按它取图标与折叠档。</summary>
@@ -177,11 +183,19 @@ public sealed class SubagentTimelineModel
         if (index >= 0)
         {
             var entry = _timeline[index];
-            var changed = false;
-            if (label.Length > 0 && label != entry.Label) { entry.Label = label; changed = true; }
-            if (toolKind.Length > 0 && toolKind != entry.ToolKind) { entry.ToolKind = toolKind; changed = true; }
-            if (status.Length > 0 && status != entry.Status) { entry.Status = status; changed = true; }
-            if (detail.Length > 0 && detail != entry.Detail) { entry.Detail = detail; changed = true; }
+            // 合并帧让旁观工具行拿得到输入段与结果段；只留末帧会丢掉首帧的 rawInput。
+            entry.Call = entry.Call is { } previous ? GrokToolCallMerge.Combine(previous, call) : call;
+            var changed = (label.Length > 0 && label != entry.Label)
+                          || (toolKind.Length > 0 && toolKind != entry.ToolKind)
+                          || (status.Length > 0 && status != entry.Status)
+                          || (detail.Length > 0 && detail != entry.Detail)
+                          // 结果帧（content / rawOutput）即使状态与标题不变，也要让旁观快照重建。
+                          || call.Raw["content"] is not null
+                          || call.Raw["rawOutput"] is not null;
+            if (label.Length > 0) entry.Label = label;
+            if (toolKind.Length > 0) entry.ToolKind = toolKind;
+            if (status.Length > 0) entry.Status = status;
+            if (detail.Length > 0) entry.Detail = detail;
             if (!changed) return false;
             Revision++;
             return true;
@@ -195,6 +209,7 @@ public sealed class SubagentTimelineModel
             ToolKind = toolKind,
             Status = status,
             Detail = detail,
+            Call = call,
         });
         Revision++;
         return true;

@@ -121,6 +121,8 @@ public sealed class WorkerPool : IAsyncDisposable
         /// <summary>工具记录表：ACP toolCallId -> 该工具的消息记录（tool_call / tool_call_update
         /// 落同一条，供后续 update 就地改标题、状态与输出）。</summary>
         public readonly Dictionary<string, WorkerMessageRecord> ToolRecords = new(StringComparer.Ordinal);
+        /// <summary>同一条工具调用的合并帧：会话流投影按它还原与主 Chat 相同的工具行形状。</summary>
+        public readonly Dictionary<string, GrokToolCall> ToolCalls = new(StringComparer.Ordinal);
         /// <summary>按会话本地 id 分开的 transcript（右栏 worker 视图只看焦点会话）。</summary>
         public readonly Dictionary<string, List<WorkerMessageRecord>> MessagesBySession = new(StringComparer.Ordinal);
         public readonly List<WorkerSessionInfo> Sessions = [];
@@ -135,6 +137,8 @@ public sealed class WorkerPool : IAsyncDisposable
     private readonly string _sessionLocalId = "s1";
     private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SubagentSpectatorUi> _spectators = new(StringComparer.Ordinal);
+    /// <summary>旁观条目 id -> 消息 id -> 合并后的工具帧（旁观会话流按主面板口径建行用）。</summary>
+    private readonly ConcurrentDictionary<string, Dictionary<string, GrokToolCall>> _spectatorCalls = new(StringComparer.Ordinal);
     private int _seq;
     private bool _disposed;
 
@@ -372,6 +376,23 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
             var key = localId is { Length: > 0 } ? localId : slot.ActiveLocalId;
             return slot.MessagesBySession.TryGetValue(key, out var list) ? [.. list] : [];
         }
+    }
+
+    /// <summary>
+    /// 某条工具记录背后的合并帧（首帧的 rawInput + 末帧的 content / title / status）。
+    /// 会话流投影按它建工具行，与主 Chat 的 <c>GrokToolCall</c> 输入同形。
+    /// </summary>
+    public GrokToolCall? ToolCallOf(string workerId, string messageId)
+    {
+        if (!_slots.TryGetValue(workerId, out var slot)) return null;
+        lock (slot) return slot.ToolCalls.TryGetValue(messageId, out var call) ? call : null;
+    }
+
+    /// <summary>worker 槽位旁观条目里某条工具记录的合并帧（旁观会话流同样按主面板口径渲染）。</summary>
+    public GrokToolCall? SpectatorToolCallOf(string spectatorId, string messageId)
+    {
+        if (!_spectatorCalls.TryGetValue(spectatorId, out var calls)) return null;
+        lock (calls) return calls.TryGetValue(messageId, out var call) ? call : null;
     }
 
     /// <summary>文本 + 每张图一个 ACP <c>image</c> 块（与主会话同一形状：<c>{type,mimeType,data}</c>）。</summary>
@@ -1531,26 +1552,88 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
 
         if (_spectators.TryGetValue(SpectatorKey(slot), out var spectator) && update.Kind != GrokUpdateKind.UsageUpdate)
         {
-            lock (spectator.Messages)
-            {
-                spectator.Messages.Add(new WorkerMessageRecord
-                {
-                    Id = "sp" + (spectator.Messages.Count + 1),
-                    Role = "assistant",
-                    Kind = update.Kind switch
-                    {
-                        GrokUpdateKind.AgentMessageChunk => "message",
-                        GrokUpdateKind.AgentThoughtChunk => "thought",
-                        GrokUpdateKind.ToolCall or GrokUpdateKind.ToolCallUpdate => "tool",
-                        GrokUpdateKind.Plan => "plan",
-                        _ => "system",
-                    },
-                    Text = update.ToolCall?.Title ?? update.Text ?? "",
-                    Status = update.ToolCall?.Status,
-                });
-            }
+            AppendSpectator(spectator, update);
         }
         Changed?.Invoke(id);
+    }
+
+    /// <summary>
+    /// worker 槽位旁观的会话流：与主 Chat / worker 面板同一套流式语义——
+    /// 连续同类分片并入尾行，工具按 toolCallId 原地更新（标题 / 状态 / 输出），不再一条更新一行。
+    /// </summary>
+    private void AppendSpectator(SubagentSpectatorUi spectator, GrokUpdate update)
+    {
+        var calls = _spectatorCalls.GetOrAdd(
+            spectator.Id, _ => new Dictionary<string, GrokToolCall>(StringComparer.Ordinal));
+        lock (spectator.Messages)
+        {
+            switch (update.Kind)
+            {
+                case GrokUpdateKind.AgentMessageChunk:
+                    AppendSpectatorText(spectator, "assistant", "message", update.Text);
+                    break;
+                case GrokUpdateKind.AgentThoughtChunk:
+                    AppendSpectatorText(spectator, "assistant", "thought", update.Text);
+                    break;
+                case GrokUpdateKind.ToolCall:
+                case GrokUpdateKind.ToolCallUpdate:
+                    if (update.ToolCall is { } toolCall) UpsertSpectatorTool(spectator, calls, toolCall);
+                    break;
+                case GrokUpdateKind.Plan:
+                    AppendSpectatorText(spectator, "assistant", "plan", update.Text);
+                    break;
+                default:
+                    AppendSpectatorText(spectator, "system", "system", update.Text);
+                    break;
+            }
+
+            // 与 EndSpectator 同一上限：长回合不让旁观列表无界增长。
+            if (spectator.Messages.Count > 400)
+                spectator.Messages.RemoveRange(0, spectator.Messages.Count - 400);
+        }
+    }
+
+    private static void AppendSpectatorText(SubagentSpectatorUi spectator, string role, string kind, string? text)
+    {
+        if (text is not { Length: > 0 }) return;
+        var last = spectator.Messages.Count > 0 ? spectator.Messages[^1] : null;
+        if (last is not null && last.Role == role && last.Kind == kind)
+        {
+            last.Text += text;
+            return;
+        }
+        spectator.Messages.Add(new WorkerMessageRecord
+        {
+            Id = "sp" + (spectator.Messages.Count + 1),
+            Role = role,
+            Kind = kind,
+            Text = text,
+        });
+    }
+
+    private static void UpsertSpectatorTool(
+        SubagentSpectatorUi spectator, Dictionary<string, GrokToolCall> calls, GrokToolCall call)
+    {
+        var key = call.ToolCallId is { Length: > 0 } id ? id : "sp_tool_" + (spectator.Messages.Count + 1);
+        calls[key] = calls.TryGetValue(key, out var previous) ? GrokToolCallMerge.Combine(previous, call) : call;
+        var messageId = "sp_tool_" + key;
+        var record = spectator.Messages.FirstOrDefault(m => string.Equals(m.Id, messageId, StringComparison.Ordinal));
+        if (record is null)
+        {
+            record = new WorkerMessageRecord
+            {
+                Id = messageId,
+                Role = "assistant",
+                Kind = "tool",
+                Text = call.Title ?? call.ToolName ?? "",
+            };
+            spectator.Messages.Add(record);
+        }
+        if (call.Title is { Length: > 0 } title) record.Label = title;
+        if (call.Kind is { Length: > 0 } kind) record.ToolKind = kind;
+        if (call.Status is { Length: > 0 } status) record.Status = status;
+        if (ToolPath.Of(call.Raw) is { Length: > 0 } path) record.Path = path;
+        if (call.InputJson is { Length: > 0 } input) record.Detail = input;
     }
 
     /// <summary>
@@ -1564,6 +1647,10 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
     private static void ApplyTool(Slot slot, string? localId, GrokToolCall call, bool isUpdate)
     {
         var key = call.ToolCallId is { Length: > 0 } id ? id : "m" + (slot.Messages.Count + 1);
+        // 合并帧供会话流投影使用：首帧的 rawInput 与末帧的 content / title / status 在同一条上。
+        slot.ToolCalls[key] = slot.ToolCalls.TryGetValue(key, out var previousCall)
+            ? GrokToolCallMerge.Combine(previousCall, call)
+            : call;
         if (!slot.ToolRecords.TryGetValue(key, out var record))
         {
             record = new WorkerMessageRecord
