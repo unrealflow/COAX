@@ -151,7 +151,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
     /// <summary>可选 profile（探测 + coax-terminal.json 配置）。首次访问才探测本机 shell。</summary>
     public IReadOnlyList<TerminalProfileConfig> TerminalProfileChoices => ProfileCatalog.All;
 
-    public string DefaultTerminalProfileName => ProfileCatalog.Default?.Name ?? "默认";
+    public string DefaultTerminalProfileName => ProfileCatalog.Default?.Name ?? "Default";
 
     /// <summary>进程里的终端页签序号（恢复存档时按已用 id 继续往后取）。</summary>
     public int TerminalSeqValue => TerminalSeq;
@@ -185,7 +185,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         string? tabIcon = null)
     {
         TerminalSeq++;
-        var name = string.IsNullOrWhiteSpace(title) ? "终端 " + TerminalSeq : title.Trim();
+        var name = string.IsNullOrWhiteSpace(title) ? "Terminal " + TerminalSeq : title.Trim();
         var picked = profile ?? ProfileCatalog.Default;
         var id = string.IsNullOrWhiteSpace(tabId) ? "term-" + TerminalSeq : tabId.Trim();
         // 存档 id 形如 term-N：序号继续往后取，避免新页签撞上恢复出来的 id。
@@ -263,8 +263,8 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         {
             PendingCloseTerminalId = row.Id;
             PendingCloseTerminalText = busy
-                ? $"「{row.Title}」有命令正在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。"
-                : $"「{row.Title}」仍在运行，关闭会结束该终端进程（pid {row.Terminal.ChildPid}）。";
+                ? $"\"{row.Title}\" has a command running; closing will end the terminal process (pid {row.Terminal.ChildPid})."
+                : $"\"{row.Title}\" is still running; closing will end the terminal process (pid {row.Terminal.ChildPid}).";
             return;
         }
         ForceCloseTerminalTab(row);
@@ -568,9 +568,9 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
             var latest = AgentTerminals.Entries.FirstOrDefault();
             if (running > 0)
                 return latest is null
-                    ? $"{running} 个 agent 命令运行中"
-                    : $"{running} 个 agent 命令运行中 · 最近 {latest.EntryName}";
-            return $"agent 运行记录（{AgentTerminals.Count}）";
+                    ? $"{running} agent commands running"
+                    : $"{running} agent commands running · latest {latest.EntryName}";
+            return $"Agent runs ({AgentTerminals.Count})";
         }
     }
 

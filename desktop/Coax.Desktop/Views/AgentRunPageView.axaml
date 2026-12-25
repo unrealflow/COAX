@@ -41,7 +41,7 @@
                      IsVisible="{Binding HasUsage}" VerticalAlignment="Center"
                      TextTrimming="CharacterEllipsis" />
 
-          <Button Grid.Column="4" Classes="agentTermClear" Content="清除已完成"
+          <Button Grid.Column="4" Classes="agentTermClear" Content="Clear Completed"
                   Command="{Binding ClearCompletedCommand}" VerticalAlignment="Center" />
         </Grid>
       </Border>
@@ -78,7 +78,7 @@
                                  Classes.ok="{Binding IsOk}" Classes.aborted="{Binding IsAborted}"
                                  Classes.failed="{Binding IsFailed}" Classes.timedout="{Binding IsTimedOut}"
                                  Text="{Binding StateText}" VerticalAlignment="Center" />
-                      <Button Grid.Column="3" Classes="agentTermStop" Content="停止"
+                      <Button Grid.Column="3" Classes="agentTermStop" Content="Stop"
                               IsVisible="{Binding IsRunning}" IsEnabled="{Binding CanStop}"
                               Command="{Binding $parent[UserControl].((vm:AgentRunPageViewModel)DataContext).StopTurnCommand}"
                               CommandParameter="{Binding}" />

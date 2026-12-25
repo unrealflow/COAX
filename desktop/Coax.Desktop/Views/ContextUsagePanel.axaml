@@ -11,57 +11,57 @@
 
     <StackPanel IsVisible="{Binding Snapshot.HasTurn}">
       <Border Classes="contextSep" />
-      <TextBlock Classes="contextBlock" Text="回合用量" />
+      <TextBlock Classes="contextBlock" Text="Turn usage" />
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowModel}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="模型" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Model" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.ModelText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowTurnCache}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="Cache 命中率" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Cache hit rate" />
         <TextBlock Grid.Column="1" Classes="contextValue strong" Text="{Binding Snapshot.TurnCacheText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowTurnInput}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="输入 tokens" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Input tokens" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.TurnInputText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowTurnOutput}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="输出 tokens" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Output tokens" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.TurnOutputText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowTurnReasoning}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="推理 tokens" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Reasoning tokens" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.TurnReasoningText}" />
       </Grid>
     </StackPanel>
 
     <StackPanel IsVisible="{Binding Snapshot.HasSession}">
       <Border Classes="contextSep" />
-      <TextBlock Classes="contextBlock" Text="会话累计" />
+      <TextBlock Classes="contextBlock" Text="Session total" />
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowSessionCache}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="Cache 命中率" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Cache hit rate" />
         <TextBlock Grid.Column="1" Classes="contextValue strong" Text="{Binding Snapshot.SessionCacheText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowSessionTotal}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="总 tokens" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Total tokens" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.SessionTotalText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowSessionCacheCreation}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="缓存创建 tokens" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Cache creation tokens" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.SessionCacheCreationText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowSessionTurns}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="轮次" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Turns" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.SessionTurnsText}" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" Classes="contextRow" IsVisible="{Binding Snapshot.ShowSessionCalls}">
-        <TextBlock Grid.Column="0" Classes="contextKey" Text="模型调用" />
+        <TextBlock Grid.Column="0" Classes="contextKey" Text="Model calls" />
         <TextBlock Grid.Column="1" Classes="contextValue" Text="{Binding Snapshot.SessionCallsText}" />
       </Grid>
     </StackPanel>
 
     <StackPanel IsVisible="{Binding Snapshot.HasModels}">
       <Border Classes="contextSep" />
-      <TextBlock Classes="contextBlock" Text="按模型" />
+      <TextBlock Classes="contextBlock" Text="By model" />
       <ItemsControl ItemsSource="{Binding Snapshot.Models}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>

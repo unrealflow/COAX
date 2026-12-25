@@ -906,7 +906,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             for (var i = 0; i < buttons.Count; i++)
             {
                 var layout = buttons[i];
-                list.Add(new VirtualButton(i, layout.Kind == BlockKind.Json ? "复制 JSON" : "复制代码"));
+                list.Add(new VirtualButton(i, layout.Kind == BlockKind.Json ? "Copy JSON" : "Copy code"));
             }
             return list;
         }
@@ -2346,7 +2346,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         layout.BodyHeight = bodyHeight;
         layout.HMax = Math.Max(0, body.WidthIncludingTrailingWhitespace + 24 - width);
         layout.CopyText = block.Code;
-        layout.CopyLabel = "复制";
+        layout.CopyLabel = "Copy";
         var codeItem = new TextItem(block, body, EntryOf(block)) { X = 12, Y = layout.BodyY };
         layout.Items.Add(codeItem);
         var label = block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE";
@@ -2574,13 +2574,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         layout.BodyHeight = Math.Min(body.Height + 16, JsonBodyMaxHeight);
         layout.VMax = Math.Max(0, body.Height + 16 - JsonBodyMaxHeight);
         var tail = block.Truncated
-            ? BuildTextLayout(BuildModel([MdInline.TextRun("已截断：只渲染能解析的前缀，完整内容见「查看全文」", MdInlineStyle.ImageAlt)]),
+            ? BuildTextLayout(BuildModel([MdInline.TextRun("Truncated: only the parseable prefix is rendered; see View full text for the full content", MdInlineStyle.ImageAlt)]),
                 Math.Max(1, width - 20), 11, NormalTypeface(), double.NaN, TextWrapping.Wrap, _style.Muted)
             : null;
         layout.JsonTail = tail;
         layout.Height = 2 + 26 + layout.BodyHeight + (tail?.Height ?? 0) + (tail is null ? 0 : 6);
         layout.CopyText = block.Json;
-        layout.CopyLabel = "复制";
+        layout.CopyLabel = "Copy";
         layout.JsonHeaderTitle = BuildTextLayout(BuildModel([MdInline.TextRun("JSON")]), width, 10, NormalTypeface(),
             double.NaN, TextWrapping.NoWrap, _style.Muted);
         layout.JsonHeaderMeta = BuildTextLayout(BuildModel([MdInline.TextRun(JsonText.Describe(block.Json), MdInlineStyle.ImageAlt)]),
@@ -3424,9 +3424,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (ContextMenu is null)
         {
             ContextMenu = new ContextMenu();
-            var copy = new MenuItem { Header = "复制" };
+            var copy = new MenuItem { Header = "Copy" };
             copy.Click += (_, _) => _ = CopySelectionToClipboardAsync();
-            var selectAll = new MenuItem { Header = "全选" };
+            var selectAll = new MenuItem { Header = "Select all" };
             selectAll.Click += (_, _) => SelectAll();
             ContextMenu.Items.Add(copy);
             ContextMenu.Items.Add(selectAll);
@@ -4008,12 +4008,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         if (layout.CopyText.Length == 0)
         {
-            layout.Feedback = "复制失败";
+            layout.Feedback = "Copy failed";
             InvalidateVisual();
             return;
         }
         // 与菜单复制同一条重试链路：占用 / 未挂载时直接给出可见失败。
-        layout.Feedback = await UiDefaults.CopyPaste.TrySetTextAsync(layout.CopyText) ? "已复制" : "复制失败";
+        layout.Feedback = await UiDefaults.CopyPaste.TrySetTextAsync(layout.CopyText) ? "Copied" : "Copy failed";
         InvalidateVisual();
     }
 
@@ -4168,7 +4168,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private double CopyButtonWidth()
     {
         if (_copyButtonWidth >= 0) return _copyButtonWidth;
-        _copyButtonWidth = Math.Max(56, TextWidth("复制失败", 11, FontWeight.Normal) + 18);
+        _copyButtonWidth = Math.Max(56, TextWidth("Copy failed", 11, FontWeight.Normal) + 18);
         return _copyButtonWidth;
     }
 

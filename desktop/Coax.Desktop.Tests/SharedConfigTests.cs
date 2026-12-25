@@ -74,7 +74,7 @@ public sealed class SharedConfigTests : IDisposable
         Assert.False(config.Save());
         Assert.NotNull(config.LastSaveError);
         Assert.Contains(config.QuarantinedPath!, config.LastSaveError!);
-        Assert.Contains("隔离", config.SaveFailureText);
+        Assert.Contains("quarantined", config.SaveFailureText);
         Assert.Equal(revisionBefore, SharedConfig.Revision);
         Assert.False(File.Exists(path));
         Assert.Equal("{\"sentinel\":true}", File.ReadAllText(bakPath));
@@ -187,7 +187,7 @@ public sealed class SharedConfigTests : IDisposable
                    FileShare.None))
         {
             Assert.False(config.Save());
-            Assert.Contains("锁超时", config.LastSaveError!);
+            Assert.Contains("Timed out acquiring the config write lock", config.LastSaveError!);
         }
         Assert.False(File.Exists(path));
         Assert.True(config.Save());
@@ -298,7 +298,7 @@ public sealed class SharedConfigTests : IDisposable
         var writer = SharedConfig.Agents;
         writer.Set(JsonValue.Create("v"), "demo", "value");
         Assert.False(writer.Save());
-        Assert.Contains("写入失败", writer.SaveFailureText);
+        Assert.Contains("Write failed", writer.SaveFailureText);
         // 写盘失败不改缓存：读者仍看到缓存里的空根。
         Assert.Null(SharedConfig.AgentsReadOnly.GetString("demo", "value"));
     }
@@ -360,7 +360,7 @@ public sealed class SharedConfigTests : IDisposable
         Assert.True(File.Exists(first.QuarantinedPath!));
         first.Set(JsonValue.Create("x"), "demo", "value");
         Assert.False(first.Save());
-        Assert.Contains("损坏", first.SaveFailureText);
+        Assert.Contains("corrupt", first.SaveFailureText);
 
         // 隔离被占住（原文件无法改名）：第二次读不得命中「空根 + isCorrupt:false」的缓存。
         File.WriteAllText(autoPath, "not json");

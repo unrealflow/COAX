@@ -543,7 +543,7 @@ public partial class TerminalViewModel : ObservableObject
         _host.Exited += code => _post(() =>
         {
             Running = false;
-            StatusText = $"进程已退出（代码 {code}）";
+            StatusText = $"Process exited (code {code})";
             FlushOutput();
         });
     }
@@ -637,7 +637,7 @@ public partial class TerminalViewModel : ObservableObject
             var record = LatestCommand;
             if (record is null || record.ExitCode is null or 0) return "";
             var command = Services.GraphemeTruncation.Truncate(record.Command, 90);
-            return "命令失败（exit " + record.ExitCode + "）：" + command;
+            return "Command failed (exit " + record.ExitCode + "): " + command;
         }
     }
 
@@ -707,7 +707,7 @@ public partial class TerminalViewModel : ObservableObject
     public bool ShellIntegrationOn => _history is not null;
 
     [ObservableProperty]
-    private string _statusText = "未启动";
+    private string _statusText = "Not started";
 
     public string ShellText => ShellNameText + (Running ? " ●" : "");
 
@@ -737,14 +737,14 @@ public partial class TerminalViewModel : ObservableObject
             var options = BuildStartOptions(shellOverride);
             _host.Start(options);
             Running = true;
-            StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
+            StatusText = TrustNotice is null ? "Connected (ConPTY)" : "Restricted mode: fell back to the default shell";
             if (TrustNotice is not null && !ControlMode) QueueOutput("\u001b[33m" + TrustNotice + "\u001b[0m\r\n");
             OnPropertyChanged(nameof(ShellText));
             OnPropertyChanged(nameof(TrustNotice));
         }
         catch (Exception ex)
         {
-            StatusText = "启动失败: " + ex.Message;
+            StatusText = "Start failed: " + ex.Message;
         }
     }
 
@@ -765,7 +765,7 @@ public partial class TerminalViewModel : ObservableObject
             var options = BuildStartOptions(shellOverride);
             ControlMode = true;
             Running = true;
-            StatusText = TrustNotice is null ? "已连接（ConPTY）" : "受限模式：已退回默认 shell";
+            StatusText = TrustNotice is null ? "Connected (ConPTY)" : "Restricted mode: fell back to the default shell";
             OnPropertyChanged(nameof(ShellText));
             OnPropertyChanged(nameof(TrustNotice));
             if (_sessionId.Length > 0)
@@ -784,7 +784,7 @@ public partial class TerminalViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            StatusText = "启动失败: " + ex.Message;
+            StatusText = "Start failed: " + ex.Message;
             return null;
         }
     }
@@ -820,7 +820,7 @@ public partial class TerminalViewModel : ObservableObject
     /// <summary>页签 profile（新建终端时选择；null = 默认探测结果）。</summary>
     public TerminalProfileConfig? Profile => _profile;
 
-    public string ProfileName => _profile?.Name ?? "默认";
+    public string ProfileName => _profile?.Name ?? "Default";
 
     [RelayCommand]
     private void Send()
@@ -1000,7 +1000,7 @@ public partial class TerminalViewModel : ObservableObject
         if (ControlMode)
         {
             // 控件模式：屏幕缓冲在控件里，旧一代 conpty 退出后由面板重新 attach（§6.5 实施约束 2）。
-            StatusText = "正在重启终端…";
+            StatusText = "Restarting terminal…";
             ControlRestartSignals++;
             ControlRestartRequested?.Invoke();
             return;
@@ -1031,7 +1031,7 @@ public partial class TerminalViewModel : ObservableObject
         _controlConnection = null;
         _hiddenTimer?.Stop();
         _hiddenDirty = false;
-        StatusText = "已分离（进程保留，重新打开可接回）";
+        StatusText = "Detached (the process keeps running; reopen to reconnect)";
     }
 
     public void Shutdown()
@@ -1660,7 +1660,7 @@ public partial class TerminalViewModel : ObservableObject
     {
         if (lines.Count == 0) return;
         var sb = new StringBuilder(lines.Count * 60 + 96);
-        sb.Append("\u001b[2m── 上次会话输出（文本恢复，共 ").Append(lines.Count).Append(" 行）──\u001b[0m\r\n");
+        sb.Append("\u001b[2m── Previous session output (text restore, ").Append(lines.Count).Append(" lines) ──\u001b[0m\r\n");
         foreach (var line in lines)
         {
             sb.Append(line);
@@ -1855,7 +1855,7 @@ public partial class TerminalViewModel : ObservableObject
             // 控件模式：命中由控件缓冲算，MatchCount 记命中格数，MatchCursor 记当前序号（1 基）。
             MatchCount = query.Length == 0 ? 0 : controlSearch(query, SearchCaseSensitive);
             MatchCursor = MatchCount == 0 ? 0 : Math.Clamp(Math.Max(MatchCursor, 1), 1, MatchCount);
-            SearchSummary = query.Length == 0 ? "" : $"{MatchCount} 处命中（控件缓冲）";
+            SearchSummary = query.Length == 0 ? "" : $"{MatchCount} matches (control buffer)";
             return;
         }
         var hits = 0;
@@ -1876,7 +1876,7 @@ public partial class TerminalViewModel : ObservableObject
         }
         MatchCount = rows;
         MatchCursor = rows == 0 ? 0 : Math.Min(Math.Max(MatchCursor, 1), rows);
-        SearchSummary = regexError ?? (query.Length == 0 ? "" : $"{hits} 处 / {rows} 行");
+        SearchSummary = regexError ?? (query.Length == 0 ? "" : $"{hits} matches / {rows} rows");
     }
 
     /// <summary>跳到下/上一个命中行；返回行号，-1 表示无命中。</summary>

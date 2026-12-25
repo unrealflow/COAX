@@ -270,7 +270,7 @@ public sealed class SuperagentSession
             await _ui.InvokeAsync(() =>
             {
                 // 回合槽已在入口用 TryBeginTurn 原子占用；这里只同步 UI 状态，不再写 Busy。
-                _runtime.StatusPill = "运行中";
+                _runtime.StatusPill = "Running";
                 _runtime.StatusText = "Super agent · " + ModelName;
                 _runtime.StatusState = "running";
                 // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
@@ -294,7 +294,7 @@ public sealed class SuperagentSession
                 var replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
                 if (await ShouldCompactBeforeSendAsync(replay))
                 {
-                    await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · 正在压缩上下文…");
+                    await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · Compacting context…");
                     await CompactAsync(manual: false, ct, expectedEpoch: conversation);
                     replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
                 }
@@ -435,22 +435,22 @@ public sealed class SuperagentSession
                     _runtime.EndTurn(slotToken);
                     if (!started)
                     {
-                        _runtime.StatusPill = "就绪";
+                        _runtime.StatusPill = "Ready";
                         _runtime.StatusText = modelUnavailable
                             ? "Super agent 模型未配置"
-                            : (Available ? "Super agent · " + ModelName : "Super agent · 模型未配置");
+                            : (Available ? "Super agent · " + ModelName : "Super agent · Model not configured");
                         _runtime.StatusState = "ready";
                     }
                     else if (failure is null)
                     {
-                        _runtime.StatusPill = "就绪";
-                        _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · 模型未配置";
+                        _runtime.StatusPill = "Ready";
+                        _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · Model not configured";
                         _runtime.StatusState = "ready";
                     }
                     else
                     {
-                        _runtime.StatusPill = "错误";
-                        _runtime.StatusText = "Super agent · 回合失败";
+                        _runtime.StatusPill = "Error";
+                        _runtime.StatusText = "Super agent · Turn failed";
                         _runtime.StatusState = "error";
                     }
                 });
@@ -561,8 +561,8 @@ public sealed class SuperagentSession
             _runtime.PendingImages.Clear();
             _runtime.TurnUsage = null;
             _runtime.UsageText = "";
-            _runtime.StatusPill = "就绪";
-            _runtime.StatusText = Available ? "Super agent · 全局会话" : "Super agent · 模型未配置";
+            _runtime.StatusPill = "Ready";
+            _runtime.StatusText = Available ? "Super agent · Global session" : "Super agent · Model not configured";
             _runtime.StatusState = "ready";
         });
 
@@ -1065,8 +1065,8 @@ public sealed class SuperagentSession
         }
         while (compactionIndex < _compactions.Count)
             AddCompactionRow(_compactions[compactionIndex++]);
-        _runtime.StatusPill = "就绪";
-        _runtime.StatusText = _configured ? "Super agent · 全局会话" : "Super agent · 模型未配置";
+        _runtime.StatusPill = "Ready";
+        _runtime.StatusText = _configured ? "Super agent · Global session" : "Super agent · Model not configured";
         _runtime.StatusState = "ready";
 
         // 恢复后输入栏环 / hover 面板显示最后一回合 + 保留回合的会话累计。
@@ -1436,7 +1436,7 @@ public sealed class SuperagentSession
                     new CompactionRow(
                         created.TokensBefore, created.TokensAfter, created.ElapsedMs,
                         pending: false, summary: created.Summary));
-                _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · 模型未配置";
+                _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · Model not configured";
                 _changed?.Invoke();
                 return created;
             }).ConfigureAwait(false);

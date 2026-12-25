@@ -214,7 +214,7 @@ public sealed class SuperagentCapabilityTests : IDisposable
         Assert.Equal("pending", data["status"]!.GetValue<string>());
         var check = Assert.Single(data["checks"]!.AsArray());
         Assert.False(check!["ok"]!.GetValue<bool>());
-        Assert.Contains("未命中", check["detail"]!.GetValue<string>());
+        Assert.Contains("not found", check["detail"]!.GetValue<string>());
         Assert.Equal(TodoStatus.Pending, store.Get(item.Id)!.Status);
         Assert.DoesNotContain(store.RecentEventsFor(item.Id, 40), record => record.Kind == "todo.completed");
     }

@@ -55,7 +55,7 @@ public sealed partial class DiffAnnotation : ObservableObject
 
     public bool HasBody => !string.IsNullOrWhiteSpace(Body);
 
-    public string RangeText => StartLine == EndLine ? $"第 {StartLine} 行" : $"第 {StartLine}–{EndLine} 行";
+    public string RangeText => StartLine == EndLine ? $"Line {StartLine}" : $"Lines {StartLine}–{EndLine}";
 
     public string PromptLine => $"- {RangeText}：{(HasBody ? Body.Trim() : "请检查这里的改动")}";
 

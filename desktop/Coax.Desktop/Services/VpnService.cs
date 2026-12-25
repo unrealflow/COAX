@@ -38,7 +38,7 @@ public sealed class VpnService : IAsyncDisposable
     private const string ConfigMarker = "Coax VPN runtime";
 
     private const string ConfigHeader =
-        "# Coax VPN runtime — managed; do not set system proxy / TUN（节点来自订阅正文，运行时键由 agents.json 的 vpn 块覆盖）";
+        "# Coax VPN runtime — managed; do not set system proxy / TUN(nodes come from the subscription; runtime keys are overridden by the vpn block in agents.json)";
 
     private static readonly string[] SelectorTypes = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"];
 
@@ -79,8 +79,8 @@ public sealed class VpnService : IAsyncDisposable
         _dataDir = string.IsNullOrWhiteSpace(dataDir) ? Path.Combine(HomeDir, ".chatacp", "vpn") : dataDir!;
         var cfg = ReadConfig();
         _status = Build(cfg, false, null, cfg.Mode, null);
-        AppendLog($"数据目录 {_dataDir}（enabled={cfg.Enabled} autoStart={cfg.AutoStart} " +
-                  $"mixed-port={cfg.MixedPort} core={(ResolveCore() ?? "缺失")}）");
+        AppendLog($"Data directory {_dataDir} (enabled={cfg.Enabled} autoStart={cfg.AutoStart} " +
+                  $"mixed-port={cfg.MixedPort} core={(ResolveCore() ?? "missing")})");
     }
 
     /// <summary>
@@ -98,7 +98,7 @@ public sealed class VpnService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _log?.Invoke("VPN 延迟启动失败：" + ex.Message);
+            _log?.Invoke("VPN delayed start failed: " + ex.Message);
         }
     }
 
@@ -110,11 +110,11 @@ public sealed class VpnService : IAsyncDisposable
             var error = _status.Error;
             if (_status.Running)
             {
-                var text = $"VPN 运行中 mixed={_status.MixedPort ?? "?"} 节点={_currentNode ?? "?"}";
+                var text = $"VPN running mixed={_status.MixedPort ?? "?"} node={_currentNode ?? "?"}";
                 return error is null ? text : $"{text} · {error}";
             }
-            if (!_status.Enabled) return error is null ? "VPN 未启用" : $"VPN 未启用 · {error}";
-            return error is null ? "VPN 已启用（未运行）" : $"VPN 未运行 · {error}";
+            if (!_status.Enabled) return error is null ? "VPN disabled" : $"VPN disabled · {error}";
+            return error is null ? "VPN enabled (not running)" : $"VPN not running · {error}";
         }
     }
 
@@ -279,7 +279,7 @@ public sealed class VpnService : IAsyncDisposable
         var core = ResolveCore();
         if (core is null)
         {
-            AppendLog($"缺少 mihomo 内核（{BinCorePath} / {KindCorePath}），先在面板里下载核心");
+            AppendLog($"Missing the mihomo core ({BinCorePath} / {KindCorePath}); download it from the panel");
             SetStatus(Build(cfg, false, null, _status.Mode, "need-core"));
             return _status;
         }
@@ -300,7 +300,7 @@ public sealed class VpnService : IAsyncDisposable
             proc.Exited += (_, _) => OnProcessExited();
             if (!proc.Start())
             {
-                AppendLog("mihomo 启动失败");
+                AppendLog("mihomo failed to start");
                 proc.Dispose();
                 SetStatus(Build(cfg, false, null, _status.Mode, "core-start-failed"));
                 return _status;
@@ -330,7 +330,7 @@ public sealed class VpnService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            AppendLog($"启动失败：{ex.GetType().Name} {ex.Message}");
+            AppendLog($"Start failed: {ex.GetType().Name} {ex.Message}");
             SetStatus(Build(cfg, false, null, _status.Mode, "core-start-failed"));
         }
         return _status;
@@ -354,12 +354,12 @@ public sealed class VpnService : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                AppendLog($"停止进程失败：{ex.Message}");
+                AppendLog($"Failed to stop the process: {ex.Message}");
             }
             proc.Dispose();
         }
         _currentNode = null;
-        AppendLog("已停止 mihomo");
+        AppendLog("mihomo stopped");
         SetStatus(Build(cfg, false, null, _status.Mode, null));
         return Task.CompletedTask;
     }
@@ -382,7 +382,7 @@ public sealed class VpnService : IAsyncDisposable
         var url = (cfg.SubscriptionUrl ?? "").Trim();
         if (url.Length == 0)
         {
-            AppendLog("未配置 subscriptionUrl");
+            AppendLog("subscriptionUrl is not configured");
             SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "need-subscription"));
             return _status;
         }
@@ -396,7 +396,7 @@ public sealed class VpnService : IAsyncDisposable
             var text = NormalizeSubscription(body);
             if (text.Length < 32 || !text.Contains("proxies", StringComparison.OrdinalIgnoreCase))
             {
-                AppendLog($"订阅内容不含 proxies 段（{text.Length} 字符），已丢弃");
+                AppendLog($"The subscription has no proxies section ({text.Length} chars); discarded");
                 SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "subscription-invalid"));
                 return _status;
             }
@@ -407,13 +407,13 @@ public sealed class VpnService : IAsyncDisposable
             await File.WriteAllTextAsync(Path.Combine(SubsDir, stamp + ".yaml"), text, utf8, ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(LatestSubPath, text, utf8, ct).ConfigureAwait(false);
             WriteConfig(cfg, text);
-            AppendLog($"订阅已更新（约 {CountProxies(text)} 个节点）→ {RawSubPath}，来源 {Redact(url)}");
+            AppendLog($"Subscription updated (~{CountProxies(text)} nodes) → {RawSubPath}, source {Redact(url)}");
             SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, null));
         }
         catch (Exception ex)
         {
             // 异常消息里可能带上完整订阅地址（含 token）：先脱敏再记
-            AppendLog($"订阅更新失败：{ex.GetType().Name} {Redact(ex.Message)}");
+            AppendLog($"Subscription update failed: {ex.GetType().Name} {Redact(ex.Message)}");
             SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "subscription-failed"));
         }
         return _status;
@@ -437,7 +437,7 @@ public sealed class VpnService : IAsyncDisposable
             return _status;
         }
 
-        AppendLog($"核心已写入 {target}（{result.Size / 1024 / 1024} MB）");
+        AppendLog($"Core written to {target} ({result.Size / 1024 / 1024} MB)");
         SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, null));
         return _status;
     }
@@ -458,17 +458,17 @@ public sealed class VpnService : IAsyncDisposable
         var link = (url ?? "").Trim();
         if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
         {
-            log?.Invoke("核心下载地址必须为 https URL");
+            log?.Invoke("The core download URL must be https");
             return new CoreDownloadResult("core-url-invalid", 0);
         }
         if (!IsAllowedCoreHost(uri.Host, allowedHosts))
         {
-            log?.Invoke($"核心下载主机 {uri.Host} 不在 vpn.coreAllowedHosts 白名单内，已拒绝");
+            log?.Invoke($"Core download host {uri.Host} is not in vpn.coreAllowedHosts; rejected");
             return new CoreDownloadResult("core-host-not-allowed", 0);
         }
         if (!IsValidSha256(expectedSha256, out var expected))
         {
-            log?.Invoke("未配置有效的 vpn.coreSha256（64 位十六进制），已拒绝下载核心");
+            log?.Invoke("No valid vpn.coreSha256 (64 hex characters); the core download was rejected");
             return new CoreDownloadResult("core-hash-missing", 0);
         }
 
@@ -505,13 +505,13 @@ public sealed class VpnService : IAsyncDisposable
             if (size < MinCoreBytes)
             {
                 TryDelete(tmp);
-                log?.Invoke($"核心文件仅 {size} 字节，视为下载失败");
+                log?.Invoke($"The core file is only {size} bytes; treating it as a failed download");
                 return new CoreDownloadResult("core-download-invalid", size);
             }
             if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
             {
                 TryDelete(tmp);
-                log?.Invoke($"核心文件 SHA-256 不匹配（期望 {expected}，实际 {actual}），已删除下载文件");
+                log?.Invoke($"Core SHA-256 mismatch (expected {expected}, got {actual}); the download was deleted");
                 return new CoreDownloadResult("core-hash-mismatch", size);
             }
 
@@ -522,7 +522,7 @@ public sealed class VpnService : IAsyncDisposable
         {
             TryDelete(tmp);
             // 运行中的 mihomo.exe 被占用时 Move 会失败：提示先停止再更新内核
-            log?.Invoke($"核心下载失败：{ex.GetType().Name} {ex.Message}");
+            log?.Invoke($"Core download failed: {ex.GetType().Name} {ex.Message}");
             return new CoreDownloadResult("core-download-failed", 0);
         }
         finally
@@ -607,7 +607,7 @@ public sealed class VpnService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            AppendLog($"读取代理组失败：{ex.GetType().Name} {ex.Message}");
+            AppendLog($"Failed to read proxy groups: {ex.GetType().Name} {ex.Message}");
             return [];
         }
     }
@@ -621,7 +621,7 @@ public sealed class VpnService : IAsyncDisposable
         {
             var api = NewApi(cfg);
             var ok = await api.SelectProxyAsync(group, proxy, ct).ConfigureAwait(false);
-            AppendLog(ok ? $"切换 {group} → {proxy}" : $"切换失败 {group} → {proxy}");
+            AppendLog(ok ? $"Switched {group} → {proxy}" : $"Switch failed {group} → {proxy}");
             if (!ok)
             {
                 SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "select-failed"));
@@ -634,7 +634,7 @@ public sealed class VpnService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            AppendLog($"切换失败：{ex.GetType().Name} {ex.Message}");
+            AppendLog($"Switch failed: {ex.GetType().Name} {ex.Message}");
             SetStatus(Build(cfg, IsRunning(), TryPid(_proc), _status.Mode, "select-failed"));
             return false;
         }
@@ -682,16 +682,16 @@ public sealed class VpnService : IAsyncDisposable
     {
         if (!cfg.Enabled || !cfg.AutoStart)
         {
-            if (cfg.Enabled && !cfg.AutoStart) AppendLog("autoStart 未开，等待手动启动");
+            if (cfg.Enabled && !cfg.AutoStart) AppendLog("autoStart is off; waiting for a manual start");
             return;
         }
         if (ResolveCore() is null)
         {
-            AppendLog("autoStart 已开但缺核心，跳过自动启动");
+            AppendLog("autoStart is on but the core is missing; skipping auto start");
             return;
         }
         try { await StartAsync().ConfigureAwait(false); }
-        catch (Exception ex) { AppendLog($"autoStart 失败：{ex.GetType().Name} {ex.Message}"); }
+        catch (Exception ex) { AppendLog($"autoStart failed: {ex.GetType().Name} {ex.Message}"); }
     }
 
     private async Task<IReadOnlyList<VpnProxyGroup>> FetchGroupsAsync(MihomoApi api, CancellationToken ct)
@@ -757,7 +757,7 @@ public sealed class VpnService : IAsyncDisposable
             var head = File.ReadLines(ConfigPath).FirstOrDefault() ?? "";
             if (head.Contains(ConfigMarker, StringComparison.Ordinal)) return;
             File.Copy(ConfigPath, ConfigPath + ".bak", overwrite: true);
-            AppendLog($"原 config.yaml 非本应用生成，已备份到 {Path.GetFileName(ConfigPath)}.bak");
+            AppendLog($"Existing config.yaml was created by another app; backed up to {Path.GetFileName(ConfigPath)}.bak");
         }
         catch
         {
@@ -931,7 +931,7 @@ public sealed class VpnService : IAsyncDisposable
         }
         catch
         {
-            return "(已脱敏)";
+            return "(redacted)";
         }
     }
 
@@ -960,7 +960,7 @@ public sealed class VpnService : IAsyncDisposable
     {
         if (_disposed) return;
         try { await UpdateSubscriptionAsync().ConfigureAwait(false); }
-        catch (Exception ex) { AppendLog($"定时刷新订阅失败：{ex.GetType().Name} {ex.Message}"); }
+        catch (Exception ex) { AppendLog($"Scheduled subscription refresh failed: {ex.GetType().Name} {ex.Message}"); }
     }
 
     private bool IsRunning() => _proc is { HasExited: false };
@@ -1010,7 +1010,7 @@ public sealed class VpnService : IAsyncDisposable
     private void OnProcessExited()
     {
         if (_disposed) return;
-        AppendLog("mihomo 进程已退出");
+        AppendLog("mihomo process exited");
         SetStatus(Build(ReadConfig(), false, null, _status.Mode, _status.Error));
     }
 

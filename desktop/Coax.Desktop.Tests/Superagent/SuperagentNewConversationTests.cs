@@ -65,7 +65,7 @@ public sealed class SuperagentNewConversationTests : IDisposable
         Assert.Null(session.LastUserText);
         Assert.Null(runtime.TurnUsage);
         Assert.Equal("", runtime.DraftText);
-        Assert.Equal("就绪", runtime.StatusPill);
+        Assert.Equal("Ready", runtime.StatusPill);
         Assert.Empty(store.LoadTurns());
 
         // 重启后不得把上一段对话恢复回来。

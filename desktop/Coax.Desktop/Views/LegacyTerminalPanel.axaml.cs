@@ -815,7 +815,7 @@ public partial class LegacyTerminalPanel : UserControl
         {
             flyout.Items.Add(new MenuItem
             {
-                Header = "暂无命令历史（需在设置里开启「终端命令历史」）",
+                Header = "No command history yet (enable Terminal command history in Settings)",
                 IsEnabled = false,
             });
         }

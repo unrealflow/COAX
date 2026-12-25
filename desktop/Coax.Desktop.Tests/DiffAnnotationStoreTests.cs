@@ -26,9 +26,9 @@ public sealed class DiffAnnotationStoreTests
         if (prompt.IndexOf("@src/a.cs", System.StringComparison.Ordinal) >
             prompt.IndexOf("@src/b.cs", System.StringComparison.Ordinal))
             Assert.Fail("同文件条目应归组在相邻位置，文件顺序按首次出现");
-        Assert.Contains("第 12–13 行：判空", prompt);
-        Assert.Contains("第 40 行：请检查这里的改动", prompt);
-        Assert.Contains("第 7 行：命名", prompt);
+        Assert.Contains("Lines 12–13：判空", prompt);
+        Assert.Contains("Line 40：请检查这里的改动", prompt);
+        Assert.Contains("Line 7：命名", prompt);
     }
 
     [Fact]

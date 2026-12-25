@@ -39,14 +39,14 @@ public sealed class CronExpression
         error = null;
         if (string.IsNullOrWhiteSpace(text))
         {
-            error = "cron 表达式为空";
+            error = "The cron expression is empty";
             return false;
         }
 
         var parts = text.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 5)
         {
-            error = $"需要 5 段（分 时 日 月 周），实际 {parts.Length} 段";
+            error = $"Expected 5 fields (minute hour day month weekday), got {parts.Length}";
             return false;
         }
 
@@ -142,7 +142,7 @@ public sealed class CronExpression
             var item = raw.Trim();
             if (item.Length == 0)
             {
-                error = $"出现空的分段：{field}";
+                error = $"Empty field: {field}";
                 return false;
             }
 
@@ -153,7 +153,7 @@ public sealed class CronExpression
             {
                 if (!int.TryParse(item[(slash + 1)..], out step) || step <= 0)
                 {
-                    error = $"步长无效：{item}";
+                    error = $"Invalid step: {item}";
                     return false;
                 }
                 body = item[..slash];
@@ -172,12 +172,12 @@ public sealed class CronExpression
                 {
                     if (!int.TryParse(body[..dash], out from) || !int.TryParse(body[(dash + 1)..], out to))
                     {
-                        error = $"无法解析范围：{item}";
+                        error = $"Cannot parse the range: {item}";
                         return false;
                     }
                     if (from > to)
                     {
-                        error = $"范围起点大于终点：{item}";
+                        error = $"Range start is after its end: {item}";
                         return false;
                     }
                 }
@@ -185,7 +185,7 @@ public sealed class CronExpression
                 {
                     if (!int.TryParse(body, out from))
                     {
-                        error = $"无法解析：{item}";
+                        error = $"Cannot parse: {item}";
                         return false;
                     }
                     to = from;
@@ -194,7 +194,7 @@ public sealed class CronExpression
 
             if (from < min || to > max)
             {
-                error = $"超出取值范围 [{min},{max}]：{item}";
+                error = $"Out of range [{min},{max}]: {item}";
                 return false;
             }
 

@@ -23,7 +23,7 @@ public partial class MainWindowViewModel
     // ── 控制层的载入钩子：换会话编排在 SessionController.LoadAsync ──
 
     public void OnLoadRejectedBusy() =>
-        ShowToast("当前会话正在运行，先停止再载入历史会话");
+        ShowToast("This session is running; stop it before loading history");
 
     public void PrepareLoadState(SessionRuntime runtime)
     {
@@ -60,7 +60,7 @@ public partial class MainWindowViewModel
             Post(() =>
             {
                 AddLog($"载入历史会话：{dropped} 条未发出的排队消息已丢弃", "agent");
-                ShowToast($"已载入历史会话，{dropped} 条排队消息未发出");
+                ShowToast($"Session history loaded; {dropped} queued messages were not sent");
             });
         }
     }
@@ -95,16 +95,16 @@ public partial class MainWindowViewModel
                 // agent 不支持 / 会话不存在：GrokSession 已回退 session/new，这条运行时现在是一条新会话。
                 runtime.Rows.Add(new SystemRow(
                     $"历史会话 {sessionId} 载入失败（{fallback}），agent 已改为新建会话。"));
-                runtime.StatusPill = "就绪";
+                runtime.StatusPill = "Ready";
                 runtime.StatusState = "ready";
-                runtime.StatusText = $"就绪（历史载入失败，已新建会话：{fallback}） · {runtime.SessionId}";
+                runtime.StatusText = $"Ready (history load failed; new session: {fallback}) · {runtime.SessionId}";
                 AddLog($"session/load 回退 session/new：{fallback}", "agent");
                 if (ReferenceEquals(runtime, _activeSession))
                 {
                     SessionText = runtime.SessionId;
                     ActiveSessionTitle = runtime.Title;
                     ApplyRuntimeStatus(runtime);
-                    ShowToast("历史会话载入失败，已改为新会话");
+                    ShowToast("Failed to load session history; started a new session");
                 }
             }
             else
@@ -113,16 +113,16 @@ public partial class MainWindowViewModel
                 _ = Task.Run(() => ClaimLeaderSession(runtime));
                 if (replay) runtime.Controller.FinishReplay();
                 else runtime.Rows.Add(new SystemRow("已续接历史会话，上下文已装载，未重放历史消息。"));
-                runtime.StatusPill = "就绪";
+                runtime.StatusPill = "Ready";
                 runtime.StatusState = "ready";
-                runtime.StatusText = (replay ? "已载入历史会话" : "已续接历史会话（未重放）") + " · " + runtime.SessionId;
+                runtime.StatusText = (replay ? "Session loaded" : "Session resumed (no replay)") + " · " + runtime.SessionId;
                 if (ReferenceEquals(runtime, _activeSession))
                 {
                     SessionText = runtime.SessionId;
                     ActiveSessionTitle = runtime.Title;
                     ApplyRuntimeStatus(runtime);
                     var label = runtime.Title.Length > 0 ? runtime.Title : runtime.SessionId;
-                    ShowToast(replay ? $"已载入会话：{label}" : $"已续接会话：{label}");
+                    ShowToast(replay ? $"Loaded session: {label}" : $"Resumed session: {label}");
                 }
             }
             UpdateReplayBanner();
@@ -145,9 +145,9 @@ public partial class MainWindowViewModel
             runtime.Rows.Add(new ErrorRow("载入历史会话失败：" + ex.Message));
             if (ReferenceEquals(runtime, _activeSession))
             {
-                runtime.StatusPill = "错误";
+                runtime.StatusPill = "Error";
                 runtime.StatusState = "error";
-                runtime.StatusText = "载入失败：" + ex.Message;
+                runtime.StatusText = "Load failed: " + ex.Message;
                 ApplyRuntimeStatus(runtime);
             }
             RefreshSessionTabs();
@@ -180,7 +180,7 @@ public partial class MainWindowViewModel
             // 状态栏给出可见进度：回放 1 万多条时，「装载历史会话…」长时间不动会被当成卡死。
             if (target.ReplayCount % 250 == 0)
             {
-                target.StatusText = $"装载历史会话… 已回放 {target.ReplayCount} 条";
+                target.StatusText = $"Loading session history… {target.ReplayCount} replayed";
                 if (ReferenceEquals(target, _activeSession))
                 {
                     ApplyRuntimeStatus(target);
@@ -339,11 +339,11 @@ public partial class MainWindowViewModel
             case GrokProtocol.NotificationKind.TurnCompleted:
                 if (note.Usage?.TotalTokens is { } total)
                 {
-                    if (state is not null) state.UsageText = $"{total:N0} tokens（本回合）";
+                    if (state is not null) state.UsageText = $"{total:N0} tokens (this turn)";
                     if (active)
                     {
                         // turn_completed 的 usage 只做终态文案（ChatACP 同样不把它喂给环）。
-                        UsageText = state?.UsageText ?? $"{total:N0} tokens（本回合）";
+                        UsageText = state?.UsageText ?? $"{total:N0} tokens (this turn)";
                     }
                 }
                 break;
@@ -962,7 +962,7 @@ public partial class MainWindowViewModel
                     ? TerminalEntryNaming.EntryNameOf(ToolCommandOf(call), ToolDescriptionOf(call, update), call.Title, "Run")
                     : call.Title ?? name;
             row = new ToolRow(id, name, call.Kind ?? "other", bubbleTitle);
-            row.Sections.Add(new ToolSection("输入", "input", CapToolBody(call.InputJson ?? "{}")));
+            row.Sections.Add(new ToolSection("Input", "input", CapToolBody(call.InputJson ?? "{}")));
             HookToolRow(row, Cwd);
             runtime.ToolRows[id] = row;
             runtime.Rows.Add(row);
@@ -1007,7 +1007,7 @@ public partial class MainWindowViewModel
             && row.Path is { Length: > 0 } imagePath
             && ToolSection.LooksLikeImage(imagePath))
         {
-            row.ImageSection = new ToolSection("图片", "image", "", imagePath);
+            row.ImageSection = new ToolSection("Image", "image", "", imagePath);
             row.Sections.Add(row.ImageSection);
         }
 
@@ -1075,7 +1075,7 @@ public partial class MainWindowViewModel
             if (row.DiffSection is { } existing) existing.UpdateBody(body);
             else
             {
-                row.DiffSection = new ToolSection("修改", "diff", body);
+                row.DiffSection = new ToolSection("Changes", "diff", body);
                 row.Sections.Add(row.DiffSection);
             }
         }
@@ -1173,7 +1173,7 @@ public partial class MainWindowViewModel
 
         var inside = IsInsideWorkspace(changes, absolute);
         var source = result.Operation == GrokToolOperation.Edit ? "grok edit" : "grok write";
-        if (!inside) source += "（工作区外）";
+        if (!inside) source += " (outside workspace)";
         var entry = changes.RecordObserved(absolute, before, after, source, outsideWorkspace: !inside);
         row.ResultBaseline = before;
         row.ResultSource = entry.SourceNote.Length > 0 ? entry.SourceNote : source;
@@ -1225,7 +1225,7 @@ public partial class MainWindowViewModel
             AppendDiffLines(sb, diff.Before, '-', cap);
             AppendDiffLines(sb, diff.After, '+', cap);
         }
-        if (sb.Length >= cap) sb.Append("\n…（修改正文超过 200000 字符，完整内容请在文件页查看）");
+        if (sb.Length >= cap) sb.Append("\n…(diff text exceeds 200,000 characters; open the file page for the full content)");
         return sb.ToString().TrimEnd();
     }
 
@@ -1313,7 +1313,7 @@ public partial class MainWindowViewModel
 
     public bool HasTrajectory => Trajectory.Count > 0;
 
-    public string TrajectoryCountText => $"{Trajectory.Count} 次工具调用";
+    public string TrajectoryCountText => $"{Trajectory.Count} tool calls";
 
     /// <summary>轨迹列表当前是否有人看：中栏 Trajectory 页签。</summary>
     private bool TrajectoryOnScreen => ShowTrajectoryView;
@@ -1458,7 +1458,7 @@ public partial class MainWindowViewModel
         }
 
         runtime.PlanEntries = target.Entries;
-        runtime.PlanSummary = $"计划 {target.DoneCount}/{target.TotalCount}";
+        runtime.PlanSummary = $"Plan {target.DoneCount}/{target.TotalCount}";
         if (IsTargetActive(runtime))
         {
             PlanEntries = runtime.PlanEntries;
@@ -1511,7 +1511,7 @@ public partial class MainWindowViewModel
     /// <summary>策略匹配的候选：工具标题、工具类别、_meta 里的目标路径。</summary>
     private static (string Title, string? Kind, string? Path) PermissionCandidates(GrokPermissionRequest request)
     {
-        var title = Json.StrOf(request.ToolCall, "title") ?? "工具调用";
+        var title = Json.StrOf(request.ToolCall, "title") ?? "Tool call";
         var kind = Json.StrOf(request.ToolCall, "kind");
         var metaObject = Json.Obj(request.ToolCall["_meta"])?["x.ai/tool"] as JsonObject;
         var path = metaObject?["input"] is JsonObject input ? Json.StrOf(input, "path") : null;
@@ -1544,10 +1544,10 @@ public partial class MainWindowViewModel
         var autoChosen = auto is null ? null : request.Options.FirstOrDefault(o => o.OptionId == auto);
         var detail = verdict switch
         {
-            ConfirmVerdict.Deny => $"审批策略命中 {reason}，已自动拒绝。",
-            ConfirmVerdict.Allow => $"审批策略命中 {reason}，已自动允许。",
-            _ when forcedAsk => $"审批策略要求确认（{reason}）。",
-            _ => ApprovalAskMode ? "该工具请求权限确认。" : "已按自动批准档位处理（设置中可切回确认模式）。",
+            ConfirmVerdict.Deny => $"Approval policy matched {reason}; denied automatically.",
+            ConfirmVerdict.Allow => $"Approval policy matched {reason}; allowed automatically.",
+            _ when forcedAsk => $"Approval policy requires confirmation ({reason}).",
+            _ => ApprovalAskMode ? "This tool requests permission confirmation." : "Handled by the auto-approve mode (switch to ask mode in Settings).",
         };
         // 卡片固定落在发起请求的那条会话流里：后台会话 / 后台工作区的审批不会写进当前 Rows。
         var row = new PermissionCardRow(title, detail, path, options,
@@ -1556,7 +1556,7 @@ public partial class MainWindowViewModel
         if (auto is not null)
         {
             row.IsResolved = true;
-            row.ResolvedText = (verdict == ConfirmVerdict.Deny ? "已自动拒绝：" : "已自动允许：") +
+            row.ResolvedText = (verdict == ConfirmVerdict.Deny ? "Auto-denied: " : "Auto-approved: ") +
                                (autoChosen?.Name ?? auto);
         }
 
@@ -1574,8 +1574,8 @@ public partial class MainWindowViewModel
         row.IsResolved = true;
         var chosen = row.Options.FirstOrDefault(o => o.OptionId == optionId);
         row.ResolvedText = chosen is null
-            ? "已取消"
-            : (chosen.IsReject ? "已拒绝" : "已允许") + "：" + chosen.Name;
+            ? "Cancelled"
+            : (chosen.IsReject ? "Rejected" : "Allowed") + ": " + chosen.Name;
         if (runtime.PendingPermissions.TryGetValue(row.Title, out var tcs))
         {
             runtime.PendingPermissions.TryRemove(row.Title, out _);
@@ -1609,12 +1609,12 @@ public partial class MainWindowViewModel
         foreach (var row in runtime.Rows.OfType<PermissionCardRow>().Where(r => !r.IsResolved).ToArray())
         {
             row.IsResolved = true;
-            row.ResolvedText = "已在其他窗口处理";
+            row.ResolvedText = "Handled in another window";
         }
         foreach (var row in runtime.Rows.OfType<ElicitationCardRow>().Where(r => !r.IsResolved).ToArray())
         {
             row.IsResolved = true;
-            row.ResolvedText = "已在其他窗口处理";
+            row.ResolvedText = "Handled in another window";
             // 被别的窗口接管 / 取消时，本窗口已填但未提交的内容同样不能丢（只对活动会话回灌草稿，
             // 后台会话的用户看不到这行提示，回灌会把别人的草稿冲掉）。
             if (ReferenceEquals(runtime, _activeSession)) StashElicitationAnswers(row);
@@ -1668,7 +1668,7 @@ public partial class MainWindowViewModel
     private async Task<JsonObject> RequestElicitationAsync(SessionRuntime runtime, JsonObject parameters)
     {
         var fields = ParseElicitationFields(parameters);
-        var message = Json.StrOf(parameters, "message") ?? "需要补充输入";
+        var message = Json.StrOf(parameters, "message") ?? "More input required";
         var mode = Json.StrOf(parameters, "mode") ?? "form";
 
         if (Program.AutoElicitSeconds > 0)
@@ -1681,7 +1681,7 @@ public partial class MainWindowViewModel
                 var row = new ElicitationCardRow(message, mode, fields, (r, action, answers) =>
                 {
                     r.IsResolved = true;
-                    r.ResolvedText = action == "accept" ? "已提交（自动）" : "已" + action;
+                    r.ResolvedText = action == "accept" ? "Submitted (auto)" : "Done: " + action;
                     pending.TrySetResult(action == "accept"
                         ? new JsonObject { ["action"] = "accept", ["content"] = ToJson(answers) }
                         : new JsonObject { ["action"] = action });
@@ -1714,7 +1714,7 @@ public partial class MainWindowViewModel
             var row = new ElicitationCardRow(message, mode, fields, (r, action, answers) =>
             {
                 r.IsResolved = true;
-                r.ResolvedText = action == "accept" ? "已提交" : action == "decline" ? "已拒绝" : "已取消";
+                r.ResolvedText = action == "accept" ? "Submitted" : action == "decline" ? "Declined" : "Cancelled";
                 // 未提交（拒绝 / 取消）但已填内容：暂存到输入卡，避免用户重填（dsh 0.3.0-rc.1 同类修复）。
                 if (action != "accept") StashElicitationAnswers(r);
                 tcs.TrySetResult(action == "accept"
@@ -1747,14 +1747,14 @@ public partial class MainWindowViewModel
         var answered = row.Fields.Where(field => field.HasAnswer).ToList();
         if (answered.Count == 0) return;
         var builder = new StringBuilder();
-        builder.Append("（以下为未提交的提问内容，可直接修改后发送）");
+        builder.Append("(Draft question below; edit before sending)");
         foreach (var field in answered)
         {
             var text = field.Value switch
             {
                 null => "",
                 string value => value,
-                bool value => value ? "是" : "否",
+                bool value => value ? "Yes" : "No",
                 System.Collections.IEnumerable list => string.Join("、",
                     list.Cast<object?>().Select(item => item?.ToString() ?? "")),
                 var value => value.ToString() ?? "",
@@ -1763,7 +1763,7 @@ public partial class MainWindowViewModel
             builder.Append('\n').Append("- ").Append(field.Title).Append("：").Append(text.Trim());
         }
         Composer.AppendDraftBlock(builder.ToString());
-        ShowToast("已把未提交的提问内容暂存到输入框");
+        ShowToast("Saved the unanswered questions to the composer");
     }
 
     /// <summary>审批卡里展示的计划摘要上限（对齐 ChatACP <c>PLAN_EXCERPT_CHARS</c>）。</summary>
@@ -1782,8 +1782,8 @@ public partial class MainWindowViewModel
             ? plan[..ExitPlanExcerptChars] + "\n…"
             : plan;
         var message = plan.Length > 0
-            ? "Grok 请求退出计划模式。\n\n" + excerpt
-            : "Grok 请求退出计划模式（未附带计划内容）。";
+            ? "Grok asks to exit plan mode.\n\n" + excerpt
+            : "Grok asks to exit plan mode (no plan content attached).";
 
         // 审批卡进当前可见会话：后台会话请求时先切过去（与权限卡同一语义）。
         await ActivateForInteractionAsync(runtime).ConfigureAwait(true);
@@ -1800,11 +1800,11 @@ public partial class MainWindowViewModel
                     ["decision"] = new JsonObject
                     {
                         ["type"] = "string",
-                        ["title"] = "计划审批",
-                        ["description"] = "批准后继续执行；取消并填写意见会作为反馈送回模型。",
+                        ["title"] = "Plan approval",
+                        ["description"] = "Approve to continue; cancel with feedback to send it back to the model.",
                         ["oneOf"] = new JsonArray(
-                            new JsonObject { ["const"] = "approved", ["title"] = "批准计划" },
-                            new JsonObject { ["const"] = "cancelled", ["title"] = "不批准" }),
+                            new JsonObject { ["const"] = "approved", ["title"] = "Approve plan" },
+                            new JsonObject { ["const"] = "cancelled", ["title"] = "Reject" }),
                     },
                 },
             },
@@ -2024,7 +2024,7 @@ public partial class MainWindowViewModel
         if (baseline is null && _workers.GetWriteBaseline(path) is { } worker)
         {
             baseline = worker.Before;
-            source = "worker 写前副本";
+            source = "worker pre-write copy";
         }
         OpenAdhocDiff(path, baseline, source);
     }
@@ -2050,7 +2050,7 @@ public partial class MainWindowViewModel
             var info = new FileInfo(path);
             if (info.Length > MaxAdhocDiffBytes)
             {
-                ShowToast($"文件过大（{info.Length / (1024.0 * 1024.0):0.0} MiB），已改为打开文件视图");
+                ShowToast($"File too large ({info.Length / (1024.0 * 1024.0):0.0} MiB); opened it in the file viewer");
                 FileViewer.Open(path);
                 OpenFilesTab();
                 return;
@@ -2094,12 +2094,12 @@ public partial class MainWindowViewModel
         var full = ResolveToolPath(relative, Cwd);
         if (!File.Exists(full))
         {
-            ShowToast("尚未生成压缩记忆：" + relative);
+            ShowToast("No compaction memory yet: " + relative);
             return;
         }
         FileViewer.Open(full);
         OpenFilesTab();
-        ShowToast("已在右栏打开压缩记忆");
+        ShowToast("Opened compaction memory in the details pane");
     }
 
     /// <summary>切到 details 的文件页签（保持其它页签挂载）。</summary>
@@ -2138,7 +2138,7 @@ public partial class MainWindowViewModel
         }
         OpenFilesTab();
         FileTree.Reveal(rel.Replace('\\', '/'));
-        ShowToast("已在文件树展开 " + Path.GetFileName(absolutePath.TrimEnd('\\', '/')));
+        ShowToast("Revealed in the file tree: " + Path.GetFileName(absolutePath.TrimEnd('\\', '/')));
         return true;
     }
 
@@ -2264,7 +2264,7 @@ public partial class MainWindowViewModel
         {
             ClearDiffCollections();
             DiffHunks.Clear();
-            DiffDisplayNote = value.Note ?? "正在生成 diff…";
+            DiffDisplayNote = value.Note ?? "Generating diff…";
             OnPropertyChanged(nameof(HasDiffHunks));
             OnPropertyChanged(nameof(ShowDiffHunks));
             OnPropertyChanged(nameof(ShowDiffSplitRows));
@@ -2323,7 +2323,7 @@ public partial class MainWindowViewModel
             SyncSplitRows(value.SplitRows);
             Mark("splitRows");
             if (DiffHunks.Count > 0) DiffHunks.Clear();
-            DiffDisplayNote = $"diff 较大：按可视窗口虚拟化渲染（共 {lines.Count} 行）";
+            DiffDisplayNote = $"Large diff: virtualized to the viewport ({lines.Count} lines)";
         }
         Mark("rows");
         OnPropertyChanged(nameof(HasDiffHunks));
@@ -2401,7 +2401,7 @@ public partial class MainWindowViewModel
     {
         SyncFullRows(value.BuildFullRows());
         var total = ChangeEntry.SplitLines(value.After).Count;
-        return $"整篇文件（共 {total} 行；未改动行按上下文显示，左右行号连续）";
+        return $"Full file ({total} lines; unchanged lines shown for context, line numbers continue)";
     }
 
     [RelayCommand]

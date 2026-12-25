@@ -26,81 +26,81 @@
               Command="{Binding ToggleViewCommand}">
         <ctl:CoaxIcon Data="{Binding IsTreeView, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconFolderTree|IconFiles}" />
       </Button>
-      <Button Grid.Column="2" x:Name="ScmMoreButton" AutomationProperties.AutomationId="ScmMore" Classes="iconBtn" ToolTip.Tip="更多 Git 操作">
+      <Button Grid.Column="2" x:Name="ScmMoreButton" AutomationProperties.AutomationId="ScmMore" Classes="iconBtn" ToolTip.Tip="More Git actions">
         <ctl:CoaxIcon Data="{StaticResource IconEllipsis}" />
         <Button.Flyout>
           <MenuFlyout Placement="BottomEdgeAlignedRight">
             <MenuItem Header="{Binding ViewAsListHeader}" Command="{Binding ToggleViewCommand}" />
-            <MenuItem Header="查看与排序">
-              <MenuItem Header="按名称排序" Command="{Binding SortByCommand}" CommandParameter="name" />
-              <MenuItem Header="按路径排序" Command="{Binding SortByCommand}" CommandParameter="path" />
-              <MenuItem Header="按状态排序" Command="{Binding SortByCommand}" CommandParameter="status" />
+            <MenuItem Header="View and Sort">
+              <MenuItem Header="Sort by Name" Command="{Binding SortByCommand}" CommandParameter="name" />
+              <MenuItem Header="Sort by Path" Command="{Binding SortByCommand}" CommandParameter="path" />
+              <MenuItem Header="Sort by Status" Command="{Binding SortByCommand}" CommandParameter="status" />
               <Separator />
-              <MenuItem Header="以列表形式查看" Command="{Binding ViewAsListCommand}" />
-              <MenuItem Header="以树形式查看" Command="{Binding ViewAsTreeCommand}" />
+              <MenuItem Header="View as List" Command="{Binding ViewAsListCommand}" />
+              <MenuItem Header="View as Tree" Command="{Binding ViewAsTreeCommand}" />
             </MenuItem>
             <Separator />
-            <MenuItem Header="拉取" Command="{Binding PullCommand}" />
-            <MenuItem Header="推送" Command="{Binding PushCommand}" />
-            <MenuItem Header="克隆…" Command="{Binding CloneCommand}" />
-            <MenuItem Header="签出到…" Command="{Binding CheckoutCommand}" />
-            <MenuItem Header="获取" Command="{Binding FetchCommand}" />
+            <MenuItem Header="Pull" Command="{Binding PullCommand}" />
+            <MenuItem Header="Push" Command="{Binding PushCommand}" />
+            <MenuItem Header="Clone…" Command="{Binding CloneCommand}" />
+            <MenuItem Header="Checkout to…" Command="{Binding CheckoutCommand}" />
+            <MenuItem Header="Fetch" Command="{Binding FetchCommand}" />
             <Separator />
-            <MenuItem Header="添加共同作者…" Command="{Binding AddCoAuthorCommand}" />
+            <MenuItem Header="Add Co-author…" Command="{Binding AddCoAuthorCommand}" />
             <Separator />
-            <MenuItem Header="提交">
-              <MenuItem Header="提交" Command="{Binding CommitCommand}" />
-              <MenuItem Header="提交已暂存的更改" Command="{Binding CommitStagedCommand}" />
-              <MenuItem Header="提交所有更改" Command="{Binding CommitAllCommand}" />
-              <MenuItem Header="提交（修改上次提交）" Command="{Binding CommitAmendCommand}" />
-              <MenuItem Header="撤销上次提交…" Command="{Binding UndoLastCommitCommand}" />
+            <MenuItem Header="Submit">
+              <MenuItem Header="Submit" Command="{Binding CommitCommand}" />
+              <MenuItem Header="Commit Staged Changes" Command="{Binding CommitStagedCommand}" />
+              <MenuItem Header="Commit All Changes" Command="{Binding CommitAllCommand}" />
+              <MenuItem Header="Commit (Amend Last)" Command="{Binding CommitAmendCommand}" />
+              <MenuItem Header="Undo Last Commit…" Command="{Binding UndoLastCommitCommand}" />
               <Separator />
-              <MenuItem Header="用 AI 起草提交说明" Command="{Binding DraftCommitMessageCommand}" />
+              <MenuItem Header="Draft Commit Message with AI" Command="{Binding DraftCommitMessageCommand}" />
             </MenuItem>
-            <MenuItem Header="更改">
-              <MenuItem Header="暂存所有更改" Command="{Binding StageAllCommand}" />
-              <MenuItem Header="取消暂存所有更改" Command="{Binding UnstageAllCommand}" />
-              <MenuItem Header="丢弃所有更改…" Command="{Binding DiscardAllCommand}" />
+            <MenuItem Header="Changes">
+              <MenuItem Header="Stage All Changes" Command="{Binding StageAllCommand}" />
+              <MenuItem Header="Unstage All Changes" Command="{Binding UnstageAllCommand}" />
+              <MenuItem Header="Discard All Changes…" Command="{Binding DiscardAllCommand}" />
             </MenuItem>
-            <MenuItem Header="拉取、推送">
-              <MenuItem Header="拉取" Command="{Binding PullCommand}" />
-              <MenuItem Header="推送" Command="{Binding PushCommand}" />
-              <MenuItem Header="强制推送（覆盖远端）…" Command="{Binding ForcePushCommand}" />
-              <MenuItem Header="同步（拉取后推送）" Command="{Binding SyncCommand}" />
+            <MenuItem Header="Pull, Push">
+              <MenuItem Header="Pull" Command="{Binding PullCommand}" />
+              <MenuItem Header="Push" Command="{Binding PushCommand}" />
+              <MenuItem Header="Force Push (overwrite remote)…" Command="{Binding ForcePushCommand}" />
+              <MenuItem Header="Sync (pull, then push)" Command="{Binding SyncCommand}" />
             </MenuItem>
-            <MenuItem Header="分支">
-              <MenuItem Header="创建分支…" Command="{Binding CreateBranchCommand}" />
-              <MenuItem Header="重命名分支…" Command="{Binding RenameBranchCommand}" />
-              <MenuItem Header="删除分支…" Command="{Binding DeleteBranchCommand}" />
-              <MenuItem Header="合并分支…" Command="{Binding MergeBranchCommand}" />
+            <MenuItem Header="Branch">
+              <MenuItem Header="Create Branch…" Command="{Binding CreateBranchCommand}" />
+              <MenuItem Header="Rename Branch…" Command="{Binding RenameBranchCommand}" />
+              <MenuItem Header="Delete Branch…" Command="{Binding DeleteBranchCommand}" />
+              <MenuItem Header="Merge Branch…" Command="{Binding MergeBranchCommand}" />
             </MenuItem>
-            <MenuItem Header="远程">
-              <MenuItem Header="添加远程…" Command="{Binding AddRemoteCommand}" />
-              <MenuItem Header="移除远程…" Command="{Binding RemoveRemoteCommand}" />
+            <MenuItem Header="Remote">
+              <MenuItem Header="Add Remote…" Command="{Binding AddRemoteCommand}" />
+              <MenuItem Header="Remove Remote…" Command="{Binding RemoveRemoteCommand}" />
             </MenuItem>
-            <MenuItem Header="贮藏">
-              <MenuItem Header="贮藏更改" Command="{Binding StashCommand}" />
-              <MenuItem Header="弹出贮藏" Command="{Binding StashPopCommand}" />
-              <MenuItem Header="应用贮藏" Command="{Binding StashApplyCommand}" />
-              <MenuItem Header="删除贮藏…" Command="{Binding DropStashCommand}" />
+            <MenuItem Header="Stash">
+              <MenuItem Header="Stash Changes" Command="{Binding StashCommand}" />
+              <MenuItem Header="Pop Stash" Command="{Binding StashPopCommand}" />
+              <MenuItem Header="Apply Stash" Command="{Binding StashApplyCommand}" />
+              <MenuItem Header="Drop Stash…" Command="{Binding DropStashCommand}" />
             </MenuItem>
-            <MenuItem Header="标签">
-              <MenuItem Header="创建标签…" Command="{Binding CreateTagCommand}" />
-              <MenuItem Header="删除标签…" Command="{Binding DeleteTagCommand}" />
+            <MenuItem Header="Tags">
+              <MenuItem Header="Create Tag…" Command="{Binding CreateTagCommand}" />
+              <MenuItem Header="Delete Tag…" Command="{Binding DeleteTagCommand}" />
             </MenuItem>
             <Separator />
-            <MenuItem Header="拉取请求详情…" Command="{Binding ShowPullRequestDetailsCommand}" />
-            <MenuItem Header="运行仓库配方…" Command="{Binding RunRecipeCommand}" />
-            <MenuItem Header="显示提交图" Command="{Binding ShowCommitGraphCommand}" />
-            <MenuItem Header="回合快照…" Command="{Binding ShowTurnHistoryCommand}"
-                      ToolTip.Tip="每轮用户输入后的工作区快照（独立影子 Git，保留 3 天）" />
-            <MenuItem Header="可视化仓库历史" Command="{Binding VisualizeHistoryCommand}" />
+            <MenuItem Header="Pull Request Details…" Command="{Binding ShowPullRequestDetailsCommand}" />
+            <MenuItem Header="Run Repository Recipe…" Command="{Binding RunRecipeCommand}" />
+            <MenuItem Header="Show Commit Graph" Command="{Binding ShowCommitGraphCommand}" />
+            <MenuItem Header="Turn Snapshots…" Command="{Binding ShowTurnHistoryCommand}"
+                      ToolTip.Tip="Workspace snapshot after each turn (separate shadow Git, kept for 3 days)" />
+            <MenuItem Header="Visualize Repository History" Command="{Binding VisualizeHistoryCommand}" />
             <Separator />
-            <MenuItem Header="显示 Git 输出" Command="{Binding ShowGitOutputCommand}" />
+            <MenuItem Header="Show Git Output" Command="{Binding ShowGitOutputCommand}" />
           </MenuFlyout>
         </Button.Flyout>
       </Button>
-      <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="ScmRefresh" ToolTip.Tip="刷新变更列表"
+      <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="ScmRefresh" ToolTip.Tip="Refresh change list"
               Command="{Binding RefreshCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
       </Button>
@@ -110,13 +110,13 @@
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}"
           Margin="0,0,0,6">
       <TextBox Grid.Column="0" Classes="scmCommit" x:Name="ScmCommitBox" AutomationProperties.AutomationId="ScmCommitBox" Text="{Binding CommitMessage}"
-               PlaceholderText="提交说明（Ctrl+Enter 提交）" AcceptsReturn="True"
+               PlaceholderText="Commit message (Ctrl+Enter to commit)" AcceptsReturn="True"
                TextWrapping="Wrap" MaxHeight="72" KeyDown="OnCommitKeyDown" />
-      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommitDraft" ToolTip.Tip="用 AI 起草提交说明（现有 ACP 会话）"
+      <Button Grid.Column="1" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommitDraft" ToolTip.Tip="Draft commit message with AI (existing ACP session)"
               VerticalAlignment="Top" Command="{Binding DraftCommitMessageCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconSparkles}" />
       </Button>
-      <Button Grid.Column="2" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommit" ToolTip.Tip="提交已暂存的更改"
+      <Button Grid.Column="2" Classes="iconBtn scmCommitBtn" AutomationProperties.AutomationId="ScmCommit" ToolTip.Tip="Commit staged changes"
               VerticalAlignment="Top" Command="{Binding CommitCommand}">
         <ctl:CoaxIcon Data="{StaticResource IconCheck}" />
       </Button>
@@ -128,7 +128,7 @@
       <Grid ColumnDefinitions="*,Auto">
         <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitFailureText}"
                    TextWrapping="Wrap" MaxHeight="120" />
-        <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmPromptCollapse" ToolTip.Tip="收起"
+        <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmPromptCollapse" ToolTip.Tip="Collapse"
                 VerticalAlignment="Top" Command="{Binding DismissCommitFailureCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconX}" />
         </Button>
@@ -155,7 +155,7 @@
                   HorizontalAlignment="Stretch"
                   ItemsSource="{Binding PromptOptions}" SelectedItem="{Binding PromptSelection}" />
         <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}" HorizontalAlignment="Right">
-          <Button Classes="miniBtn" AutomationProperties.AutomationId="ScmPromptCancel" Content="取消" Command="{Binding PromptCancelCommand}" />
+          <Button Classes="miniBtn" AutomationProperties.AutomationId="ScmPromptCancel" Content="Cancel" Command="{Binding PromptCancelCommand}" />
           <Button Classes="miniBtn create" AutomationProperties.AutomationId="ScmPromptAccept" Content="{Binding PromptAcceptText}"
                   IsEnabled="{Binding !PromptLoading}" Command="{Binding PromptAcceptCommand}" />
         </StackPanel>
@@ -169,7 +169,7 @@
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding CommitGraphTitle}"
                      VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmGraphCollapse" ToolTip.Tip="收起提交图"
+          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmGraphCollapse" ToolTip.Tip="Collapse commit graph"
                   Command="{Binding CloseCommitGraphCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
@@ -194,8 +194,8 @@
             Margin="0,6,0,0" MaxHeight="190">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="Git 输出" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmOutputCollapse" ToolTip.Tip="收起输出"
+          <TextBlock Grid.Column="0" Classes="fieldDesc" Text="Git Output" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="iconBtn" AutomationProperties.AutomationId="ScmOutputCollapse" ToolTip.Tip="Collapse output"
                   Command="{Binding ShowGitOutputCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>
@@ -238,17 +238,17 @@
                       CommandParameter="{Binding}">
                 <Button.ContextFlyout>
                   <MenuFlyout>
-                    <MenuItem Header="暂存更改" IsVisible="{Binding CanStage}"
+                    <MenuItem Header="Stage Changes" IsVisible="{Binding CanStage}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                               CommandParameter="{Binding}" />
-                    <MenuItem Header="取消暂存" IsVisible="{Binding CanUnstage}"
+                    <MenuItem Header="Unstage" IsVisible="{Binding CanUnstage}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                               CommandParameter="{Binding}" />
-                    <MenuItem Header="丢弃更改…" IsVisible="{Binding GitActionable}"
+                    <MenuItem Header="Discard Changes…" IsVisible="{Binding GitActionable}"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
                               CommandParameter="{Binding}" />
                     <Separator IsVisible="{Binding GitActionable}" />
-                    <MenuItem Header="打开文件"
+                    <MenuItem Header="Open File"
                               Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
                               CommandParameter="{Binding}" />
                   </MenuFlyout>
@@ -317,17 +317,17 @@
                         CommandParameter="{Binding Entry}">
                   <Button.ContextFlyout>
                     <MenuFlyout>
-                      <MenuItem Header="暂存更改" IsVisible="{Binding Entry.CanStage}"
+                      <MenuItem Header="Stage Changes" IsVisible="{Binding Entry.CanStage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="取消暂存" IsVisible="{Binding Entry.CanUnstage}"
+                      <MenuItem Header="Unstage" IsVisible="{Binding Entry.CanUnstage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
                                 CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="丢弃更改…" IsVisible="{Binding Entry.GitActionable}"
+                      <MenuItem Header="Discard Changes…" IsVisible="{Binding Entry.GitActionable}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
                                 CommandParameter="{Binding Entry}" />
                       <Separator IsVisible="{Binding Entry.GitActionable}" />
-                      <MenuItem Header="打开文件"
+                      <MenuItem Header="Open File"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
                                 CommandParameter="{Binding Entry}" />
                     </MenuFlyout>

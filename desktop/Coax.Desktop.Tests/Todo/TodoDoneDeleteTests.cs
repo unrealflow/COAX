@@ -56,7 +56,7 @@ public sealed class TodoDoneDeleteTests : IDisposable
         AddDone("已完成一", 0);
         AddDone("已完成二", 1);
         var page = Page();
-        Assert.Equal("已完成 (2)", page.DoneHeader);
+        Assert.Equal("Done (2)", page.DoneHeader);
         Assert.True(page.HasDone);
 
         // 第一步：只挂确认条，数据不动。
@@ -64,15 +64,15 @@ public sealed class TodoDoneDeleteTests : IDisposable
         page.RequestDeleteTodoCommand.Execute(first);
         Assert.True(page.HasPendingDeleteTodo);
         Assert.Contains("已完成一", page.PendingDeleteTodoText);
-        Assert.Contains("不可恢复", page.PendingDeleteTodoText);
+        Assert.Contains("cannot be undone", page.PendingDeleteTodoText);
         Assert.NotNull(_store.Get(first.Id));
-        Assert.Equal("已完成 (2)", page.DoneHeader);
+        Assert.Equal("Done (2)", page.DoneHeader);
 
         // 取消：清掉确认条，数据仍在。
         page.CancelDeleteTodoCommand.Execute(null);
         Assert.False(page.HasPendingDeleteTodo);
         Assert.Equal(2, _store.Load().Items.Count);
-        Assert.Equal("已完成 (2)", page.DoneHeader);
+        Assert.Equal("Done (2)", page.DoneHeader);
 
         // 第二步：确认后删除。
         page.RequestDeleteTodoCommand.Execute(first);
@@ -80,7 +80,7 @@ public sealed class TodoDoneDeleteTests : IDisposable
 
         var remaining = Assert.Single(page.Done);
         Assert.Equal("已完成二", remaining.Title); // 顺序 order 0 在前，删的是「已完成一」。
-        Assert.Equal("已完成 (1)", page.DoneHeader);
+        Assert.Equal("Done (1)", page.DoneHeader);
         Assert.True(page.HasDone);
         Assert.False(page.HasPendingDeleteTodo);
         Assert.NotNull(_store.Get(remaining.Id));
@@ -90,7 +90,7 @@ public sealed class TodoDoneDeleteTests : IDisposable
 
         Assert.Empty(page.Done);
         Assert.False(page.HasDone);
-        Assert.Equal("已完成 (0)", page.DoneHeader);
+        Assert.Equal("Done (0)", page.DoneHeader);
         Assert.Empty(_store.Load().Items);
     }
 
@@ -113,6 +113,6 @@ public sealed class TodoDoneDeleteTests : IDisposable
         page.RefreshCommand.Execute(null);
         Assert.False(page.HasPendingDeleteTodo);
         Assert.NotNull(_store.Get(row.Id));
-        Assert.Equal("已完成 (1)", page.DoneHeader);
+        Assert.Equal("Done (1)", page.DoneHeader);
     }
 }

@@ -16,7 +16,7 @@ public sealed class LeaderSessionRow
     public LeaderSessionRow(GrokLeaderSession session, LeaderSessionClaimInfo? claim = null)
     {
         SessionId = session.SessionId;
-        Title = string.IsNullOrWhiteSpace(session.Title) ? "(未命名会话)" : session.Title!;
+        Title = string.IsNullOrWhiteSpace(session.Title) ? "(Untitled session)" : session.Title!;
         Cwd = session.Cwd ?? "";
         Activity = string.IsNullOrWhiteSpace(session.Activity) ? "—" : session.Activity!;
         ShortId = session.SessionId.Length <= 8 ? session.SessionId : session.SessionId[..8];
@@ -53,7 +53,7 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
         bool available,
         Func<string, Task>? onLocalClosed = null,
         Func<string, string?, LeaderSessionClaimInfo>? describeClaim = null)
-        : base("leader", "Grok Leader 会话", StatusBarAlignment.Right, 200)
+        : base("leader", "Grok Leader Sessions", StatusBarAlignment.Right, 200)
     {
         _listSessions = listSessions;
         _closeSession = closeSession;
@@ -77,7 +77,7 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
     [ObservableProperty] private bool _isClosing;
     [ObservableProperty] private string _errorText = "";
     [ObservableProperty] private string _statusMessage = "";
-    [ObservableProperty] private string _countText = "0 个启用";
+    [ObservableProperty] private string _countText = "0 enabled";
 
     public bool HasError => ErrorText.Length > 0;
 
@@ -121,24 +121,24 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
     {
         if (row is null || IsClosing) return;
         IsClosing = true;
-        StatusMessage = $"正在关闭：{row.Title}";
+        StatusMessage = $"Closing: {row.Title}";
         try
         {
             var outcome = await _closeSession(row.SessionId);
             if (outcome is "closed" or "notResident")
             {
-                StatusMessage = outcome == "closed" ? $"已关闭：{row.Title}" : $"会话已不在常驻：{row.Title}";
+                StatusMessage = outcome == "closed" ? $"Closed: {row.Title}" : $"Session is no longer resident: {row.Title}";
                 if (_onLocalClosed is not null) await _onLocalClosed(row.SessionId);
                 await LoadSessionsAsync();
             }
             else
             {
-                StatusMessage = $"关闭失败（{outcome}）：{row.Title}";
+                StatusMessage = $"Close failed ({outcome}): {row.Title}";
             }
         }
         catch (Exception ex)
         {
-            StatusMessage = $"关闭失败：{ex.Message}";
+            StatusMessage = $"Close failed: {ex.Message}";
         }
         finally
         {
@@ -157,7 +157,7 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
             Sessions.Clear();
             if (list is null)
             {
-                ErrorText = "无法连接 Grok Leader";
+                ErrorText = "Cannot connect to Grok Leader";
             }
             else
             {
@@ -168,12 +168,12 @@ public sealed partial class LeaderSessionsStatusBarItem : StatusBarItemBase
         catch (Exception ex)
         {
             Sessions.Clear();
-            ErrorText = $"读取失败：{ex.Message}";
+            ErrorText = $"Load failed: {ex.Message}";
         }
         finally
         {
             IsLoading = false;
-            CountText = $"{Sessions.Count} 个启用";
+            CountText = $"{Sessions.Count} enabled";
             OnPropertyChanged(nameof(HasSessions));
             OnPropertyChanged(nameof(IsEmpty));
         }

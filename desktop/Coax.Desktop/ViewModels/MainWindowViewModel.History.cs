@@ -32,19 +32,19 @@ public partial class MainWindowViewModel
                 if (!ShouldApplyBilling(ChatSurface, session)) return;
                 var config = Json.Obj(snap.Raw["config"]) ?? snap.Raw;
                 var percent = Json.Long(config["creditUsagePercent"]) ?? snap.UsedPercent ?? 0;
-                var tier = Json.StrOf(snap.Raw, "subscription_tier") ?? snap.Tier ?? "未知档位";
+                var tier = Json.StrOf(snap.Raw, "subscription_tier") ?? snap.Tier ?? "Unknown tier";
                 var period = Json.Obj(config["currentPeriod"]);
                 var type = Json.StrOf(period, "type") ?? "";
                 var end = Json.StrOf(period, "end");
                 var endText = "";
                 if (end is not null && DateTimeOffset.TryParse(end, out var when))
                 {
-                    endText = " · " + (when - DateTimeOffset.UtcNow).TotalDays.ToString("0.0") + " 天后重置";
+                    endText = " · " + (when - DateTimeOffset.UtcNow).TotalDays.ToString("0.0") + " days until reset";
                 }
                 QuotaPercent = percent;
                 InsUsageUnknown = percent <= 0;
-                QuotaText = $"{tier} · 已用 {percent:0.#}%{endText}";
-                QuotaTooltip = $"{tier} · {PeriodName(type)}已用 {percent:0.#}%{endText}";
+                QuotaText = $"{tier} · {percent:0.#}% used{endText}";
+                QuotaTooltip = $"{tier} · {PeriodName(type)} {percent:0.#}% used{endText}";
             });
         }
         catch (Exception ex)
@@ -52,7 +52,7 @@ public partial class MainWindowViewModel
             Post(() =>
             {
                 if (!ShouldApplyBilling(ChatSurface, session)) return;
-                QuotaText = "额度读取失败：" + ex.Message;
+                QuotaText = "Failed to read usage: " + ex.Message;
                 QuotaTooltip = QuotaText;
                 InsUsageUnknown = true;
             });
@@ -64,9 +64,9 @@ public partial class MainWindowViewModel
 
     private static string PeriodName(string type) => type switch
     {
-        "USAGE_PERIOD_TYPE_WEEKLY" => "周额度",
-        "USAGE_PERIOD_TYPE_MONTHLY" => "月额度",
-        "USAGE_PERIOD_TYPE_DAILY" => "日额度",
+        "USAGE_PERIOD_TYPE_WEEKLY" => "Weekly",
+        "USAGE_PERIOD_TYPE_MONTHLY" => "Monthly",
+        "USAGE_PERIOD_TYPE_DAILY" => "Daily",
         _ => type.Length > 0 ? type : "额度",
     };
 
@@ -146,7 +146,7 @@ public partial class MainWindowViewModel
     partial void OnShowArchivedSessionsChanged(bool value) => ApplySessionFilter();
 
     /// <summary>界面上「归档 / 取消归档」的那半个按钮文案由行内状态决定。</summary>
-    public static string ArchiveTip(bool archived) => archived ? "取消归档" : "归档（隐藏，不删磁盘会话）";
+    public static string ArchiveTip(bool archived) => archived ? "Unarchive" : "Archive (hidden; keeps the on-disk session)";
 
     [RelayCommand]
     private void ArchiveSession(SessionListItem? item)
@@ -155,8 +155,8 @@ public partial class MainWindowViewModel
         var archived = ArchiveSessions([item.SessionId]);
         if (archived == 0) return;
         ApplySessionFilter();
-        ShowToast("已归档 1 个会话");
-        AddAction("已归档会话：" + item.SessionId, "session", "会话已归档");
+        ShowToast("Archived 1 session");
+        AddAction("Archived session: " + item.SessionId, "session", "Session archived");
     }
 
     [RelayCommand]
@@ -168,11 +168,11 @@ public partial class MainWindowViewModel
                 [], [item.SessionId], out var error))
         {
             AddLog("取消归档失败：" + error, "session");
-            ShowToast("取消归档失败，已恢复原状态");
+            ShowToast("Unarchive failed; the previous state was restored");
             return;
         }
         ApplySessionFilter();
-        ShowToast("已取消归档");
+        ShowToast("Unarchived");
     }
 
     /// <summary>
@@ -188,14 +188,14 @@ public partial class MainWindowViewModel
             .ToList();
         if (ids.Count == 0)
         {
-            ShowToast("没有可归档的会话");
+            ShowToast("No sessions to archive");
             return;
         }
         var added = ArchiveSessions(ids);
         if (added == 0) return;
         ApplySessionFilter();
-        ShowToast($"已归档 {added} 个会话");
-        AddAction($"已归档 {added} 个会话", "session", "会话已归档");
+        ShowToast($"Archived {added} sessions");
+        AddAction($"Archived {added} sessions", "session", "会话已归档");
     }
 
     /// <summary>把 id 批量写进归档集（内存 + 磁盘一致后才算成功；失败时回滚内存集）。</summary>
@@ -211,7 +211,7 @@ public partial class MainWindowViewModel
                 addedIds, [], out var error))
         {
             AddLog("归档失败：" + error, "session");
-            ShowToast("归档失败，已恢复原状态");
+            ShowToast("Archive failed; the previous state was restored");
             return 0;
         }
         return addedIds.Count;
@@ -261,12 +261,12 @@ public partial class MainWindowViewModel
     public bool IsWorkerHistory => HistoryWorkerId is not null;
 
     public string HistoryTitle => HistoryWorkerId is null
-        ? "会话历史（~/.grok/sessions）"
-        : $"worker 会话历史（{SelectedWorker?.Label ?? HistoryWorkerId}）";
+        ? "Session history (~/.grok/sessions)"
+        : $"Worker session history ({SelectedWorker?.Label ?? HistoryWorkerId})";
 
     public string HistoryScopeText => HistoryWorkerId is null
         ? ""
-        : $"范围：{HistoryWorkerId} 的会话（{WorkerSessionIds(HistoryWorkerId).Count} 个已知）；点条目挂回该 worker。";
+        : $"Scope: sessions for {HistoryWorkerId} ({WorkerSessionIds(HistoryWorkerId).Count} known); click an entry to attach it back to that worker.";
 
     partial void OnHistoryWorkerIdChanged(string? value)
     {
@@ -294,8 +294,8 @@ public partial class MainWindowViewModel
     }
 
     public string SessionCountText => Sessions.Count == 0
-        ? "0 个会话"
-        : $"{Sessions.Count} 个会话" + (HasMoreSessions ? "（可加载更多）" : "");
+        ? "0 sessions"
+        : $"{Sessions.Count} 个会话" + (HasMoreSessions ? " (load more available)" : "");
 
     partial void OnSessionFilterChanged(string value)
     {
@@ -441,7 +441,7 @@ public partial class MainWindowViewModel
                 // 每个工作区只看第一页（100 条），避免为搜索把整盘摘要扫一遍。
                 foreach (var s in Services.SessionDiscovery.ListSessions(path, null).Sessions)
                 {
-                    var title = string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!;
+                    var title = string.IsNullOrWhiteSpace(s.Title) ? "(Untitled session)" : s.Title!;
                     if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 &&
                         s.SessionId.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
                     {
@@ -470,7 +470,7 @@ public partial class MainWindowViewModel
 
     public string PendingDeleteText => PendingDeleteSession is null
         ? ""
-        : $"确认删除《{PendingDeleteSession.Title}》？磁盘目录会一并移除，不可恢复。";
+        : $"Delete {PendingDeleteSession.Title}? The on-disk folder is removed too; this cannot be undone.";
 
     partial void OnPendingDeleteSessionChanged(SessionListItem? value)
     {
@@ -509,7 +509,7 @@ public partial class MainWindowViewModel
                     .Where(s => scopeIds is null || scopeIds.Contains(s.SessionId))
                     .Select(s => new SessionListItem(
                         s.SessionId,
-                        string.IsNullOrWhiteSpace(s.Title) ? "(未命名会话)" : s.Title!,
+                        string.IsNullOrWhiteSpace(s.Title) ? "(Untitled session)" : s.Title!,
                         Short(s.UpdatedAt ?? s.CreatedAt),
                         s.NumMessages,
                         s.ModelId,
@@ -601,12 +601,12 @@ public partial class MainWindowViewModel
         var id = item?.SessionId ?? SessionText;
         if (string.IsNullOrWhiteSpace(id) || string.Equals(id, "unknown", StringComparison.OrdinalIgnoreCase))
         {
-            ShowToast("当前没有会话 ID 可复制");
+            ShowToast("No session ID to copy");
             return;
         }
         CopyRequested?.Invoke(id);
-        ShowToast("已复制会话 ID");
-        AddAction("已复制会话 ID：" + id, "session", "session id 已复制");
+        ShowToast("Session ID copied");
+        AddAction("Copied session ID: " + id, "session", "Session ID copied");
     }
 
     /// <summary>第一步：把条目挂到确认条上（不落盘）。</summary>
@@ -628,7 +628,7 @@ public partial class MainWindowViewModel
         item.IsPinned = _pinnedSessions.Contains(item.SessionId);
         SavePins();
         ApplySessionFilter();
-        AddAction(item.IsPinned ? $"已置顶《{item.Title}》" : $"已取消置顶《{item.Title}》", "session", "");
+        AddAction(item.IsPinned ? $"Pinned {item.Title}" : $"Unpinned {item.Title}", "session", "");
     }
 
     /// <summary>R2：把会话标题的编辑条挂到条目上（保存时才写磁盘）。</summary>
@@ -656,7 +656,7 @@ public partial class MainWindowViewModel
         var ok = GrokSessionDisk.RenameSession(item.SessionId, title, Cwd);
         RenamingSession = null;
         AddLog(ok ? $"已重命名会话 {item.SessionId} → {title}" : $"重命名失败（未找到）: {item.SessionId}", "session");
-        if (ok) AddAction($"会话已重命名为《{title}》", "session", "会话标题已更新");
+        if (ok) AddAction($"Session renamed to {title}", "session", "Session title updated");
         _ = RefreshSessionsAsync();
     }
 
@@ -682,7 +682,7 @@ public partial class MainWindowViewModel
         var claim = store?.Read(item.SessionId, Cwd);
         if (store is not null && (store.IsOwnedByOther(claim) || store.HasForeignLiveTakeover(claim)))
         {
-            ShowToast("会话正被另一个窗口使用，无法删除");
+            ShowToast("This session is in use by another window and cannot be deleted");
             AddLog($"拒绝删除正被其它窗口使用的会话 {item.SessionId}", "session");
             return;
         }
@@ -692,7 +692,7 @@ public partial class MainWindowViewModel
             await CloseSessionRuntimeForDeleteAsync(live).ConfigureAwait(true);
             if (FindRuntime(item.SessionId) is not null)
             {
-                ShowToast($"会话关闭失败（{live.LocalId}）：稍后再试");
+                ShowToast($"Failed to close the session ({live.LocalId}); try again later");
                 AddLog($"删除中止：会话未能关闭 {item.SessionId}", "session");
                 return;
             }
@@ -704,7 +704,7 @@ public partial class MainWindowViewModel
         }
         var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
         AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到或目录被占用）: {item.SessionId}", "session");
-        if (ok) AddAction($"已删除会话 {item.Title}", "session", "会话已从磁盘移除");
+        if (ok) AddAction($"Deleted session {item.Title}", "session", "Session removed from disk");
         _ = RefreshSessionsAsync();
     }
 
@@ -729,8 +729,8 @@ public partial class MainWindowViewModel
                 Post(() =>
                 {
                     RefreshWorkerSessionTabs();
-                    AddAction($"worker {workerId} 已载入会话 {item.Title}", "worker",
-                        $"worker 会话已载入：{item.Title}");
+                    AddAction($"worker {workerId} loaded session {item.Title}", "worker",
+                        $"Worker session loaded: {item.Title}");
                     if (info is not null) SelectedWorker = Workers.FirstOrDefault(w => w.Id == workerId);
                 });
             }
@@ -754,7 +754,7 @@ public partial class MainWindowViewModel
         if (runtime is null || runtime.Session?.IsAlive != true)
         {
             HistoryOpen = false;
-            ShowToast("当前工作区没有运行中的 agent，无法载入会话");
+            ShowToast("No running agent in this workspace; cannot load the session");
             return;
         }
 
@@ -795,7 +795,7 @@ public partial class MainWindowViewModel
         }
 
         var seconds = Math.Max(0, (int)(DateTimeOffset.UtcNow - target.ReplayStartedAt).TotalSeconds);
-        var count = target.ReplayCount > 0 ? $"已接收 {target.ReplayCount:N0} 条 · " : "";
+        var count = target.ReplayCount > 0 ? $"{target.ReplayCount:N0} received · " : "";
         ReplayActive = true;
         ReplayText = $"{target.ReplayLabel}… {count}{seconds}s";
         if (!_replayTicker.IsEnabled) _replayTicker.Start();
@@ -828,7 +828,7 @@ public partial class MainWindowViewModel
         if (_activeSession is not { } runtime || runtime.Session?.IsAlive != true)
         {
             HistoryOpen = false;
-            ShowToast("当前工作区没有运行中的 agent，无法续接会话");
+            ShowToast("No running agent in this workspace; cannot resume the session");
             return;
         }
         HistoryOpen = false;
@@ -878,7 +878,7 @@ public partial class MainWindowViewModel
         TranscriptMarkdown.Append(sb, Rows);
 
         await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
-        Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));
+        Post(() => AddAction("Exported " + path, "export", "Exported " + Path.GetFileName(path)));
     }
 
     /// <summary>session_export MCP 入口：按 caller / workerId / cwd 取目标会话并落盘。</summary>

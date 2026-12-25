@@ -127,8 +127,8 @@ public sealed class WorkbenchViewModelTests
 
         Assert.Equal("term-1", first.Id);
         Assert.Equal("term-2", second.Id);
-        Assert.Equal("终端 1", first.Title);
-        Assert.Equal("终端 2", second.Title);
+        Assert.Equal("Terminal 1", first.Title);
+        Assert.Equal("Terminal 2", second.Title);
         Assert.Equal("term-2", workbench.ActiveTerminalId);
         Assert.Equal(2, workbench.Terminals.Count);
         Assert.True(workbench.HasTerminalTab);
@@ -252,7 +252,7 @@ public sealed class WorkbenchViewModelTests
 
         Assert.False(workbench.AgentTerminalsRunning);
         Assert.False(workbench.HasAgentTerminals);
-        Assert.Equal("agent 运行记录（0）", workbench.AgentTerminalSummary);
+        Assert.Equal("Agent runs (0)", workbench.AgentTerminalSummary);
     }
 
     [Fact]

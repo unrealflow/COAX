@@ -1333,7 +1333,7 @@ public sealed class SessionRuntime
     public DateTimeOffset ReplayStartedAt { get; private set; } = DateTimeOffset.UtcNow;
 
     /// <summary>进度文案前缀：「正在载入历史会话」/「正在续接历史会话」。</summary>
-    public string ReplayLabel { get; set; } = "正在载入历史会话";
+    public string ReplayLabel { get; set; } = "Loading session history";
 
     /// <summary>回放已应用的条数（状态栏进度用）。</summary>
     public int ReplayCount { get; set; }
@@ -1594,7 +1594,7 @@ public sealed class SessionRuntime
     public void BeginLoad(string targetSessionId)
     {
         if (string.IsNullOrEmpty(targetSessionId))
-            throw new ArgumentException("载入目标会话 id 不能为空", nameof(targetSessionId));
+            throw new ArgumentException("Load target session id must not be empty", nameof(targetSessionId));
         LoadingSessionId = targetSessionId;
     }
 
@@ -1622,7 +1622,7 @@ public sealed class SessionRuntime
 
     public string ModelName { get; set; } = "";
 
-    public string StatusPill { get; set; } = "就绪";
+    public string StatusPill { get; set; } = "Ready";
 
     public string StatusText { get; set; } = "";
 
@@ -1769,7 +1769,7 @@ public sealed partial class SessionTabRow : ObservableObject
     private int _unread;
 
     [ObservableProperty]
-    private string _status = "空闲";
+    private string _status = "Idle";
 
     /// <summary>派发会话的回报状态图标（等待 / 取消 / 已回报，空 = 不显示）。</summary>
     [ObservableProperty]

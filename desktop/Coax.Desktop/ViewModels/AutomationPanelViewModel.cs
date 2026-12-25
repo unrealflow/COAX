@@ -18,14 +18,14 @@ public sealed class CronJobRow
         Enabled = job.Enabled;
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
         LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
-        TriggerText = job.IsTurn ? "主回合后" : "定时";
+        TriggerText = job.IsTurn ? "After Turn" : "Scheduled";
         TargetText = !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
-            : "提醒";
+            : "Reminder";
         // agent 段（ChatACP runAgent）：作业行要能一眼看出「这条会由 agent 分析日志」。
         AgentText = job.HasAgentSegment
-            ? "agent 分析"
-            : job.RunAgent ? "agent（未配提示词）" : "";
+            ? "agent analysis"
+            : job.RunAgent ? "agent (no prompt)" : "";
         LastStatus = job.LastStatus ?? "";
         Detail = job.Detail ?? "";
     }
@@ -55,11 +55,11 @@ public sealed class CronJobRow
 
     public string TargetText { get; }
 
-    public string EnabledText => Enabled ? "启用" : "停用";
+    public string EnabledText => Enabled ? "Enabled" : "Disabled";
 
     public string MetaText => $"{TriggerText} · {TargetText}" +
         (AgentText.Length > 0 ? " · " + AgentText : "") +
-        $" · {EnabledText} · 下次={NextText} · 上次={LastText}";
+        $" · {EnabledText} · Next={NextText} · Last={LastText}";
 }
 
 /// <summary>一条到点的 cron 提醒：逐条保存，草稿不被覆盖。</summary>
@@ -92,7 +92,7 @@ public sealed partial class CronReminderRow : ObservableObject, ICronReminder
     [NotifyPropertyChangedFor(nameof(StateText))]
     private bool _delivered;
 
-    public string StateText => Applied ? "已填入输入框" : Delivered ? "待处理（草稿已保留）" : "待处理";
+    public string StateText => Applied ? "Inserted into composer" : Delivered ? "Pending (draft kept)" : "Pending";
 }
 
 /// <summary>tasks.json 任务行。</summary>
@@ -103,7 +103,7 @@ public sealed class TaskRow
         Label = definition.Label;
         Type = definition.Type;
         CommandText = BuildCommand(definition);
-        Group = definition.Group ?? "(默认组)";
+        Group = definition.Group ?? "(default group)";
     }
 
     public string Label { get; }
@@ -121,7 +121,7 @@ public sealed class TaskRow
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(definition.Command)) parts.Add(definition.Command!);
         parts.AddRange(definition.Args);
-        return parts.Count == 0 ? "(无 command)" : string.Join(' ', parts);
+        return parts.Count == 0 ? "(no command)" : string.Join(' ', parts);
     }
 }
 
@@ -211,7 +211,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         var row = new CronReminderRow(job, DateTimeOffset.Now);
         Reminders.Add(row);
         OnPropertyChanged(nameof(HasReminders));
-        StatusText = $"cron 到点 {Reminders.Count} 条待处理（{job.Id}）";
+        StatusText = $"cron due: {Reminders.Count} pending ({job.Id})";
         return row;
     }
 
@@ -225,7 +225,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         row.Applied = true;
         row.Delivered = true;
         SelectedReminder = row;
-        StatusText = $"已把 {row.JobId} 的提醒填进输入框";
+        StatusText = $"Inserted reminder for {row.JobId} into the composer";
     }
 
     [RelayCommand]
@@ -234,7 +234,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         Reminders.Clear();
         SelectedReminder = null;
         OnPropertyChanged(nameof(HasReminders));
-        StatusText = "cron 提醒已清空";
+        StatusText = "cron reminders cleared";
     }
 
     public ObservableCollection<TaskRow> Tasks { get; } = [];
@@ -283,22 +283,22 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private string _validationOutput = "";
 
     [ObservableProperty]
-    private string _statusText = "cron 调度器运行中";
+    private string _statusText = "cron scheduler running";
 
     [ObservableProperty]
-    private string _gitText = "（未取快照）";
+    private string _gitText = "(no snapshot)";
 
     [ObservableProperty]
-    private string _contextText = "（未构建）";
+    private string _contextText = "(not built)";
 
     [ObservableProperty]
-    private string _suggestText = "（未查询）";
+    private string _suggestText = "(not queried)";
 
     [ObservableProperty]
     private string _diagnosticsText = "";
 
     [ObservableProperty]
-    private string _taskOutputText = "（未执行）";
+    private string _taskOutputText = "(not run)";
 
     [ObservableProperty]
     private string _autoContinueText = "";
@@ -315,9 +315,9 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         get
         {
             var channels = FeishuCard.ResolveChannels([FeishuCard.AllChannels]);
-            if (channels.Count == 0) return "未配置（coax-channels.jsonc）";
-            var names = string.Join("、", channels.Select(c => c.Name));
-            return $"已配置 {channels.Count} 个渠道：{names}";
+            if (channels.Count == 0) return "Not configured (coax-channels.jsonc)";
+            var names = string.Join(", ", channels.Select(c => c.Name));
+            return $"Configured {channels.Count} channels: {names}";
         }
     }
 
@@ -328,7 +328,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         Jobs.Clear();
         foreach (var job in _service.Jobs) Jobs.Add(new CronJobRow(job));
         if (selectedId is not null) SelectedJob = Jobs.FirstOrDefault(j => j.Id == selectedId) ?? Jobs.FirstOrDefault();
-        StatusText = $"cron 作业 {Jobs.Count} 个（{Jobs.Count(j => j.Enabled)} 启用） · {CronPath}";
+        StatusText = $"cron jobs: {Jobs.Count} ({Jobs.Count(j => j.Enabled)} enabled) · {CronPath}";
         OnPropertyChanged(nameof(FeishuText));
     }
 
@@ -337,17 +337,17 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (string.IsNullOrWhiteSpace(NewJobId) || string.IsNullOrWhiteSpace(NewJobCron))
         {
-            StatusText = "新增作业需要 id 与 cron 表达式";
+            StatusText = "A new job needs an id and a cron expression";
             return;
         }
         if (!CronExpression.TryParse(NewJobCron, out _, out var error))
         {
-            StatusText = "cron 表达式无效：" + error;
+            StatusText = "Invalid cron expression: " + error;
             return;
         }
         var job = _service.AddJob(NewJobId.Trim(), NewJobCron.Trim(), NewJobPrompt.Trim());
         SelectedJob = Jobs.FirstOrDefault(j => j.Id == job.Id);
-        StatusText = $"作业 {job.Id} 已写入（下次运行 {job.NextRun?.ToLocalTime():MM-dd HH:mm:ss}）";
+        StatusText = $"Job {job.Id} saved (next run {job.NextRun?.ToLocalTime():MM-dd HH:mm:ss})";
         NewJobId = "";
         NewJobPrompt = "";
     }
@@ -357,7 +357,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (SelectedJob is null) return;
         var id = SelectedJob.Id;
-        StatusText = _service.RemoveJob(id) ? $"作业 {id} 已删除" : $"作业 {id} 不存在";
+        StatusText = _service.RemoveJob(id) ? $"Job {id} deleted" : $"Job {id} does not exist";
     }
 
     [RelayCommand]
@@ -365,7 +365,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (SelectedJob is null) return;
         _service.SetJobEnabled(SelectedJob.Id, !SelectedJob.Enabled);
-        StatusText = $"作业 {SelectedJob.Id} 已{(SelectedJob.Enabled ? "停用" : "启用")}";
+        StatusText = $"Job {SelectedJob.Id} {(SelectedJob.Enabled ? "disabled" : "enabled")}";
     }
 
     private void LoadValidation()
@@ -394,8 +394,8 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         var settings = CurrentValidation();
         ValidationOutput = _service.SaveValidation(settings)
-            ? "已保存到 agents.json：" + settings
-            : "配置未写盘：agents.json 写入失败（可能已损坏隔离或写锁超时），请检查后重试";
+            ? "Saved to agents.json: " + settings
+            : "Config not saved: agents.json write failed (possibly quarantined or write lock timed out); check and retry";
     }
 
     [RelayCommand]
@@ -404,14 +404,14 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         if (SelectedTask is null) return;
         ValidationTask = SelectedTask.Label;
         ValidationSource = "task";
-        ValidationOutput = $"已选任务 {SelectedTask.Label}（记得保存）";
+        ValidationOutput = $"Selected task {SelectedTask.Label} (remember to save)";
     }
 
     [RelayCommand]
     private async Task RunValidationAsync()
     {
         var settings = CurrentValidation();
-        ValidationOutput = $"执行中… source={settings.Source}";
+        ValidationOutput = $"Running… source={settings.Source}";
         var result = await _service.RunValidationAsync(settings).ConfigureAwait(true);
         ValidationOutput = result.Detail + "\n" + Truncate(result.Output, 4000);
     }
@@ -431,13 +431,13 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (SelectedTask is null)
         {
-            TaskOutputText = "（没有可执行任务：需要先配置任务表）";
+            TaskOutputText = "(no runnable tasks: configure the task list first)";
             return;
         }
-        TaskOutputText = $"执行中… {SelectedTask.Label}";
+        TaskOutputText = $"Running… {SelectedTask.Label}";
         var result = await _service.Tasks.RunAsync(SelectedTask.Label).ConfigureAwait(true);
         TaskOutputText =
-            $"任务={SelectedTask.Label} · ok={result.Ok} · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms\n" +
+            $"task={SelectedTask.Label} · ok={result.Ok} · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms\n" +
             (string.IsNullOrEmpty(result.Error) ? "" : "error: " + result.Error + "\n") +
             Truncate(result.Output, 4000);
     }
@@ -447,10 +447,10 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (string.IsNullOrWhiteSpace(CommandText))
         {
-            TaskOutputText = "命令为空";
+            TaskOutputText = "Command is empty";
             return;
         }
-        TaskOutputText = "执行中… " + CommandText;
+        TaskOutputText = "Running… " + CommandText;
         var result = await _service.Tasks.RunCommandAsync(CommandText).ConfigureAwait(true);
         TaskOutputText =
             $"cmd={CommandText} · ok={result.Ok} · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms\n" +
@@ -461,12 +461,12 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     [RelayCommand]
     private async Task GitSnapshotAsync()
     {
-        GitText = "取快照…";
+        GitText = "Taking snapshot…";
         var snapshot = await _service.CaptureGitSnapshotAsync().ConfigureAwait(true);
         GitText = snapshot.Available
-            ? $"head={snapshot.Head} · branch={snapshot.Branch} · 变更 {snapshot.ChangedFiles} 个文件\n" +
+            ? $"head={snapshot.Head} · branch={snapshot.Branch} · {snapshot.ChangedFiles} changed files\n" +
               Truncate(snapshot.DiffStat ?? "", 1200)
-            : "不可用：" + snapshot.Error;
+            : "Unavailable: " + snapshot.Error;
     }
 
     [RelayCommand]
@@ -480,7 +480,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private void SuggestFiles()
     {
         var files = _service.SuggestFiles(SuggestQuery ?? "", 12);
-        SuggestText = files.Count == 0 ? "（无命中）" : string.Join('\n', files);
+        SuggestText = files.Count == 0 ? "(no matches)" : string.Join('\n', files);
     }
 
     [RelayCommand]
@@ -492,9 +492,9 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     [RelayCommand]
     private async Task PushFeishuAsync()
     {
-        StatusText = "飞书卡片推送中…";
-        var ok = await _service.PushFeishuAsync("Coax 自动化面板", $"cwd={_cwd} · 作业 {Jobs.Count} 个").ConfigureAwait(true);
-        StatusText = ok ? "飞书卡片已推送" : "飞书卡片未推送（未配置渠道或投递失败，详见日志）";
+        StatusText = "Pushing Feishu card…";
+        var ok = await _service.PushFeishuAsync("Coax Automation Panel", $"cwd={_cwd} · {Jobs.Count} jobs").ConfigureAwait(true);
+        StatusText = ok ? "Feishu card pushed" : "Feishu card not pushed (no channels configured or delivery failed; see logs)";
     }
 
     [RelayCommand]
@@ -502,12 +502,12 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     {
         if (_setAutoContinue is null)
         {
-            StatusText = "auto-continue 开关未接入（面板只读）";
+            StatusText = "auto-continue toggle is not wired up (panel is read-only)";
             return;
         }
         _setAutoContinue(!AutoContinueEnabled);
         RefreshAutoContinue();
-        StatusText = $"auto-continue {(AutoContinueEnabled ? "开" : "关")}";
+        StatusText = $"auto-continue {(AutoContinueEnabled ? "on" : "off")}";
     }
 
     /// <summary>从共用配置刷新 auto-continue 状态与说明（含 maxConsecutive / patterns）。</summary>

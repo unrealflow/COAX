@@ -103,7 +103,7 @@ public sealed class TodoStore
         }
         catch (Exception ex)
         {
-            return Quarantine($"无法读取 {QueuePath}：{ex.Message}");
+            return Quarantine($"Cannot read {QueuePath}: {ex.Message}");
         }
 
         lock (_gate)
@@ -111,15 +111,15 @@ public sealed class TodoStore
             if (_loadError is not null) return new TodoQueueSnapshot(SchemaVersion, _now(), [], _loadError);
         }
         if (text is null) return new TodoQueueSnapshot(SchemaVersion, _now(), [], null);
-        if (text.Trim().Length == 0) return Quarantine("queue.json 是空文件");
+        if (text.Trim().Length == 0) return Quarantine("queue.json is empty");
 
         try
         {
             var root = JsonNode.Parse(text) as JsonObject;
-            if (root is null) return Quarantine("queue.json 顶层不是对象");
+            if (root is null) return Quarantine("queue.json is not a JSON object");
             var version = Json.IntOf(root, "v") ?? 0;
             if (version > SchemaVersion)
-                return Quarantine($"queue.json schema v={version} 高于本程序支持的 v={SchemaVersion}");
+                return Quarantine($"queue.json schema v={version} is newer than the supported v={SchemaVersion}");
             var items = ParseItems(root["items"]);
             return new TodoQueueSnapshot(
                 version < 1 ? 1 : version,
@@ -129,7 +129,7 @@ public sealed class TodoStore
         }
         catch (Exception ex)
         {
-            return Quarantine("queue.json 解析失败：" + ex.Message);
+            return Quarantine("Failed to parse queue.json: " + ex.Message);
         }
     }
 
@@ -225,7 +225,7 @@ public sealed class TodoStore
             {
                 if (items.Count(i => i.Status == TodoStatus.Pending) >= settings.MaxPendingItems)
                 {
-                    ctx.Error = $"待做条目已达上限 {settings.MaxPendingItems}";
+                    ctx.Error = $"Pending item limit reached ({settings.MaxPendingItems})";
                     return false;
                 }
                 var item = new TodoItem
@@ -245,7 +245,7 @@ public sealed class TodoStore
                 return true;
             }, "todo.created", newId, out error, origin == TodoOrigin.Agent ? "agent" : "user"))
         {
-            if (error is null) error = "写入失败";
+            if (error is null) error = "Write failed";
             return false;
         }
         created = Get(newId);
@@ -279,7 +279,7 @@ public sealed class TodoStore
                 if (item is null) { ctx.Error = "unknown todo id"; return false; }
                 if (item.Status is not (TodoStatus.Pending or TodoStatus.Paused))
                 {
-                    ctx.Error = $"状态 {item.Status} 不可认领";
+                    ctx.Error = $"Status {item.Status} cannot be claimed";
                     return false;
                 }
                 item.Status = TodoStatus.Running;
@@ -448,7 +448,7 @@ public sealed class TodoStore
         {
             var item = items.FirstOrDefault(i => i.Id == id);
             if (item is null) { ctx.Error = "unknown todo id"; return false; }
-            if (item.Status == TodoStatus.Running) { ctx.Error = "进行中的条目不重试"; return false; }
+            if (item.Status == TodoStatus.Running) { ctx.Error = "Running items cannot be retried"; return false; }
             item.Status = TodoStatus.Pending;
             item.BlockedReason = null;
             item.EndedAt = null;
@@ -473,12 +473,12 @@ public sealed class TodoStore
             var index = items.FindIndex(i => i.Id == id);
             if (index < 0) { ctx.Error = "unknown todo id"; return false; }
             var source = items[index];
-            if (source.Status == TodoStatus.Running) { ctx.Error = "进行中的条目不重试"; return false; }
-            if (source.Status == TodoStatus.Pending) { ctx.Error = "待做条目已在队列中"; return false; }
+            if (source.Status == TodoStatus.Running) { ctx.Error = "Running items cannot be retried"; return false; }
+            if (source.Status == TodoStatus.Pending) { ctx.Error = "The pending item is already queued"; return false; }
             var maxPending = _settings().MaxPendingItems;
             if (items.Count(i => i.Status == TodoStatus.Pending) >= maxPending)
             {
-                ctx.Error = $"待做条目已达上限 {maxPending}";
+                ctx.Error = $"Pending item limit reached ({maxPending})";
                 return false;
             }
             var now = _now();
@@ -500,7 +500,7 @@ public sealed class TodoStore
         }, "todo.retried", newId, out error, "user", "old=" + id);
         if (!written)
         {
-            if (error is null) error = "写入失败";
+            if (error is null) error = "Write failed";
             return false;
         }
         created = Get(newId);
@@ -797,7 +797,7 @@ public sealed class TodoStore
         {
             if (_loadError is not null) return new TodoQueueSnapshot(SchemaVersion, _now(), [], _loadError);
             var target = AtomicFile.TryQuarantine(QueuePath);
-            _loadError = target is null ? error : $"{error}（已隔离到 {Path.GetFileName(target)}）";
+            _loadError = target is null ? error : $"{error} (quarantined to {Path.GetFileName(target)})";
             _log?.Invoke("[todo] " + _loadError);
             AppendEvent("store.quarantined", null, "system", _loadError);
             return new TodoQueueSnapshot(SchemaVersion, _now(), [], _loadError);

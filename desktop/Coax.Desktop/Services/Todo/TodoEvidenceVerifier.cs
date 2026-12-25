@@ -56,7 +56,7 @@ public sealed class TodoEvidenceVerifier
                     var command = check.Command?.Trim();
                     if (string.IsNullOrEmpty(command))
                     {
-                        checks.Add(new TodoEvidenceCheck("check.command", "(空)", false, true, "检查项缺少 command"));
+                        checks.Add(new TodoEvidenceCheck("check.command", "(空)", false, true, "The check has no command"));
                         failures.Add("check.command: 检查项缺少 command");
                         continue;
                     }
@@ -68,7 +68,7 @@ public sealed class TodoEvidenceVerifier
                     var detail = $"exit={result.ExitCode?.ToString() ?? "-"} expect={expect} ms={result.DurationMs}" +
                                  (string.IsNullOrEmpty(result.Error) ? "" : " err=" + result.Error);
                     checks.Add(new TodoEvidenceCheck("check.command", command, ok, true, detail));
-                    if (!ok) failures.Add($"check.command 失败：{command}（{detail}）");
+                    if (!ok) failures.Add($"check.command failed: {command} ({detail})");
                     break;
                 }
                 case TodoCheckKind.FileContains:
@@ -76,29 +76,29 @@ public sealed class TodoEvidenceVerifier
                     var path = Resolve(check.Path);
                     if (path is null)
                     {
-                        checks.Add(new TodoEvidenceCheck("check.fileContains", "(空路径)", false, true, "检查项缺少 path"));
-                        failures.Add("check.fileContains: 检查项缺少 path");
+                        checks.Add(new TodoEvidenceCheck("check.fileContains", "(empty path)", false, true, "The check has no path"));
+                        failures.Add("check.fileContains: the check has no path");
                         continue;
                     }
                     var (read, text, error) = ReadText(path);
                     if (!read)
                     {
-                        checks.Add(new TodoEvidenceCheck("check.fileContains", check.Path!, false, true, error ?? "读取失败"));
-                        failures.Add($"check.fileContains 读取失败：{check.Path}");
+                        checks.Add(new TodoEvidenceCheck("check.fileContains", check.Path!, false, true, error ?? "Read failed"));
+                        failures.Add($"check.fileContains read failed: {check.Path}");
                         continue;
                     }
                     var found = Matches(text!, check.Pattern, out var patternError);
                     if (patternError is not null)
                     {
                         checks.Add(new TodoEvidenceCheck("check.fileContains", check.Path!, false, true, patternError));
-                        failures.Add($"check.fileContains 模式非法：{check.Path}");
+                        failures.Add($"check.fileContains has an invalid pattern: {check.Path}");
                         continue;
                     }
                     var ok = check.Expect == TodoExpectation.Absent ? !found : found;
                     checks.Add(new TodoEvidenceCheck("check.fileContains", check.Path! +
-                        (check.Expect == TodoExpectation.Absent ? "（不得包含）" : "（需包含）"), ok, true,
-                        found ? "命中" : "未命中"));
-                    if (!ok) failures.Add($"check.fileContains 未通过：{check.Path}");
+                        (check.Expect == TodoExpectation.Absent ? "(must not contain)" : "(must contain)"), ok, true,
+                        found ? "found" : "not found"));
+                    if (!ok) failures.Add($"check.fileContains failed: {check.Path}");
                     break;
                 }
             }
@@ -115,7 +115,7 @@ public sealed class TodoEvidenceVerifier
 
         if (evidence.Count == 0)
         {
-            failures.Add("没有提交任何证据；文件类需 path，命令类需 command");
+            failures.Add("No evidence was submitted; file checks need a path, command checks need a command");
             return new TodoVerificationResult(false, false, checks, failures);
         }
 
@@ -126,7 +126,7 @@ public sealed class TodoEvidenceVerifier
             checks.Add(check);
             if (!check.Ok)
             {
-                failures.Add($"{check.Kind} 未通过：{check.Target}（{check.Detail}）");
+                failures.Add($"{check.Kind} failed: {check.Target} ({check.Detail})");
                 continue;
             }
             if (check.Strong) strong++;
@@ -147,27 +147,27 @@ public sealed class TodoEvidenceVerifier
             {
                 var path = Resolve(evidence.Path);
                 if (path is null || !File.Exists(path))
-                    return new TodoEvidenceCheck("file", evidence.Path ?? "(空路径)", false, true, "文件不存在");
+                    return new TodoEvidenceCheck("file", evidence.Path ?? "(empty path)", false, true, "File does not exist");
                 var size = new FileInfo(path).Length;
                 var minBytes = evidence.MinBytes ?? 1;
                 if (size < minBytes)
                     return new TodoEvidenceCheck("file", evidence.Path!, false, true,
-                        $"字节数 {size} < {minBytes}");
+                        $"size {size} < {minBytes}");
                 if (evidence.ExpectChangedSinceStart)
                 {
                     var mtime = File.GetLastWriteTimeUtc(path);
                     if (mtime < changedSince.UtcDateTime)
                         return new TodoEvidenceCheck("file", evidence.Path!, false, true,
-                            $"mtime {mtime:O} 早于本项开始 {changedSince.UtcDateTime:O}");
+                            $"mtime {mtime:O} predates the start of this item {changedSince.UtcDateTime:O}");
                 }
                 if (!string.IsNullOrEmpty(evidence.Contains))
                 {
                     var (read, text, error) = ReadText(path);
                     if (!read)
-                        return new TodoEvidenceCheck("file", evidence.Path!, false, true, error ?? "读取失败");
+                        return new TodoEvidenceCheck("file", evidence.Path!, false, true, error ?? "Read failed");
                     if (!text!.Contains(evidence.Contains, StringComparison.Ordinal))
                         return new TodoEvidenceCheck("file", evidence.Path!, false, true,
-                            "正文不含 " + evidence.Contains);
+                            "text does not contain " + evidence.Contains);
                 }
                 return new TodoEvidenceCheck("file", evidence.Path!, true, true, $"bytes={size}");
             }
@@ -175,10 +175,10 @@ public sealed class TodoEvidenceVerifier
             {
                 var command = evidence.Command?.Trim();
                 if (string.IsNullOrEmpty(command))
-                    return new TodoEvidenceCheck("command", "(空命令)", false, true, "证据缺少 command");
+                    return new TodoEvidenceCheck("command", "(empty command)", false, true, "Evidence has no command");
                 if (!_settings().AllowHostRerunCommands)
                     return new TodoEvidenceCheck("command", command, true, false,
-                        "宿主重跑已关闭：未复核，降级为弱证据");
+                        "Host re-run is off: not verified, downgraded to weak evidence");
                 var timeout = Math.Clamp(evidence.TimeoutMs ?? CheckTimeoutMs, 5_000, 600_000);
                 var result = await _tasks.RunCommandAsync(command, new TaskRunOptions(TimeoutMs: timeout), _cwd, ct)
                     .ConfigureAwait(false);
@@ -187,7 +187,7 @@ public sealed class TodoEvidenceVerifier
                 var ok = result.ExitCode == expect;
                 var detail = $"exit={result.ExitCode?.ToString() ?? "-"} expect={expect} ms={result.DurationMs}" +
                              (string.IsNullOrEmpty(result.Error) ? "" : " err=" + result.Error) +
-                             "（宿主重新执行）";
+                             "(re-run by the host)";
                 return new TodoEvidenceCheck("command", command, ok, true, detail);
             }
             case TodoEvidenceKind.Grep:
@@ -197,7 +197,7 @@ public sealed class TodoEvidenceVerifier
                     : [evidence.Path ?? "."];
                 var resolved = paths.Select(Resolve).Where(p => p is not null).Select(p => p!).ToList();
                 if (resolved.Count == 0)
-                    return new TodoEvidenceCheck("grep", evidence.Pattern ?? "(空)", false, true, "没有可扫描路径");
+                    return new TodoEvidenceCheck("grep", evidence.Pattern ?? "(empty)", false, true, "No scannable path");
                 var (found, scanned, hit) = Scan(resolved, evidence.Pattern);
                 var ok = evidence.Expect == TodoExpectation.Absent ? !found : found;
                 return new TodoEvidenceCheck("grep", evidence.Pattern ?? "", ok, true,
@@ -205,7 +205,7 @@ public sealed class TodoEvidenceVerifier
             }
             default:
                 return new TodoEvidenceCheck("note", (evidence.Text ?? "").Trim() is { Length: > 60 } note
-                    ? note[..60] + "…" : evidence.Text ?? "", true, false, "仅记录");
+                    ? note[..60] + "…" : evidence.Text ?? "", true, false, "recorded only");
         }
     }
 
@@ -231,7 +231,7 @@ public sealed class TodoEvidenceVerifier
             try { return Regex.IsMatch(text, pattern[6..]); }
             catch (Exception ex)
             {
-                error = "正则非法：" + ex.Message;
+                error = "Invalid regular expression: " + ex.Message;
                 return false;
             }
         }

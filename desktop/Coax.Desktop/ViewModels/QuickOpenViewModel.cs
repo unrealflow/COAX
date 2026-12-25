@@ -75,7 +75,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         Query = "";
         SelectedIndex = 0;
         Loading = true;
-        StatusText = "正在准备文件索引…";
+        StatusText = "Preparing file index…";
         Refresh(cancelDebounce: true);
         var root = _root();
         QuickOpenService.EnsureBuilt(root, () => _ui.Post(() =>
@@ -155,10 +155,10 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         SelectedIndex = Results.Count == 0 ? -1 : Math.Clamp(keep < 0 ? 0 : keep, 0, Results.Count - 1);
         Loading = false;
         StatusText = Results.Count == 0
-            ? (Query.Trim().Length == 0 ? "还没有最近文件；输入文件名开始搜索" : "没有匹配的文件")
+            ? (Query.Trim().Length == 0 ? "No recent files; type a file name to search" : "No matching files")
             : Query.Trim().Length == 0
-                ? $"最近 {Results.Count} 个文件 · 输入文件名搜索全部"
-                : $"{Results.Count} 个结果";
+                ? $"Last {Results.Count} files · type a file name to search all"
+                : $"{Results.Count} results";
         OnPropertyChanged(nameof(HasResults));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(SelectedItem));

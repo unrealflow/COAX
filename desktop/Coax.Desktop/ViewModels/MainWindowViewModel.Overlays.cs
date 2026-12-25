@@ -44,7 +44,7 @@ public partial class MainWindowViewModel
         // 不让面板打开成「里面全是灰的」。
         if (!HistoryOpen && HistoryWorkerId is null && !HasLiveAgent)
         {
-            ShowToast("先启动 agent 再打开会话历史");
+            ShowToast("Start the agent before opening session history");
             return;
         }
         HistoryOpen = !HistoryOpen;
@@ -106,7 +106,7 @@ public partial class MainWindowViewModel
         var index = Array.IndexOf(LogLevelOrder, _logLevel);
         var next = LogLevelOrder[(index + 1 + LogLevelOrder.Length) % LogLevelOrder.Length];
         LogLevel = next;
-        ShowToast("日志级别：" + next);
+        ShowToast("Log level: " + next);
         if (SettingsOpen && DiagnosticsExpanded) RefreshSettingsFacts();
     }
 
@@ -117,13 +117,13 @@ public partial class MainWindowViewModel
         ShowThinking = !ShowThinking;
         _agentsConfig.Set(JsonValue.Create(ShowThinking), "ui", "showThinking");
         if (!_agentsConfig.Save())
-            AddLog($"思考块显示设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
+            AddLog($"Thinking visibility setting not saved: {_agentsConfig.SaveFailureText}", "setting");
         foreach (var runtime in _sessionRuntimes.ToList())
         {
             if (runtime.Replaying) continue;
             Stream.RebuildDisplay(runtime);
         }
-        ShowToast(ShowThinking ? "已显示思考过程" : "已隐藏思考过程");
+        ShowToast(ShowThinking ? "Thinking shown" : "Thinking hidden");
     }
 
     /// <summary>X-06：Esc 先取消三页里待确认的删除（返回是否取消了任一条）。</summary>
@@ -185,8 +185,8 @@ public partial class MainWindowViewModel
         await session.CancelAsync().ConfigureAwait(false);
         Post(() =>
         {
-            StatusPill = "就绪";
-            StatusText = "已取消当前回合";
+            StatusPill = "Ready";
+            StatusText = "Current turn cancelled";
             StatusState = "ready";
         });
     }
@@ -249,40 +249,40 @@ public partial class MainWindowViewModel
 
     private IEnumerable<CommandItem> AllCommands()
     {
-        yield return new CommandItem("新建会话", "清空会话流并重新开始当前会话", "app",
+        yield return new CommandItem("New session", "Clears the transcript and starts this session over", "app",
             ShortcutTable.KeysFor(ShortcutCommand.NewSession));
-        yield return new CommandItem("重启 agent", "杀掉当前 agent 进程并重新握手", "app",
+        yield return new CommandItem("Restart agent", "Kills the agent process and performs a new handshake", "app",
             ShortcutTable.KeysFor(ShortcutCommand.RestartAgent));
-        yield return new CommandItem("会话历史", "读取 ~/.grok/sessions 的历史会话", "app",
+        yield return new CommandItem("Session history", "Browse sessions from ~/.grok/sessions", "app",
             ShortcutTable.KeysFor(ShortcutCommand.SessionHistory));
-        yield return new CommandItem("复制会话 ID", "把当前会话的 ACP session id 复制到剪贴板", "app");
-        yield return new CommandItem("归档所有会话", "把当前工作区已加载的会话全部归档（历史列表里收起）", "app");
-        yield return new CommandItem(ShowArchivedSessions ? "隐藏已归档会话" : "显示已归档会话",
-            "会话历史列表是否包含已归档会话", "app");
+        yield return new CommandItem("Copy session ID", "Copies the current ACP session id to the clipboard", "app");
+        yield return new CommandItem("Archive all sessions", "Archives every loaded session in this workspace (hidden from history)", "app");
+        yield return new CommandItem(ShowArchivedSessions ? "Hide archived sessions" : "Show archived sessions",
+            "Whether the history list includes archived sessions", "app");
         // 工作区切换：按名称 / 路径模糊匹配（dsh 0.2.3-alpha.1「新建会话时可按名称或目录路径搜索工作区」）。
         foreach (var workspace in Workspaces)
         {
             yield return new CommandItem(
-                "切换到工作区：" + workspace.DisplayName,
+                "Switch to workspace: " + workspace.DisplayName,
                 workspace.Path,
                 "workspace");
         }
-        yield return new CommandItem("导出 Markdown", "把当前会话流导出为 Markdown", "app");
-        yield return new CommandItem("报文检查器", "查看上下行 JSON-RPC 报文", "app",
+        yield return new CommandItem("Export Markdown", "Exports the current transcript as Markdown", "app");
+        yield return new CommandItem("Message inspector", "Inspect JSON-RPC traffic in both directions", "app",
             ShortcutTable.KeysFor(ShortcutCommand.Inspector));
-        yield return new CommandItem("输出日志", "检查器的 app 通道：界面 / MCP / 桥的日志", "app");
-        yield return new CommandItem("日志级别", "切换运行日志过滤：error / warn / info / debug / trace", "app");
-        yield return new CommandItem("设置", "批准档位 / 主题包 / 写守卫 / auto-continue", "app",
+        yield return new CommandItem("Output log", "Inspector app channel: UI, MCP and bridge logs", "app");
+        yield return new CommandItem("Log level", "Cycle the runtime log filter: error / warn / info / debug / trace", "app");
+        yield return new CommandItem("Settings", "Approval mode / theme pack / write guard / auto-continue", "app",
             ShortcutTable.KeysFor(ShortcutCommand.Settings));
-        yield return new CommandItem(ShowThinking ? "隐藏思考过程" : "显示思考过程",
-            "会话流里的思考块整体显示 / 隐藏（Grok 的 show_thinking_blocks）", "app",
+        yield return new CommandItem(ShowThinking ? "Hide thinking" : "Show thinking",
+            "Shows or hides every thinking block in the transcript (Grok show_thinking_blocks)", "app",
             ShortcutTable.KeysFor(ShortcutCommand.ToggleThinking));
         yield return new CommandItem(
-            ComputerUseEnabled ? "关闭计算机操作（Computer Use）" : "开启计算机操作（Computer Use）",
-            "让 agent 通过 dsh 桌面版自带的 cua-mcp 操作本机桌面（复用安装，不另装一套）", "app");
-        yield return new CommandItem("重新检测 Computer Use",
+            ComputerUseEnabled ? "Disable computer use" : "Enable computer use",
+            "Lets the agent control this desktop through the cua-mcp bundled with dsh desktop (reuses the installed stack)", "app");
+        yield return new CommandItem("Re-detect computer use",
             ComputerUseDetail, "app");
-        yield return new CommandItem("取消回合", "发送 session/cancel", "app");
+        yield return new CommandItem("Cancel turn", "Sends session/cancel", "app");
         foreach (var c in Commands) yield return c;
     }
 
@@ -290,33 +290,33 @@ public partial class MainWindowViewModel
     {
         switch (name)
         {
-            case "新建会话":
+            case "New session":
                 // Super 表面按当前上下文开 Super 对话；工作区表面保持原「重启当前会话」语义。
                 if (_superSurfaceActive) _ = StartSuperagentConversationAsync();
                 else _ = RestartAsync(null);
                 break;
-            case "重启 agent": _ = RestartAsync(null); break;
-            case "会话历史": ToggleHistory(); break;
-            case "复制会话 ID": CopySessionId(null); break;
-            case "归档所有会话": ArchiveAllSessions(); break;
-            case "显示已归档会话": ShowArchivedSessions = true; break;
-            case "隐藏已归档会话": ShowArchivedSessions = false; break;
-            case "导出 Markdown": _ = ExportAsync(); break;
-            case "报文检查器": ToggleInspector(); break;
-            case "输出日志": ShowLog(); break;
-            case "日志级别": CycleLogLevel(); break;
-            case "设置": ToggleSettings(); break;
-            case "显示思考过程":
-            case "隐藏思考过程": ToggleThinkingVisibility(); break;
-            case "取消回合": _ = CancelAsync(); break;
-            case "开启计算机操作（Computer Use）":
-            case "关闭计算机操作（Computer Use）": ToggleComputerUse(); break;
-            case "重新检测 Computer Use": RefreshComputerUse(); break;
+            case "Restart agent": _ = RestartAsync(null); break;
+            case "Session history": ToggleHistory(); break;
+            case "Copy session ID": CopySessionId(null); break;
+            case "Archive all sessions": ArchiveAllSessions(); break;
+            case "Show archived sessions": ShowArchivedSessions = true; break;
+            case "Hide archived sessions": ShowArchivedSessions = false; break;
+            case "Export Markdown": _ = ExportAsync(); break;
+            case "Message inspector": ToggleInspector(); break;
+            case "Output log": ShowLog(); break;
+            case "Log level": CycleLogLevel(); break;
+            case "Settings": ToggleSettings(); break;
+            case "Show thinking":
+            case "Hide thinking": ToggleThinkingVisibility(); break;
+            case "Cancel turn": _ = CancelAsync(); break;
+            case "Enable computer use":
+            case "Disable computer use": ToggleComputerUse(); break;
+            case "Re-detect computer use": RefreshComputerUse(); break;
             default:
                 // 工作区切换项按前缀识别：候选由 <see cref="AllCommands"/> 按当前工作区列表生成，
                 // 名称里的工作区显示名就是唯一键（同名工作区由路径尾段区分，见 WorkspaceRow）。
-                if (name.StartsWith("切换到工作区：", StringComparison.Ordinal)
-                    && Workspaces.FirstOrDefault(w => name == "切换到工作区：" + w.DisplayName) is { } target)
+                if (name.StartsWith("Switch to workspace: ", StringComparison.Ordinal)
+                    && Workspaces.FirstOrDefault(w => name == "Switch to workspace: " + w.DisplayName) is { } target)
                 {
                     OpenWorkspaceCommand.Execute(target);
                 }
@@ -345,14 +345,14 @@ public partial class MainWindowViewModel
     public string SpectatorHeadLabel => SelectedSpectator?.Label ?? "";
 
     public string SpectatorHeadMeta => SelectedSpectator is { } spectator
-        ? $"{spectator.StatusText} · {spectator.Messages.Count} 条消息 · 只读"
+        ? $"{spectator.StatusText} · {spectator.Messages.Count} messages · read-only"
         : "";
 
     public bool HasSpectators => Spectators.Count > 0;
 
     public string SpectatorSectionCount => Spectators.Count > 0 ? Spectators.Count.ToString() : "";
 
-    public string SpectatorEmptyText => "暂无旁观（主会话派发子代理时出现）";
+    public string SpectatorEmptyText => "No spectate sessions yet (they appear when the primary session dispatches a subagent)";
 
     /// <summary>已移除的旁观条目（工具行 id → 移除时的 revision；有新增内容会重新出现）。</summary>
     private readonly Dictionary<string, int> _dismissedSpectators = new(StringComparer.Ordinal);
@@ -449,7 +449,7 @@ public partial class MainWindowViewModel
         if (!persist) return;
         _agentsConfig.Set(locked, "workers", "primaryCreateLock");
         if (!_agentsConfig.Save())
-            AddLog($"primary 创建锁设置未写盘：{_agentsConfig.SaveFailureText}", "worker");
+            AddLog($"Primary create lock not saved: {_agentsConfig.SaveFailureText}", "worker");
     }
 
     [RelayCommand]
@@ -472,19 +472,19 @@ public partial class MainWindowViewModel
     private string _workflowInput = "";
 
     [ObservableProperty]
-    private string _workflowStatusText = "未运行";
+    private string _workflowStatusText = "Not running";
 
     [ObservableProperty]
-    private string _automationText = "未启动";
+    private string _automationText = "Not started";
 
     public string McpEndpointText => _state.Runtime is { Mcp.Running: true } runtime
         ? string.Join("  ", runtime.Mcp.Endpoints.Select(e => runtime.Mcp.Url + e))
-        : "未启动";
+        : "Not started";
 
     /// <summary>页头那颗 MCP 状态丸的文案；完整端点清单留在 <see cref="McpEndpointText"/> 里作 ToolTip。</summary>
     public string McpSummaryText => _state.Runtime is { Mcp.Running: true } runtime
-        ? $"MCP {runtime.Mcp.Endpoints.Count} 路已就绪"
-        : "MCP 未启动";
+        ? $"MCP {runtime.Mcp.Endpoints.Count} endpoints ready"
+        : "MCP not started";
 
     private VpnPanelViewModel? _vpnPanel;
 
@@ -495,7 +495,7 @@ public partial class MainWindowViewModel
     public AutomationPanelViewModel AutomationPanel => _state.AutomationPanel;
 
     /// <summary>空工作区没有运行时：状态一律读作「未启动」，不为了画这颗珠子去建运行时。</summary>
-    public string BridgeEndpointText => _state.Runtime is { Bridge.Running: true } runtime ? runtime.Bridge.Url : "未启动";
+    public string BridgeEndpointText => _state.Runtime is { Bridge.Running: true } runtime ? runtime.Bridge.Url : "Not started";
 
     /// <summary>左导航品牌行的状态珠（nx `.brand-dot`）：MCP 桥在跑才亮。</summary>
     public bool McpRunning => _state.Runtime is { Mcp.Running: true };
@@ -506,13 +506,13 @@ public partial class MainWindowViewModel
         get
         {
             var busy = _state.Runtime is null ? 0 : _workers.List().Count(w => w.Busy);
-            return (McpRunning ? "已启用" : "未启动")
-                + (busy > 0 ? $" · {busy} 忙碌" : "")
-                + " · 点击刷新" + Environment.NewLine + McpEndpointText;
+            return (McpRunning ? "Enabled" : "Not started")
+                + (busy > 0 ? $" · {busy} busy" : "")
+                + " · click to refresh" + Environment.NewLine + McpEndpointText;
         }
     }
 
-    public string WorkerSummaryText => $"{Workers.Count} 个 worker · 旁观 {Spectators.Count}";
+    public string WorkerSummaryText => $"{Workers.Count} workers · {Spectators.Count} spectating";
 
     /// <summary>左导航的节头计数（nx `.section-count`：仅在有内容时显示）。</summary>
     public string WorkerSectionCount => Workers.Count > 0 ? Workers.Count.ToString() : "";
@@ -525,29 +525,29 @@ public partial class MainWindowViewModel
     /// <summary>`.nav-empty` 的正文：列表本来就空，与「搜索没命中」是两种处境，分开写
     /// （nx：搜索没命中且库里有东西才写「无匹配」）。</summary>
     public string WorkerEmptyText => WorkerFilter.Trim().Length > 0 && _workerTotal > 0
-        ? "无匹配"
-        : "暂无 Worker（主会话派发时会自动创建或复用）";
+        ? "No matches"
+        : "No workers yet (the primary session creates or reuses one when it dispatches)";
 
     public bool HasWorkflows => Workflows.Count > 0;
 
     public string WorkflowEmptyText => WorkerFilter.Trim().Length > 0 && _workflowTotal > 0
-        ? "无匹配"
-        : "无活动工作流";
+        ? "No matches"
+        : "No active workflow";
 
     /// <summary>worker 空态的正文：没选 worker 时是 `.empty-state--workers > .empty-hint` 原文，
     /// 选中但没消息时是 `.worker-empty > .empty-body`（nx 原文）。</summary>
     public string WorkerEmptyBody => SelectedWorker is not null
-        ? $"与「{SelectedWorker.Label}」直接对话，由它执行并汇报"
+        ? $"Chat directly with {SelectedWorker.Label}; it executes and reports back"
         : SelectedSpectator is not null
-            ? "只读旁观：子代理的输入 / 思考 / 工具 / 输出按到达顺序列出，不写盘、不审批"
-            : "左侧列表 · 新建 worker / 打开 workflow 脚本";
+            ? "Read-only spectate: the subagent's input, thinking, tools and output in arrival order; no writes or approvals"
+            : "Left list · create a worker or open a workflow script";
 
     /// <summary>worker 空态的建议 chip（nx `sk`：填进输入框，由用户决定是否发送）。</summary>
     public IReadOnlyList<string> WorkerEmptySuggestions { get; } =
     [
-        "总结当前会话的进度",
-        "继续完成上次的任务",
-        "列出你遇到的问题与需要的输入",
+        "Summarize progress in this session",
+        "Continue the previous task",
+        "List the blockers and the input you need",
     ];
 
     [RelayCommand]
@@ -581,7 +581,7 @@ public partial class MainWindowViewModel
         if (target is null) return;
         if (string.Equals(_workers.ActiveSessionModelId(SelectedWorker.Id), target.ModelId, StringComparison.Ordinal)) return;
         _workers.SetModel(SelectedWorker.Id, target.ModelId);
-        AddAction($"worker {SelectedWorker.Id} 模型切到 {target.ModelId}", "bridge", $"worker 模型已切到 {target.ModelId}");
+        AddAction($"worker {SelectedWorker.Id} model set to {target.ModelId}", "bridge", $"worker model set to {target.ModelId}");
         RefreshWorkers();
     }
 
@@ -663,7 +663,7 @@ public partial class MainWindowViewModel
     private bool _workerConfigDrawerOpen;
 
     /// <summary>`rw-badge` 的文案（nx `.rw-badge.can-write|.read-only`：可写 / 只读）。</summary>
-    public string WorkerWriteBadgeText => SelectedWorker?.WriteText ?? "只读";
+    public string WorkerWriteBadgeText => SelectedWorker?.WriteText ?? "Read-only";
 
     public bool WorkerCanWrite => SelectedWorker?.CanWrite ?? false;
 
@@ -685,7 +685,7 @@ public partial class MainWindowViewModel
         if (target is null) return;
         if (string.Equals(_workers.ActiveSessionModeId(SelectedWorker.Id), target.ModeId, StringComparison.Ordinal)) return;
         _workers.SetMode(SelectedWorker.Id, target.ModeId);
-        AddAction($"worker {SelectedWorker.Id} 模式切到 {target.ModeId}", "bridge", $"worker 模式已切到 {value}");
+        AddAction($"worker {SelectedWorker.Id} mode set to {target.ModeId}", "bridge", $"worker mode set to {value}");
         RefreshWorkers();
     }
 
@@ -698,7 +698,7 @@ public partial class MainWindowViewModel
         var id = effort?.Id ?? value;
         if (string.Equals(WorkerEffortId(), id, StringComparison.Ordinal)) return;
         _workers.SetConfigOption(SelectedWorker.Id, "reasoning_effort", id);
-        AddAction($"worker {SelectedWorker.Id} 推理强度切到 {value}", "bridge", $"worker 推理强度已切到 {value}");
+        AddAction($"worker {SelectedWorker.Id} reasoning effort set to {value}", "bridge", $"worker reasoning effort set to {value}");
         RefreshWorkers();
     }
 
@@ -756,12 +756,12 @@ public partial class MainWindowViewModel
         try
         {
             await _workers.SwitchAgentAsync(workerId, agent).ConfigureAwait(false);
-            Post(() => AddAction($"worker {workerId} 已切到 agent {agent.DisplayName}", "bridge",
-                $"worker {workerId} agent 已切到 {agent.DisplayName}"));
+            Post(() => AddAction($"worker {workerId} switched to agent {agent.DisplayName}", "bridge",
+                $"worker {workerId} agent switched to {agent.DisplayName}"));
         }
         catch (Exception ex)
         {
-            Post(() => AddAction($"worker {workerId} 换 agent 失败：{ex.Message}", "bridge", "换 agent 失败"));
+            Post(() => AddAction($"worker {workerId} agent switch failed: {ex.Message}", "bridge", "Agent switch failed"));
         }
         Post(RefreshWorkers);
     }
@@ -773,12 +773,12 @@ public partial class MainWindowViewModel
         if (!_workers.SetNotifyMode(workerId, value.Value))
         {
             // nx 把 Next 置灰；这里选择被拒后回读真实值，并把原因写进操作记录。
-            AddAction($"worker {workerId} 不支持 Next 链式通知（designer+reviewer 固定主会话通知）",
-                "bridge", "该职责固定主会话通知");
+            AddAction($"worker {workerId} does not support Next chained notifications (designer+reviewer always notify the primary session)",
+                "bridge", "This duty always notifies the primary session");
             RefreshWorkerHeadMeta();
             return;
         }
-        AddAction($"worker {workerId} 通知模式 = {value.Label}", "bridge", $"通知模式已设为 {value.Label}");
+        AddAction($"worker {workerId} notification mode = {value.Label}", "bridge", $"Notification mode set to {value.Label}");
         RefreshWorkers();
     }
 
@@ -811,11 +811,11 @@ public partial class MainWindowViewModel
             $"[{m.Role}{(string.IsNullOrEmpty(m.Kind) ? "" : "/" + m.Kind)}] {m.Text}"));
         if (text.Length == 0)
         {
-            AddAction("这个 worker 还没有可复制的会话内容", "bridge", "没有可复制的内容");
+            AddAction("This worker has no session content to copy", "bridge", "Nothing to copy");
             return;
         }
         CopyRequested?.Invoke(text);
-        AddAction($"worker {worker.Id} 会话已复制到剪贴板", "bridge", "会话已复制到剪贴板");
+        AddAction($"worker {worker.Id} session copied to clipboard", "bridge", "Session copied to clipboard");
     }
 
     /// <summary>nx ⋮ 菜单末项（danger）：停止并删除这个 worker。</summary>
@@ -828,7 +828,7 @@ public partial class MainWindowViewModel
         await _workers.RemoveAsync(worker.Id).ConfigureAwait(false);
         Post(() =>
         {
-            AddAction($"worker {worker.Id} 已停止并删除", "bridge", $"worker {worker.Id} 已删除");
+            AddAction($"worker {worker.Id} stopped and deleted", "bridge", $"worker {worker.Id} deleted");
             RefreshWorkers();
         });
     }
@@ -868,9 +868,9 @@ public partial class MainWindowViewModel
     /// <summary>nx notify-select 的三项；merged duty 下 Next 置灰。</summary>
     private static IEnumerable<WorkerNotifyOption> NotifyOptions(bool mergedDuty)
     {
-        yield return new WorkerNotifyOption(WorkerNotifyMode.Primary, "主会话", true);
+        yield return new WorkerNotifyOption(WorkerNotifyMode.Primary, "Primary session", true);
         yield return new WorkerNotifyOption(WorkerNotifyMode.Next, "Next", !mergedDuty);
-        yield return new WorkerNotifyOption(WorkerNotifyMode.None, "关闭", true);
+        yield return new WorkerNotifyOption(WorkerNotifyMode.None, "Off", true);
     }
 
     /// <summary>导出选中 worker 的焦点会话（nx ⋮ 菜单的「导出 Markdown」）。</summary>
@@ -898,7 +898,7 @@ public partial class MainWindowViewModel
         TranscriptMarkdown.Append(sb, WorkerTranscript);
 
         await File.WriteAllTextAsync(path, sb.ToString()).ConfigureAwait(false);
-        Post(() => AddAction("已导出 " + path, "export", "已导出 " + Path.GetFileName(path)));
+        Post(() => AddAction("Exported " + path, "export", "Exported " + Path.GetFileName(path)));
     }
 
     partial void OnWorkbenchOpenChanged(bool value)
@@ -923,10 +923,10 @@ public partial class MainWindowViewModel
 
     /// <summary>空态文案（nx `.empty-state` 的 worker 变体）。</summary>
     public string WorkerTranscriptEmptyText => SelectedWorker is not null
-        ? "开始对话"
+        ? "Start a conversation"
         : SelectedSpectator is not null
-            ? "子代理还没有输出"
-            : "选择或创建一个 Worker";
+            ? "The subagent has no output yet"
+            : "Select or create a worker";
 
     /// <summary>只读旁观时收起 worker composer：子代理不接受面板输入。</summary>
     public bool WorkerComposerVisible => SelectedWorker is not null;
@@ -1079,7 +1079,7 @@ public partial class MainWindowViewModel
                 if (section.Body is not { Length: > 0 } body) continue;
                 var kind = section.Kind ?? "detail";
                 if (row.FindSection(kind) is { } existing) existing.UpdateBody(body);
-                else row.Sections.Add(new ToolSection(section.Label ?? "详情", kind, body));
+                else row.Sections.Add(new ToolSection(section.Label ?? "Details", kind, body));
             }
             return;
         }
@@ -1087,7 +1087,7 @@ public partial class MainWindowViewModel
         if (m.Detail is { Length: > 0 } detail)
         {
             if (row.FindSection("input") is { } existing) existing.UpdateBody(detail);
-            else row.Sections.Add(new ToolSection("输入", "input", detail));
+            else row.Sections.Add(new ToolSection("Input", "input", detail));
         }
     }
 
@@ -1160,7 +1160,7 @@ public partial class MainWindowViewModel
             var sessions = WorkerSessionTabs.Count;
             return sessions == 0
                 ? ""
-                : $"{sessions} 个会话 · 焦点 {(active is null ? "无" : active.Label)}";
+                : $"{sessions} sessions · focus {(active is null ? "none" : active.Label)}";
         }
     }
 
@@ -1285,7 +1285,7 @@ public partial class MainWindowViewModel
     {
         if (tab is null || SelectedWorker is null) return;
         if (!_workers.FocusSession(SelectedWorker.Id, tab.LocalId)) return;
-        AddLog($"worker {SelectedWorker.Id} 焦点会话切到 {tab.LocalId}", "bridge");
+        AddLog($"worker {SelectedWorker.Id} focused session set to {tab.LocalId}", "bridge");
         RefreshWorkerSessionTabs();
         RefreshWorkerTranscript();
     }
@@ -1301,15 +1301,15 @@ public partial class MainWindowViewModel
             Post(() =>
             {
                 AddLog(created is null
-                    ? "新建 worker 会话失败"
-                    : $"worker {SelectedWorker?.Id} 新建 worker 会话 {created.LocalId} session={created.SessionId}", "bridge");
+                    ? "Failed to create a worker session"
+                    : $"worker {SelectedWorker?.Id} created worker session {created.LocalId} session={created.SessionId}", "bridge");
                 RefreshWorkerSessionTabs();
                 RefreshWorkerTranscript();
             });
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("新建 worker 会话失败：" + ex.Message, "error"));
+            Post(() => AddLog("Failed to create a worker session: " + ex.Message, "error"));
         }
     }
 
@@ -1324,14 +1324,14 @@ public partial class MainWindowViewModel
             var info = await _workers.ResetSessionAsync(id).ConfigureAwait(false);
             Post(() =>
             {
-                AddLog(info is null ? "清空当前对话失败" : $"worker {id} 清空当前对话 session={info.SessionId}", "bridge");
+                AddLog(info is null ? "Failed to clear the current chat" : $"worker {id} cleared the current chat session={info.SessionId}", "bridge");
                 RefreshWorkerSessionTabs();
                 RefreshWorkerTranscript();
             });
         }
         catch (Exception ex)
         {
-            Post(() => AddLog("清空当前对话失败：" + ex.Message, "error"));
+            Post(() => AddLog("Failed to clear the current chat: " + ex.Message, "error"));
         }
     }
 
@@ -1408,7 +1408,7 @@ public partial class MainWindowViewModel
             }
             catch (Exception ex)
             {
-                Post(() => AddLog($"workflow {stem} 脚本读取失败：{ex.Message}", "workflow"));
+                Post(() => AddLog($"workflow {stem} script load failed: {ex.Message}", "workflow"));
             }
             finally
             {
@@ -1539,8 +1539,8 @@ public partial class MainWindowViewModel
     {
         if (PrimaryCreateLock)
         {
-            AddLog("创建 worker 被拒绝：主会话创建已锁定（setPrimaryCreateLock）", "worker");
-            AddAction("primary 创建已锁定，先解锁再新建 worker", "worker", "primary 创建已锁定");
+            AddLog("Worker creation rejected: primary create is locked (setPrimaryCreateLock)", "worker");
+            AddAction("Primary create is locked; unlock it before creating a worker", "worker", "Primary create locked");
             return;
         }
         try
@@ -1552,13 +1552,13 @@ public partial class MainWindowViewModel
             // nx 的弹层在创建后清掉标签与「强制新建」，职责与 Agent 留着。
             WorkerLabel = "";
             CreateForceNew = false;
-            AddAction($"worker {item.WorkerId}（{item.Duty}）已创建", "bridge", $"worker {item.WorkerId} 已创建");
+            AddAction($"worker {item.WorkerId} ({item.Duty}) created", "bridge", $"worker {item.WorkerId} created");
             RefreshWorkers();
             SelectedWorker = Workers.FirstOrDefault(w => w.Id == item.WorkerId);
         }
         catch (Exception ex)
         {
-            AddLog("创建 worker 失败：" + ex.Message, "bridge");
+            AddLog("Failed to create worker: " + ex.Message, "bridge");
         }
     }
 
@@ -1581,7 +1581,7 @@ public partial class MainWindowViewModel
     {
         if (FilePicker is null)
         {
-            ShowToast("当前环境没有文件选择器");
+            ShowToast("No file picker available in this environment");
             return;
         }
         try
@@ -1591,7 +1591,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            ShowToast("选择图片失败：" + ex.Message);
+            ShowToast("Failed to choose an image: " + ex.Message);
         }
     }
 
@@ -1607,7 +1607,7 @@ public partial class MainWindowViewModel
             if (attachment is null) return;
             if (WorkerPendingImages.Count >= ComposerViewModel.MaxImagesPerMessage)
             {
-                AddLog($"最多 {ComposerViewModel.MaxImagesPerMessage} 张图片", "attach");
+                AddLog($"Up to {ComposerViewModel.MaxImagesPerMessage} images", "attach");
                 return;
             }
             WorkerPendingImages.Add(attachment);
@@ -1616,7 +1616,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            AddLog("附加图片失败：" + ex.Message, "attach");
+            AddLog("Failed to attach image: " + ex.Message, "attach");
         }
     }
 
@@ -1725,19 +1725,19 @@ public partial class MainWindowViewModel
                 var ok = result["ok"] is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
                 var queued = result["queued"] is JsonValue qv && qv.TryGetValue<bool>(out var qf) && qf;
                 Post(() => AddLog(queued
-                    ? $"worker {id} 正被 workflow 步骤占用：本条已并入该步骤的下一回合"
+                    ? $"worker {id} is busy with a workflow step; this message joins that step's next turn"
                     : ok
-                        ? $"worker {id} 回合完成"
-                        : $"worker {id} 回合失败：" + (Json.StrOf(result, "message") ?? "未知"), "bridge"));
+                        ? $"worker {id} turn completed"
+                        : $"worker {id} turn failed: " + (Json.StrOf(result, "message") ?? "unknown"), "bridge"));
             });
             AddAction(images.Count > 0
-                    ? $"已投递到 worker {id}（附 {images.Count} 张图；完成走通知，面板/日志可见）"
-                    : $"已投递到 worker {id}（完成走通知，面板/日志可见）",
-                "bridge", $"已投递到 worker {id}");
+                    ? $"Delivered to worker {id} ({images.Count} images; completion arrives as a notification, visible in the panel/log)"
+                    : $"Delivered to worker {id} (completion arrives as a notification, visible in the panel/log)",
+                "bridge", $"Delivered to worker {id}");
         }
         catch (Exception ex)
         {
-            AddAction("发送失败：" + ex.Message, "bridge", "发送失败：" + Truncate(ex.Message, 40));
+            AddAction("Send failed: " + ex.Message, "bridge", "Send failed: " + Truncate(ex.Message, 40));
         }
     }
 
@@ -1747,7 +1747,7 @@ public partial class MainWindowViewModel
         if (SelectedWorker is null) return;
         var id = SelectedWorker.Id;
         await _workers.StopAsync(id, true).ConfigureAwait(true);
-        AddAction($"worker {id} 已停止", "bridge", $"worker {id} 已停止");
+        AddAction($"worker {id} stopped", "bridge", $"worker {id} stopped");
         RefreshWorkers();
     }
 
@@ -1866,7 +1866,7 @@ public partial class MainWindowViewModel
     private string _workflowResultText = "";
 
     /// <summary>暂停时按钮变「恢复」（nx `.wf-run-btn.is-resume` 的文案侧）。</summary>
-    public string RunButtonText => IsRunPaused ? "恢复" : "运行";
+    public string RunButtonText => IsRunPaused ? "Resume" : "Run";
 
     partial void OnIsRunPausedChanged(bool value) => OnPropertyChanged(nameof(RunButtonText));
 
@@ -1914,12 +1914,12 @@ public partial class MainWindowViewModel
         var status = run.Status ?? "";
         RunStatusText = status switch
         {
-            "running" => "运行中",
-            "paused" => "已暂停",
-            "done" => "已完成",
-            "error" => "失败",
-            "stopped" => "已停止",
-            "" => "未知",
+            "running" => "Running",
+            "paused" => "Paused",
+            "done" => "Completed",
+            "error" => "Failed",
+            "stopped" => "Stopped",
+            "" => "Unknown",
             _ => status,
         };
         IsRunRunning = status == "running";

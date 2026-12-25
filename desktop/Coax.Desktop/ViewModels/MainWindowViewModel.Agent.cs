@@ -63,7 +63,7 @@ public partial class MainWindowViewModel
         }
         _sessionAgent = value;
         AddLog($"切换 agent → {value.DisplayName}（{value.Command}）", "agent");
-        ShowToast($"agent 已切换为 {value.DisplayName}，正在重启会话");
+        ShowToast($"Agent switched to {value.DisplayName}; restarting the session");
         _ = RestartAsync(null);
     }
 
@@ -96,7 +96,7 @@ public partial class MainWindowViewModel
         foreach (var p in presets) AgentOptions.Add(p);
         SelectedAgent = active;
         _sessionAgent = active;
-        AgentText = active?.DisplayName ?? "无 agent 预设";
+        AgentText = active?.DisplayName ?? "No agent preset";
         _agentInit = false;
         OnPropertyChanged(nameof(HasAgents));
 
@@ -132,8 +132,8 @@ public partial class MainWindowViewModel
     }
 
     public string ChangeTitle => Changes.Count == 0
-        ? "无待审改动"
-        : $"{Changes.Count(e => e.IsPending)} 个文件待审（共 {Changes.Count}）";
+        ? "No pending changes"
+        : $"{Changes.Count(e => e.IsPending)} files pending review ({Changes.Count} total)";
 
     public bool HasChanges => Changes.Count > 0;
 
@@ -195,12 +195,12 @@ public partial class MainWindowViewModel
     /// <summary>编排（助手）建立的目标带「助手」徽标；用户气泡上的目标不显示来源。</summary>
     public bool ShowGoalOrigin => ReviewGoal is { MessageId: null };
 
-    public string GoalOriginLabel => "助手";
+    public string GoalOriginLabel => "Assistant";
 
     /// <summary>浮层标题（对齐 ChatACP title）：Goal 与 Plan 都在时并列，只有其一时只写那一项。</summary>
     public string GoalPanelTitle => HasGoal
-        ? HasPlanEntries || HasOrchestratorPanel ? "当前 Goal / Plan" : "当前 Goal"
-        : HasPlanEntries ? "当前 Plan / TODO" : HasOrchestratorPanel ? "任务编排" : "Goal / Plan";
+        ? HasPlanEntries || HasOrchestratorPanel ? "Current Goal / Plan" : "Current Goal"
+        : HasPlanEntries ? "Current Plan / TODO" : HasOrchestratorPanel ? "Orchestration" : "Goal / Plan";
 
     /// <summary>浮层 Goal 行的提示：paused 与 active 无载体时说明原因与下一步。</summary>
     public string GoalPanelHint => ReviewLoopSnapshot is { } snapshot
@@ -363,8 +363,8 @@ public partial class MainWindowViewModel
     public bool WorkerDonutError => WorkerDonutPercent > 90;
 
     public string WorkerDonutTitle => _workerTurnTokens <= 0
-        ? "上下文用量：这个 worker 会话本回合尚未产生用量"
-        : $"上下文：本回合 {_workerTurnTokens:N0} / {WorkerContextWindowTokens():N0} tokens（{WorkerDonutPercent:0}%）";
+        ? "Context usage: no usage yet this turn for this worker session"
+        : $"Context: {_workerTurnTokens:N0} / {WorkerContextWindowTokens():N0} tokens this turn ({WorkerDonutPercent:0}%)";
 
     public object? WorkerDonutArc => UiShapes.DonutArc(WorkerDonutPercent);
 
@@ -722,8 +722,8 @@ public partial class MainWindowViewModel
             workspace.Sessions.Insert(Math.Clamp(index, 0, workspace.Sessions.Count), old);
         }
         old.StatusState = "error";
-        old.StatusPill = "错误";
-        old.StatusText = "恢复失败（本地会话项与排队消息已保留）：" + error.Message;
+        old.StatusPill = "Error";
+        old.StatusText = "Restore failed (local session entry and queued messages kept): " + error.Message;
         // 视图回到旧项：会话流仍在它自己的集合里，用户看到的是失败原因而不是空白页。
         workspace.ActiveSession = old;
         if (ReferenceEquals(workspace, _state))
@@ -737,7 +737,7 @@ public partial class MainWindowViewModel
                 ApplyRuntimeStatus(old);
                 RefreshSessionTabs();
                 AddLog($"会话恢复失败，保留原项 {old.TrajectoryTitle}：{error.Message}", "agent");
-                ShowToast("会话恢复失败，本地状态已保留");
+                ShowToast("Session restore failed; local state kept");
             });
         }
     }
@@ -979,8 +979,8 @@ public partial class MainWindowViewModel
             victim.ProcessLease = null;
             await ui.InvokeAsync(() =>
             {
-                victim.StatusPill = "已回收";
-                victim.StatusText = "空闲回收：激活时按 session/load 恢复";
+                victim.StatusPill = "Reclaimed";
+                victim.StatusText = "Idle reclaim: restored on activation via session/load";
                 victim.StatusState = "idle";
                 victim.CompleteReclaim();
             }).ConfigureAwait(false);
@@ -1015,8 +1015,8 @@ public partial class MainWindowViewModel
             {
                 try { victim.ReleaseTranscriptForReclaim(); } catch (Exception) { /* 已释放 */ }
                 try { forgetDisplaySnapshot(victim); } catch (Exception) { /* 显示快照可丢 */ }
-                victim.StatusPill = "已回收";
-                victim.StatusText = "回收异常：已标记回收，激活时按 session/load 恢复";
+                victim.StatusPill = "Reclaimed";
+                victim.StatusText = "Reclaim error: marked reclaimed; restored on activation via session/load";
                 victim.StatusState = "idle";
                 victim.CompleteReclaim();
             }).ConfigureAwait(false);
@@ -1027,8 +1027,8 @@ public partial class MainWindowViewModel
             // UI 调度器不可用（窗口已关闭）：直接收口，避免运行时停在 Reclaiming。
         }
         try { victim.ReleaseTranscriptForReclaim(); } catch (Exception) { /* 已释放 */ }
-        victim.StatusPill = "已回收";
-        victim.StatusText = "回收异常：已标记回收，激活时按 session/load 恢复";
+        victim.StatusPill = "Reclaimed";
+        victim.StatusText = "Reclaim error: marked reclaimed; restored on activation via session/load";
         victim.StatusState = "idle";
         victim.CompleteReclaim();
     }
@@ -1063,15 +1063,15 @@ public partial class MainWindowViewModel
         {
             // 没有 ACP 会话 id 就没有可靠恢复路径：保持本地项，明确提示而不是悄悄新建一个空会话。
             runtime.Rehydrating = false;
-            runtime.StatusPill = "已回收";
-            runtime.StatusText = "无法自动恢复：会话没有可载入的 sessionId（本地状态已保留）";
+            runtime.StatusPill = "Reclaimed";
+            runtime.StatusText = "Cannot restore automatically: the session has no loadable sessionId (local state kept)";
             runtime.StatusState = "error";
             StartTrace.Mark($"session.rehydrate.skip {runtime.LocalId} no-id");
             Post(() =>
             {
                 RefreshSessionTabs();
                 AddLog($"会话 {runtime.TrajectoryTitle} 无法自动恢复（缺少 sessionId），本地状态已保留", "agent");
-                ShowToast("该会话缺少可载入的 sessionId，已保留本地项");
+                ShowToast("This session has no loadable sessionId; the local entry was kept");
             });
             return;
         }
@@ -1224,8 +1224,8 @@ public partial class MainWindowViewModel
                     // 用户可感状态：胶囊显示「已被接管」，悬停提示给出属主窗口（审计 D-20）。
                     Post(() =>
                     {
-                        runtime.StatusPill = "已被接管";
-                        runtime.StatusText = $"会话由窗口 {staleOwner} 驱动（本窗口只订阅）";
+                        runtime.StatusPill = "Taken over";
+                        runtime.StatusText = $"Session driven by window {staleOwner} (this window only subscribes)";
                         runtime.StatusState = "ready";
                         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
                     });
@@ -1314,8 +1314,8 @@ public partial class MainWindowViewModel
         {
             runtime.Rows.Add(new SystemRow($"leader 会话 {sessionId} 已被窗口 {byWindowId} 接管，本窗口停止驱动"));
             runtime.Busy = false;
-            runtime.StatusPill = "已被接管";
-            runtime.StatusText = "会话由另一个窗口驱动";
+            runtime.StatusPill = "Taken over";
+            runtime.StatusText = "Session driven by another window";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
@@ -1635,11 +1635,11 @@ public partial class MainWindowViewModel
     /// </summary>
     private void SetIdleStatus()
     {
-        StatusPill = "就绪";
-        StatusText = "没有打开的会话";
+        StatusPill = "Ready";
+        StatusText = "No open session";
         StatusState = "ready";
-        QuotaText = "未连接";
-        QuotaTooltip = "订阅额度：agent 启动后读取";
+        QuotaText = "Not connected";
+        QuotaTooltip = "Subscription usage: read after the agent starts";
     }
 
     /// <summary>把运行时的状态档映射到页头（只对中栏当前表面调用）。</summary>
@@ -1701,8 +1701,8 @@ public partial class MainWindowViewModel
             row.IsBusy = runtime.Busy;
             row.Unread = runtime.Unread;
             row.Status = runtime.Reclaimed
-                ? "已回收"
-                : runtime.Busy ? "运行中" : runtime.StatusState == "error" ? "错误" : "空闲";
+                ? "Reclaimed"
+                : runtime.Busy ? "Running" : runtime.StatusState == "error" ? "Error" : "Idle";
             row.Tip = runtime.SessionId.Length > 0
                 ? $"{runtime.LocalId} · {runtime.SessionId}"
                 : runtime.LocalId;
@@ -1733,7 +1733,7 @@ public partial class MainWindowViewModel
         row.IsActive = ReferenceEquals(runtime, _activeSession);
         row.IsBusy = runtime.Busy;
         row.Unread = runtime.Unread;
-        row.Status = runtime.Busy ? "运行中" : runtime.StatusState == "error" ? "错误" : "空闲";
+        row.Status = runtime.Busy ? "Running" : runtime.StatusState == "error" ? "Error" : "Idle";
         ApplyDispatchReportState(row, runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId);
     }
 
@@ -1811,7 +1811,7 @@ public partial class MainWindowViewModel
                 }
             }
             RefreshSessionTabs();
-            AddAction("已关闭会话 " + runtime.TrajectoryTitle, "agent", "已关闭会话");
+            AddAction("Closed session " + runtime.TrajectoryTitle, "agent", "Session closed");
         });
     }
 
@@ -2031,8 +2031,8 @@ public partial class MainWindowViewModel
                 RefreshSessionTabs();
                 return;
             }
-            runtime.StatusPill = "错误";
-            runtime.StatusText = $"agent 进程已退出 (code={code?.ToString() ?? "null"})";
+            runtime.StatusPill = "Error";
+            runtime.StatusText = $"Agent process exited (code={code?.ToString() ?? "null"})";
             runtime.StatusState = "error";
             if (ReferenceEquals(runtime, _activeSession))
             {
@@ -2065,8 +2065,8 @@ public partial class MainWindowViewModel
         Action onLeaderReconnecting = () => Post(() =>
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 连接断开，正在重连（新消息排队）", "agent");
-            runtime.StatusPill = "重连中";
-            runtime.StatusText = "leader 连接断开，正在重连";
+            runtime.StatusPill = "Reconnecting";
+            runtime.StatusText = "Leader connection lost; reconnecting";
             runtime.StatusState = "running";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         });
@@ -2076,8 +2076,8 @@ public partial class MainWindowViewModel
         Action onLeaderReconnected = () => Post(() =>
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 已重连并重放（{runtime.Session!.LeaderAddress}）", "agent");
-            runtime.StatusPill = "就绪";
-            runtime.StatusText = "leader 连接已恢复";
+            runtime.StatusPill = "Ready";
+            runtime.StatusText = "Leader connection restored";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             // 重连期排队的新消息在这里补发（SendAsync 把重连当忙碌）。
@@ -2090,8 +2090,8 @@ public partial class MainWindowViewModel
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 重连预算耗尽，会话不可用", "error");
             runtime.Busy = false;
-            runtime.StatusPill = "错误";
-            runtime.StatusText = "leader 重连失败";
+            runtime.StatusPill = "Error";
+            runtime.StatusText = "Leader reconnect failed";
             runtime.StatusState = "error";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
@@ -2103,8 +2103,8 @@ public partial class MainWindowViewModel
         Action onHostReconnecting = () => Post(() =>
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已退出，正在重启并回载（新消息排队）", "agent");
-            runtime.StatusPill = "恢复中";
-            runtime.StatusText = "agent 宿主已退出，正在恢复";
+            runtime.StatusPill = "Recovering";
+            runtime.StatusText = "Agent host exited; recovering";
             runtime.StatusState = "running";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         });
@@ -2114,8 +2114,8 @@ public partial class MainWindowViewModel
         Action onHostReconnected = () => Post(() =>
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主已恢复", "agent");
-            runtime.StatusPill = "就绪";
-            runtime.StatusText = "agent 宿主已恢复";
+            runtime.StatusPill = "Ready";
+            runtime.StatusText = "Agent host recovered";
             runtime.StatusState = "ready";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             DrainQueueObserved(runtime);
@@ -2127,8 +2127,8 @@ public partial class MainWindowViewModel
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
             runtime.Busy = false;
-            runtime.StatusPill = "错误";
-            runtime.StatusText = "agent 宿主恢复失败";
+            runtime.StatusPill = "Error";
+            runtime.StatusText = "Agent host recovery failed";
             runtime.StatusState = "error";
             if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
             RefreshSessionTabs();
@@ -2242,7 +2242,7 @@ public partial class MainWindowViewModel
             _userRow = null;
             PlanEntries = [];
             PlanSummary = "";
-            AddAction("已重启会话", "agent", "已重启会话");
+            AddAction("Session restarted", "agent", "Session restarted");
             RefreshSessionTabs();
         });
         StartTrace.Mark("session.restart");

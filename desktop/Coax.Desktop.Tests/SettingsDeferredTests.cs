@@ -150,7 +150,7 @@ public sealed class SettingsDeferredTests
         var runEnd = block.IndexOf("<!-- A19 登录 / 鉴权", runStart, StringComparison.Ordinal);
         Assert.True(runEnd > runStart);
         Assert.DoesNotContain("DeferredContent", block[runStart..runEnd]);
-        Assert.Contains("Text=\"运行开关\"", block[runStart..runEnd]);
+        Assert.Contains("Text=\"Runtime toggles\"", block[runStart..runEnd]);
     }
 
     [Fact]
@@ -227,8 +227,8 @@ public sealed class SettingsDeferredTests
     public void Card_Mapping_Uses_Shell_Name_Or_Title_And_Xaml_Declares_Names()
     {
         Assert.Equal("auth", SettingsDeferredPolicy.ResolveCardKey("SettingsCardAuth", null));
-        Assert.Equal("terminal", SettingsDeferredPolicy.ResolveCardKey(null, "终端外观"));
-        Assert.Equal("diagnostics", SettingsDeferredPolicy.ResolveCardKey("", "诊断（配置键与运行状态）"));
+        Assert.Equal("terminal", SettingsDeferredPolicy.ResolveCardKey(null, "Terminal appearance"));
+        Assert.Equal("diagnostics", SettingsDeferredPolicy.ResolveCardKey("", "Diagnostics (config keys and runtime state)"));
         Assert.Null(SettingsDeferredPolicy.ResolveCardKey("UnknownCard", "未知标题"));
 
         var xaml = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
@@ -375,11 +375,11 @@ public sealed class SettingsDeferredTests
         Assert.True(fontBEnd > fontBStart);
         var fontLeaf = xaml[fontBStart..fontBEnd];
         Assert.DoesNotContain("ApplyFontsWithSaveCommand", fontLeaf);
-        Assert.DoesNotContain("保存方式：延迟写回", fontLeaf);
+        Assert.DoesNotContain("Save mode: deferred", fontLeaf);
         var fontCardEnd = xaml.IndexOf("<!-- 终端外观", fontBEnd, StringComparison.Ordinal);
         Assert.True(fontCardEnd > fontBEnd);
         var fontShellTail = xaml[fontBEnd..fontCardEnd];
-        Assert.Contains("保存方式：延迟写回 · 点下方按钮写回 agents.json", fontShellTail);
+        Assert.Contains("Save mode: deferred · use the button below to write agents.json", fontShellTail);
         Assert.Contains("ApplyFontsWithSaveCommand", fontShellTail);
 
         var termBStart = xaml.IndexOf("x:Name=\"SettingsDeferredTerminalB\"", StringComparison.Ordinal);

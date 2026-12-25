@@ -642,7 +642,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         {
             // 审计区分：命令面的完成只认机器检查项，日志写明来源。
             AddLog($"Super agent 将 TODO {id} 标为 Done（工作区 {path}）", "superagent");
-            AddAction($"已完成 TODO {id}", "todo", "机器检查项全部通过");
+            AddAction($"Completed TODO {id}", "todo", "All machine checks passed");
         }
         return outcome;
     }
@@ -791,7 +791,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         {
             InputText = text;
             ComposerFocusRequested?.Invoke();
-            ShowToast("已载入到输入框，编辑后发送");
+            ShowToast("Loaded into the input; edit and send");
         }
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
@@ -833,7 +833,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             return SuperagentOutcome.Fail("CHAT_NO_MESSAGE", "当前会话没有可复制的消息");
         // 与菜单复制同一条重试链路：剪贴板被占用时返回失败，不向模型报假成功。
         var copied = await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true);
-        ShowToast(copied ? "已复制到剪贴板" : "复制失败：剪贴板被占用，请稍后重试");
+        ShowToast(copied ? "Copied to clipboard" : "Copy failed: the clipboard is busy, try again later");
         return copied
             ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {

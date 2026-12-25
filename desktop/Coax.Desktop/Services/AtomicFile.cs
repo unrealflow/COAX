@@ -207,7 +207,7 @@ public static class AtomicFile
             using var reader = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var text = new StreamReader(reader, Encoding.UTF8);
             var holder = text.ReadToEnd().Trim();
-            return holder.Length == 0 ? "" : $"（持有者：{holder}）";
+            return holder.Length == 0 ? "" : $"(holder: {holder})";
         }
         catch (Exception)
         {

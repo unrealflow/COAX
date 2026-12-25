@@ -130,7 +130,7 @@ public sealed class TranscriptSelectionKeyTests
 
         selection.SelectAll();
         Assert.Single(hints);
-        Assert.Contains("已全选当前已显示内容", hints[0]);
+        Assert.Contains("Selected all currently shown content", hints[0]);
         Assert.Equal(hints[0], selection.LastHintForTest);
         Assert.Equal("aaaaaaaaaa\naaaaaaaaaa", selection.SelectedText);
 
@@ -138,6 +138,6 @@ public sealed class TranscriptSelectionKeyTests
         selection.SelectAll();
         Assert.Single(hints);
         Assert.Null(selection.LastHintForTest);
-        Assert.Equal("全选已显示内容", TranscriptSelection.SelectAllMenuLabel);
+        Assert.Equal("Select all shown content", TranscriptSelection.SelectAllMenuLabel);
     }
 }

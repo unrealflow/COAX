@@ -56,16 +56,16 @@ public sealed partial class WorkspaceRow : ObservableObject
 
     public int RunningCount => Agents.Count(a => a.IsBusy);
 
-    public string AgentCountText => Agents.Count == 0 ? "双击启动 agent" : $"{Agents.Count} 个 agent";
+    public string AgentCountText => Agents.Count == 0 ? "Double-click to launch agent" : $"{Agents.Count} agents";
 
     /// <summary>副标题：路径尾段 + agent 数 + 运行中标记；空的非当前工作区也要把「双击启动」写出来。</summary>
     public string MetaText => IsMissing
-        ? "目录不存在 · " + Path
+        ? "Directory missing · " + Path
         : $"{PathTail} · {AgentCountText}" +
-          (RunningCount > 0 ? $" · {RunningCount} 运行中" : "") +
-          (IsCurrent ? " · 当前工作区" : "");
+          (RunningCount > 0 ? $" · {RunningCount} running" : "") +
+          (IsCurrent ? " · Current workspace" : "");
 
-    public string Tip => IsCurrent ? "当前工作区 · " + Path : Path;
+    public string Tip => IsCurrent ? "Current workspace · " + Path : Path;
 
     /// <summary>就地替换 agent 列表：行本身不重建，左栏的滚动位置与双击状态都留在原处。</summary>
     public void SetAgents(IEnumerable<SessionTabRow> agents)

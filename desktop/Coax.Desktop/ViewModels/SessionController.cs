@@ -261,7 +261,7 @@ public sealed class SessionController
             var restored = replayResult.Applied;
             var replayReadFailed = replayResult.Status == TranscriptReplayStatus.ReadFailed;
             runtime.Replaying = loadSessionId is not null && restored == 0;
-            runtime.ReplayLabel = restored > 0 ? "正在续接历史会话" : "正在载入历史会话";
+            runtime.ReplayLabel = restored > 0 ? "Resuming session history" : "Loading session history";
             if (restored > 0) runtime.SuppressReplay = true;
             // 回放期间会话流是空的，窗口看起来像「卡死」：先放一行可见提示，收尾时移除。
             // 本地历史已回填时不加提示（行已经在屏幕上）。
@@ -288,7 +288,7 @@ public sealed class SessionController
             StartTrace.Mark($"agent.transport isolated={(isolated ? 1 : 0)} " +
                 $"host={(runtime.Session!.HostTransportActive ? 1 : 0)} leader={(runtime.Session!.LeaderAttached ? 1 : 0)}");
             if (profile.HostTransport && !isolated)
-                host.OnHostTransportFallback("ACP 宿主不可用，agent 已回退到同进程 stdio（功能可用，隔离性降低）");
+                host.OnHostTransportFallback("ACP host unavailable; the agent fell back to in-process stdio (works, but isolation is reduced)");
             StartTrace.Mark("agent.started");
             // 载入入口的门槛是「有在跑的 agent」：进程起来后要立刻重算一次。
             host.QueueAgentAvailabilityRefresh();
@@ -546,10 +546,10 @@ public sealed class SessionController
         runtime.TurnAssistantText = "";
         runtime.TurnFinalText = "";
         runtime.ReplayCount = 0;
-        runtime.ReplayLabel = replay ? "正在载入历史会话" : "正在续接历史会话";
-        runtime.StatusPill = "启动中";
+        runtime.ReplayLabel = replay ? "Loading session history" : "Resuming session history";
+        runtime.StatusPill = "Starting";
         runtime.StatusState = "running";
-        runtime.StatusText = replay ? "装载历史会话…" : "续接历史会话…";
+        runtime.StatusText = replay ? "Loading session history…" : "Resuming session history…";
         if (_leader.IsActive(runtime)) _lifecycle.ApplyRuntimeStatus(runtime);
         _lifecycle.UpdateReplayBanner();
         // 回放期会话流是空的，先给一行可见提示，收尾时移除；本地历史已回填时不加提示。
@@ -913,8 +913,8 @@ public sealed class SessionController
                 runtime.TurnAssistantText = "";
                 runtime.TurnFinalText = "";
                 runtime.TurnAssistant.Clear();
-                runtime.StatusPill = "工作中";
-                runtime.StatusText = "工作中";
+                runtime.StatusPill = "Working";
+                runtime.StatusText = "Working";
                 runtime.StatusState = "running";
                 if (_leader.IsActive(runtime)) _lifecycle.ApplyRuntimeStatus(runtime);
             }
@@ -961,8 +961,8 @@ public sealed class SessionController
                             error = prompt.StopReason ?? "error";
                             runtime.Rows.Add(new ErrorRow("回合失败：" + error));
                             runtime.StatusState = "error";
-                            runtime.StatusPill = "错误";
-                            runtime.StatusText = "回合失败：" + error;
+                            runtime.StatusPill = "Error";
+                            runtime.StatusText = "Turn failed: " + error;
                             result = new HostTurnResult(false, reply, error, false);
                             break;
                     }
@@ -980,8 +980,8 @@ public sealed class SessionController
                 error = ex.Message;
                 runtime.Rows.Add(new ErrorRow(ex.Message));
                 runtime.StatusState = "error";
-                runtime.StatusPill = "错误";
-                runtime.StatusText = "回合失败：" + ex.Message;
+                runtime.StatusPill = "Error";
+                runtime.StatusText = "Turn failed: " + ex.Message;
                 result = new HostTurnResult(false, null, error, false);
             }
             finally
@@ -1310,7 +1310,7 @@ public sealed class SessionController
         Runtime.RowWindowPinned = false;
         foreach (var row in Runtime.ToolRows.Values)
         {
-            if (row.IsRunning) row.Status = "历史回放";
+            if (row.IsRunning) row.Status = "History replay";
         }
         // 收尾的首轮布局会一次性创建整屏容器（真实会话实测 +50 MB）。UI 线程不做阻塞回收：
         // 只投递合并收尾，MemoryGuard 的 worker 等布局空闲 250 ms 后执行非压缩 gen2 + 终结器，

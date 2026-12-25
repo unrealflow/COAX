@@ -114,14 +114,14 @@ internal static class SettingsDeferredPolicy
 
     internal static readonly CardSpec[] CardSpecs =
     [
-        new("run", "SettingsCardRun", "运行开关", []),
-        new("auth", "SettingsCardAuth", "登录 / 鉴权", ["SettingsDeferredAuth"], 128),
-        new("wallpaper", "SettingsCardWallpaper", "背景图权重", ["SettingsDeferredWallpaper"], 132),
-        new("font", "SettingsCardFont", "字体", ["SettingsDeferredFontA", "SettingsDeferredFontB"], 312),
-        new("terminal", "SettingsCardTerminal", "终端外观",
+        new("run", "SettingsCardRun", "Runtime toggles", []),
+        new("auth", "SettingsCardAuth", "Sign in / Authenticate", ["SettingsDeferredAuth"], 128),
+        new("wallpaper", "SettingsCardWallpaper", "Wallpaper weight", ["SettingsDeferredWallpaper"], 132),
+        new("font", "SettingsCardFont", "Fonts", ["SettingsDeferredFontA", "SettingsDeferredFontB"], 312),
+        new("terminal", "SettingsCardTerminal", "Terminal appearance",
             ["SettingsDeferredTerminalA", "SettingsDeferredTerminalB"], 430),
-        new("theme", "SettingsCardTheme", "主题包", ["SettingsDeferredTheme"], 190),
-        new("diagnostics", "SettingsCardDiagnostics", "诊断（配置键与运行状态）",
+        new("theme", "SettingsCardTheme", "Theme pack", ["SettingsDeferredTheme"], 190),
+        new("diagnostics", "SettingsCardDiagnostics", "Diagnostics (config keys and runtime state)",
             ["SettingsDeferredDiagnostics"], 46),
     ];
 

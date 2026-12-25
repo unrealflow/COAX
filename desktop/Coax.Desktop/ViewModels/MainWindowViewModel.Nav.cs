@@ -33,11 +33,11 @@ public sealed partial class MainWindowViewModel
             Id = "automation",
             RailAutomationId = "automationRailBtn",
             RowAutomationId = "automationNavBtn",
-            Name = "自动化任务",
+            Name = "Automation",
             IconKey = "IconZap",
             Command = ToggleAutomationPageCommand,
-            ToolTip = "自动化任务：按 cron 计划让 agent 执行",
-            A11yName = "自动化任务",
+            ToolTip = "Automation: run agent jobs on a cron schedule",
+            A11yName = "Automation",
             IsAutomation = true,
         };
         _navTodo = new NavEntry
@@ -45,11 +45,11 @@ public sealed partial class MainWindowViewModel
             Id = "todo",
             RailAutomationId = "todoRailBtn",
             RowAutomationId = "todoNav",
-            Name = "TODO 队列",
+            Name = "TODO queue",
             IconKey = "IconListChecks",
             Command = ToggleTodoPageCommand,
-            ToolTip = "TODO 队列与自动驾驶",
-            A11yName = "TODO 队列与自动驾驶",
+            ToolTip = "TODO queue and autopilot",
+            A11yName = "TODO queue and autopilot",
             IsTodo = true,
         };
         _navChannels = new NavEntry
@@ -57,11 +57,11 @@ public sealed partial class MainWindowViewModel
             Id = "channels",
             RailAutomationId = "channelsRailBtn",
             RowAutomationId = "channelsNav",
-            Name = "通知渠道",
+            Name = "Notifications",
             IconKey = "IconBell",
             Command = ToggleChannelsPageCommand,
-            ToolTip = "通知渠道：飞书开关、渠道管理与逐渠道测试",
-            A11yName = "通知渠道",
+            ToolTip = "Notifications: Feishu switches, channel management and per-channel tests",
+            A11yName = "Notifications",
             IsChannels = true,
         };
         _navSuper = new NavEntry
@@ -72,7 +72,7 @@ public sealed partial class MainWindowViewModel
             Name = "Super agent",
             IconKey = "IconSparkles",
             Command = ActivateSuperAgentCommand,
-            ToolTip = "Super agent：全局会话（建会话、跟进 TODO、操作 Coax）",
+            ToolTip = "Super agent: global session (create sessions, follow up on TODOs, operate Coax)",
             A11yName = "Super agent",
         };
         _navEntries = [_navAutomation, _navTodo, _navChannels, _navSuper];
@@ -100,7 +100,7 @@ public sealed partial class MainWindowViewModel
         {
             super.IsActive = IsSuperSurface;
             super.BadgeVisible = HasSuperagentUnread;
-            super.BadgeText = "新";
+            super.BadgeText = "New";
         }
     }
 

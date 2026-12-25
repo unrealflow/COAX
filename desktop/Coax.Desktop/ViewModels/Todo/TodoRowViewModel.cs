@@ -22,11 +22,11 @@ public sealed class TodoRowViewModel
     {
         Item = item;
         Source = workspace;
-        WorkspaceLabel = workspace?.SafeLabel ?? "未知";
+        WorkspaceLabel = workspace?.SafeLabel ?? "Unknown";
         WorkspacePath = workspace?.Path ?? "";
         IsCurrentWorkspace = isCurrentWorkspace;
         WorkspaceTip = (WorkspacePath.Length > 0 ? WorkspacePath : WorkspaceLabel) +
-                       (isCurrentWorkspace ? " · 当前工作区" : "");
+                       (isCurrentWorkspace ? " · Current workspace" : "");
         Id = item.Id;
         ShortId = item.ShortId;
         Title = item.EffectiveTitle;
@@ -35,15 +35,15 @@ public sealed class TodoRowViewModel
         StatusKey = item.Status.ToString().ToLowerInvariant();
         Order = item.Order;
         Attempts = item.Attempts;
-        OriginText = item.Origin == TodoOrigin.Agent ? "agent 建议" : "";
+        OriginText = item.Origin == TodoOrigin.Agent ? "Agent suggested" : "";
         HasChecks = item.Checks.Count > 0;
         ChecksText = item.Checks.Count == 0
             ? ""
             : string.Join(" · ", item.Checks.Select(c => c.Kind == TodoCheckKind.Command
                 ? "command"
                 : "fileContains"));
-        AcceptanceText = string.IsNullOrWhiteSpace(item.Acceptance) ? "" : "验收：" + FirstLine(item.Acceptance!);
-        HandoffText = string.IsNullOrWhiteSpace(item.Handoff) ? "" : "交接：" + FirstLine(item.Handoff!);
+        AcceptanceText = string.IsNullOrWhiteSpace(item.Acceptance) ? "" : "Acceptance: " + FirstLine(item.Acceptance!);
+        HandoffText = string.IsNullOrWhiteSpace(item.Handoff) ? "" : "Handoff: " + FirstLine(item.Handoff!);
         BlockedText = string.IsNullOrWhiteSpace(item.BlockedReason) ? "" : item.BlockedReason!;
         WeakEvidence = item.WeakEvidence;
         IsTerminal = item.IsTerminal;
@@ -63,19 +63,19 @@ public sealed class TodoRowViewModel
             : item.Attempts;
         ProgressText = item.Status switch
         {
-            TodoStatus.Running => $"回合 {Math.Max(turn, 1)} · {Ago(item.StartedAt ?? item.UpdatedAt)}",
-            TodoStatus.Paused => "已暂停 · 下次接管时继续",
-            TodoStatus.Done => "完成 · " + Ago(item.EndedAt ?? item.UpdatedAt),
-            TodoStatus.Blocked or TodoStatus.Failed => "需你处理 · " + Ago(item.EndedAt ?? item.UpdatedAt),
-            TodoStatus.Cancelled => "已取消",
-            _ => "待做 · 创建于 " + Ago(item.CreatedAt),
+            TodoStatus.Running => $"Turn {Math.Max(turn, 1)} · {Ago(item.StartedAt ?? item.UpdatedAt)}",
+            TodoStatus.Paused => "Paused · resumes on next takeover",
+            TodoStatus.Done => "Done · " + Ago(item.EndedAt ?? item.UpdatedAt),
+            TodoStatus.Blocked or TodoStatus.Failed => "Needs you · " + Ago(item.EndedAt ?? item.UpdatedAt),
+            TodoStatus.Cancelled => "Cancelled",
+            _ => "Pending · created " + Ago(item.CreatedAt),
         };
         MetaText = string.Join(" · ", new[]
         {
             ProgressText,
             OriginText,
-            HasChecks ? "有检查项" : "",
-            WeakEvidence ? "弱证据" : "",
+            HasChecks ? "Has checks" : "",
+            WeakEvidence ? "Weak evidence" : "",
         }.Where(s => s.Length > 0));
         DetailText = BuildDetail(item);
     }
@@ -153,31 +153,31 @@ public sealed class TodoRowViewModel
 
     public static string Describe(TodoStatus status) => status switch
     {
-        TodoStatus.Pending => "待做",
-        TodoStatus.Running => "进行中",
-        TodoStatus.Paused => "已暂停",
-        TodoStatus.Done => "已完成",
-        TodoStatus.Blocked => "需你处理",
-        TodoStatus.Failed => "失败",
-        TodoStatus.Cancelled => "已取消",
+        TodoStatus.Pending => "Pending",
+        TodoStatus.Running => "Running",
+        TodoStatus.Paused => "Paused",
+        TodoStatus.Done => "Done",
+        TodoStatus.Blocked => "Needs you",
+        TodoStatus.Failed => "Failed",
+        TodoStatus.Cancelled => "Cancelled",
         _ => status.ToString(),
     };
 
     private static string BuildDetail(TodoItem item)
     {
         var parts = new System.Collections.Generic.List<string>();
-        if (!string.IsNullOrWhiteSpace(item.Acceptance)) parts.Add("验收：" + item.Acceptance);
+        if (!string.IsNullOrWhiteSpace(item.Acceptance)) parts.Add("Acceptance: " + item.Acceptance);
         if (item.Checks.Count > 0)
-            parts.Add("检查项：" + string.Join("；", item.Checks.Select(c => c.Kind == TodoCheckKind.Command
-                ? $"命令 {c.Command}（期望退出码 {c.ExpectExit ?? 0}）"
-                : $"{c.Path} {(c.Expect == TodoExpectation.Absent ? "不含" : "含")} {c.Pattern}")));
+            parts.Add("Checks: " + string.Join("; ", item.Checks.Select(c => c.Kind == TodoCheckKind.Command
+                ? $"command {c.Command} (expected exit {c.ExpectExit ?? 0})"
+                : $"{c.Path} {(c.Expect == TodoExpectation.Absent ? "absent" : "contains")} {c.Pattern}")));
         if (item.Evidence.Count > 0)
-            parts.Add("证据：" + string.Join("；", item.Evidence.Select(e => e.Kind + " " +
+            parts.Add("Evidence: " + string.Join("; ", item.Evidence.Select(e => e.Kind + " " +
                 (e.Path ?? e.Command ?? e.Text ?? ""))));
-        if (!string.IsNullOrWhiteSpace(item.Handoff)) parts.Add("交接：" + item.Handoff);
-        if (!string.IsNullOrWhiteSpace(item.BlockedReason)) parts.Add("原因：" + item.BlockedReason);
-        if (item.VerificationFailures > 0) parts.Add($"证据校验失败 {item.VerificationFailures} 次");
-        if (item.BodyTruncated) parts.Add("原文超长已截断");
+        if (!string.IsNullOrWhiteSpace(item.Handoff)) parts.Add("Handoff: " + item.Handoff);
+        if (!string.IsNullOrWhiteSpace(item.BlockedReason)) parts.Add("Reason: " + item.BlockedReason);
+        if (item.VerificationFailures > 0) parts.Add($"Evidence check failed {item.VerificationFailures}×");
+        if (item.BodyTruncated) parts.Add("Body truncated");
         return string.Join("\n", parts);
     }
 
@@ -191,9 +191,9 @@ public sealed class TodoRowViewModel
     {
         var delta = DateTimeOffset.UtcNow - at;
         if (delta < TimeSpan.Zero) delta = TimeSpan.Zero;
-        if (delta.TotalMinutes < 1) return "刚刚";
-        if (delta.TotalHours < 1) return $"{(int)delta.TotalMinutes} 分钟前";
-        if (delta.TotalDays < 1) return $"{(int)delta.TotalHours} 小时前";
-        return $"{(int)delta.TotalDays} 天前";
+        if (delta.TotalMinutes < 1) return "just now";
+        if (delta.TotalHours < 1) return $"{(int)delta.TotalMinutes} min ago";
+        if (delta.TotalDays < 1) return $"{(int)delta.TotalHours} h ago";
+        return $"{(int)delta.TotalDays} d ago";
     }
 }

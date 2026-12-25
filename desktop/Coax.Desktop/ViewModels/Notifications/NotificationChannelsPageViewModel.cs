@@ -20,8 +20,8 @@ public sealed partial class NotificationChannelRow : ObservableObject
         Enabled = channel.Enabled;
         Kind = FeishuChannelStore.KindOf(channel);
         Endpoint = FeishuChannelStore.EndpointOf(channel);
-        EnabledText = Enabled ? "已启用" : "已停用";
-        ToggleText = Enabled ? "停用" : "启用";
+        EnabledText = Enabled ? "Enabled" : "Disabled";
+        ToggleText = Enabled ? "Disable" : "Enable";
     }
 
     public FeishuChannel Channel { get; }
@@ -78,12 +78,12 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     private bool _drawerOpen;
 
     [ObservableProperty]
-    private string _drawerTitle = "新建渠道";
+    private string _drawerTitle = "New Channel";
 
     [ObservableProperty]
     private string _draftName = "";
 
-    public string[] DomainOptions { get; } = ["飞书", "Lark"];
+    public string[] DomainOptions { get; } = ["Feishu", "Lark"];
 
     [ObservableProperty]
     private int _draftDomainIndex;
@@ -117,10 +117,10 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         foreach (var channel in FeishuChannelStore.List()
                      .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
             Channels.Add(new NotificationChannelRow(channel));
-        CountText = $"{Channels.Count} 个渠道";
+        CountText = $"{Channels.Count} channels";
         StatusText = Channels.Count == 0
-            ? "还没有渠道；新建后可用「测试」验证投递。"
-            : $"共 {Channels.Count} 个渠道";
+            ? "No channels yet; create one and use Test to verify delivery."
+            : $"{Channels.Count} channels";
         OnPropertyChanged(nameof(IsEmpty));
     }
 
@@ -128,7 +128,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     private void NewChannel()
     {
         _editingName = "";
-        DrawerTitle = "新建渠道";
+        DrawerTitle = "New Channel";
         DraftName = "";
         DraftDomainIndex = 0;
         DraftWebhook = "";
@@ -146,7 +146,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     {
         if (row is null) return;
         _editingName = row.Name;
-        DrawerTitle = "编辑渠道";
+        DrawerTitle = "Edit Channel";
         DraftName = row.Channel.Name;
         DraftDomainIndex = row.Channel.Domain == "lark" ? 1 : 0;
         DraftWebhook = row.Channel.Webhook ?? "";
@@ -169,7 +169,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
 
     public string PendingDeleteChannelText => PendingDeleteChannel is null
         ? ""
-        : $"确认删除渠道「{PendingDeleteChannel.Name}」？Webhook / 密钥 / chatId 配置会从本机渠道配置移除，不可恢复。";
+        : $"Delete channel \"{PendingDeleteChannel.Name}\"? The webhook, secret, and chatId are removed from this machine's channel config. This cannot be undone.";
 
     [RelayCommand]
     private void RequestDelete(NotificationChannelRow? row)
@@ -191,16 +191,16 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         {
             if (!FeishuChannelStore.Delete(row.Name))
             {
-                StatusText = "删除失败：渠道不存在";
+                StatusText = "Delete failed: channel not found";
                 return;
             }
             Refresh();
-            StatusText = $"已删除渠道「{row.Name}」";
+            StatusText = $"Deleted channel \"{row.Name}\"";
             _toast?.Invoke(StatusText);
         }
         catch (Exception ex)
         {
-            StatusText = "删除失败：" + FeishuChannelStore.Redact(ex.Message);
+            StatusText = "Delete failed: " + FeishuChannelStore.Redact(ex.Message);
         }
     }
 
@@ -212,11 +212,11 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         {
             FeishuChannelStore.Upsert(row.Channel with { Enabled = !row.Enabled });
             Refresh();
-            StatusText = $"渠道「{row.Name}」已{(row.Enabled ? "停用" : "启用")}";
+            StatusText = $"Channel \"{row.Name}\" {(row.Enabled ? "disabled" : "enabled")}";
         }
         catch (Exception ex)
         {
-            StatusText = "写入失败：" + FeishuChannelStore.Redact(ex.Message);
+            StatusText = "Write failed: " + FeishuChannelStore.Redact(ex.Message);
         }
     }
 
@@ -225,27 +225,27 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     {
         if (row is null || row.IsTesting) return;
         row.IsTesting = true;
-        row.TestText = "测试中…";
+        row.TestText = "Testing…";
         var watch = Stopwatch.StartNew();
         try
         {
             var result = await FeishuCard.SendAsync(new FeishuCardOptions(
-                JobName: "COAX 渠道测试",
+                JobName: "COAX Channel Test",
                 Status: FeishuCardStatus.Info,
-                FinalText: $"这是一张来自 COAX 的渠道测试卡片：**{row.Name}**。\n\n收到即表示该渠道可用。",
-                Title: "COAX 渠道测试",
+                FinalText: $"Test card from COAX for channel **{row.Name}**.\n\nReceiving this means the channel works.",
+                Title: "COAX Channel Test",
                 Meta: ["via notification channels panel"]), [row.Name]).ConfigureAwait(true);
             watch.Stop();
             row.TestText = result.Ok
-                ? $"成功 · {result.Via} · {watch.ElapsedMilliseconds} ms"
-                : "失败 · " + FeishuChannelStore.Redact(result.Error ?? "未知错误");
-            StatusText = $"测试「{row.Name}」：{row.TestText}";
+                ? $"OK · {result.Via} · {watch.ElapsedMilliseconds} ms"
+                : "Failed · " + FeishuChannelStore.Redact(result.Error ?? "unknown error");
+            StatusText = $"Test \"{row.Name}\": {row.TestText}";
             _toast?.Invoke(StatusText);
         }
         catch (Exception ex)
         {
-            row.TestText = "失败 · " + FeishuChannelStore.Redact(ex.Message);
-            StatusText = $"测试「{row.Name}」：{row.TestText}";
+            row.TestText = "Failed · " + FeishuChannelStore.Redact(ex.Message);
+            StatusText = $"Test \"{row.Name}\": {row.TestText}";
         }
         finally
         {
@@ -259,7 +259,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         var name = DraftName.Trim();
         if (name.Length == 0)
         {
-            DraftError = "渠道名不能为空";
+            DraftError = "Channel name is required";
             return;
         }
         var channel = new FeishuChannel(
@@ -284,12 +284,12 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
                 FeishuChannelStore.Delete(_editingName);
             DrawerOpen = false;
             Refresh();
-            StatusText = $"已保存渠道「{name}」";
+            StatusText = $"Saved channel \"{name}\"";
             _toast?.Invoke(StatusText);
         }
         catch (Exception ex)
         {
-            DraftError = "写入失败：" + FeishuChannelStore.Redact(ex.Message);
+            DraftError = "Write failed: " + FeishuChannelStore.Redact(ex.Message);
         }
     }
 

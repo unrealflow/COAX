@@ -37,11 +37,11 @@ public sealed class TranscriptPanelAutomationPeerTests
         var children = peer.GetChildren();
         Assert.Equal(3, children.Count);
         Assert.All(children, child => Assert.IsType<TranscriptRowAutomationPeer>(child));
-        Assert.Contains("用户", children[0].GetName());
+        Assert.Contains("User", children[0].GetName());
         Assert.Contains("请列出当前目录文件", children[0].GetName());
-        Assert.Contains("助手", children[1].GetName());
+        Assert.Contains("Assistant", children[1].GetName());
         Assert.Contains("当前目录有 README.md", children[1].GetName());
-        Assert.Contains("工具", children[2].GetName());
+        Assert.Contains("Tool", children[2].GetName());
         Assert.StartsWith("transcript-row-", children[0].GetAutomationId());
         Assert.False(peer.HasKeyboardFocus());
 
@@ -72,7 +72,7 @@ public sealed class TranscriptPanelAutomationPeerTests
         Assert.False(selectionProvider.IsSelectionRequired);
         var selection = selectionProvider.GetSelection();
         Assert.Single(selection);
-        Assert.Contains("用户", selection[0].GetName());
+        Assert.Contains("User", selection[0].GetName());
 
         var children = peer!.GetChildren();
         Assert.Same(selection[0], children[0]);
@@ -213,7 +213,7 @@ public sealed class TranscriptPanelAutomationPeerTests
         panel.NoteItemsChangedForTest(rows,
             new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, tool, rows.Count - 1));
         Assert.Equal(raises + 2, panel.RaiseCountForTest);
-        Assert.Contains("工具", panel.LiveAnnouncementForTest);
+        Assert.Contains("Tool", panel.LiveAnnouncementForTest);
 
         // 回合封口强制播报一次。
         panel.NotifyTurnSealed();

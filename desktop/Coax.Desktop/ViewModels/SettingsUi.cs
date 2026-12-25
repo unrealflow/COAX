@@ -85,55 +85,56 @@ public sealed partial class SettingsFilterState : ObservableObject
         bool M(params string[] terms) =>
             query.Length == 0 || terms.Any(term => term.Contains(query, StringComparison.OrdinalIgnoreCase));
 
-        const string run = "运行开关";
-        var approvalVisible = M(run, "批准档位", "批准模式", "每次询问", "自动批准", "approvalMode", "--always-approve");
-        var writeGuardVisible = M(run, "写守卫", "拒绝过期写入", "writeGuard", "stale-write");
-        var motionVisible = M(run, "界面动效", "动效", "动画", "MotionPolicy");
-        var autoContinueVisible = M(run, "自动继续", "auto-continue", "maxConsecutive", "prompt");
-        var primaryCreateLockVisible = M(run, "禁止主会话新建并行会话", "主会话新建", "禁止主会话", "primary 创建锁", "workers.primaryCreateLock");
-        var terminalSnapshotVisible = M(run, "agent 读终端", "读取当前终端", "terminal.snapshot", "terminal_snapshot");
-        var computerUseVisible = M(run, "计算机操作", "Computer Use", "computerUse.enabled", "重新检测", "cua-mcp");
-        var computerUseConsentVisible = M(run, "计算机操作授权方式", "CUA 授权", "整场授权", "每次询问", "computerUse.consent");
-        var shellIntegrationVisible = M(run, "终端命令历史", "命令历史", "terminal.history", "OSC 133");
-        var agentConfigVisible = M(run, "Agent 配置", "agents.json", "自定义 agent", "编辑");
-        var runDocsVisible = M(run, "说明", "重启当前会话", "计算机操作", "读取当前终端", "终端命令历史");
+        const string run = "Runtime toggles";
+        var approvalVisible = M(run, "运行开关", "Approval mode", "Approval", "Ask every time", "Auto-approve", "批准档位", "批准模式", "每次询问", "自动批准", "approvalMode", "--always-approve");
+        var writeGuardVisible = M(run, "Write guard", "写守卫", "拒绝过期写入", "Reject stale writes", "writeGuard", "stale-write");
+        var motionVisible = M(run, "UI motion", "界面动效", "动效", "动画", "Motion", "Animations", "MotionPolicy");
+        var autoContinueVisible = M(run, "Auto-continue", "自动继续", "auto-continue", "maxConsecutive");
+        var primaryCreateLockVisible = M(run, "Prevent the main session from creating parallel sessions", "禁止主会话新建并行会话", "主会话新建", "禁止主会话", "primary 创建锁", "Primary session creation", "workers.primaryCreateLock");
+        var terminalSnapshotVisible = M(run, "Agent reads terminal", "agent 读终端", "读取当前终端", "Read current terminal", "terminal.snapshot", "terminal_snapshot");
+        var computerUseVisible = M(run, "Computer use", "计算机操作", "Computer Use", "computerUse.enabled", "Detect again", "cua-mcp");
+        var computerUseConsentVisible = M(run, "Computer use authorization", "计算机操作授权方式", "CUA 授权", "整场授权", "Allow for session", "Ask each time", "computerUse.consent");
+        var shellIntegrationVisible = M(run, "Terminal command history", "终端命令历史", "命令历史", "Command history", "terminal.history", "OSC 133");
+        var agentConfigVisible = M(run, "Agent config", "Agent 配置", "自定义 agent", "agents.json", "Custom agent", "Edit");
+        var runDocsVisible = M(run, "Docs", "说明", "restarts the session", "Computer use", "Read current terminal", "Terminal command history");
         var runSectionVisible = approvalVisible || writeGuardVisible || motionVisible || autoContinueVisible
                                 || primaryCreateLockVisible || terminalSnapshotVisible || computerUseVisible
                                 || computerUseConsentVisible || shellIntegrationVisible || agentConfigVisible
                                 || runDocsVisible;
 
-        var authSectionVisible = M("登录 / 鉴权", "登录", "鉴权", "authenticate", "authMethods", "凭据");
+        var authSectionVisible = M("Sign in / Authenticate", "登录 / 鉴权", "登录", "鉴权", "Sign in", "Authenticate", "authMethods", "Credentials");
 
-        var wallpaperVisible = M("背景图权重", "背景图", "壁纸", "theme.imageWeight");
+        var wallpaperVisible = M("Wallpaper weight", "背景图权重", "背景图", "壁纸", "Wallpaper", "Background", "theme.imageWeight");
         var wallpaperSectionVisible = wallpaperVisible;
 
-        const string fonts = "字体";
-        var fontUiVisible = M(fonts, "全局字体", "fontFamily");
-        var fontChatVisible = M(fonts, "会话正文", "chatFontSize");
-        var fontThoughtVisible = M(fonts, "思考内容", "thoughtFontSize");
-        var fontInputVisible = M(fonts, "输入框", "inputFontSize");
-        var fontChromeVisible = M(fonts, "界面与列表", "chromeFontSize");
-        var fontMonoVisible = M(fonts, "代码与终端", "monoFontSize");
+        const string fonts = "Fonts";
+        var fontUiVisible = M(fonts, "字体", "全局字体", "Global font", "fontFamily");
+        var fontChatVisible = M(fonts, "会话正文", "Chat text", "chatFontSize");
+        var fontThoughtVisible = M(fonts, "思考内容", "Thinking", "thoughtFontSize");
+        var fontInputVisible = M(fonts, "输入框", "Input", "inputFontSize");
+        var fontChromeVisible = M(fonts, "界面与列表", "Interface and lists", "chromeFontSize");
+        var fontMonoVisible = M(fonts, "代码与终端", "Code & terminal", "monoFontSize");
         var fontSectionVisible = fontUiVisible || fontChatVisible || fontThoughtVisible || fontInputVisible
                                  || fontChromeVisible || fontMonoVisible;
         var fontLeafAVisible = fontUiVisible || fontChatVisible || fontThoughtVisible;
         var fontLeafBVisible = fontInputVisible || fontChromeVisible || fontMonoVisible;
 
-        const string terminal = "终端外观";
-        var terminalFontVisible = M(terminal, "字体族", "terminal.fontFamily");
-        var terminalFontSizeVisible = M(terminal, "字号", "terminal.fontSize");
-        var terminalLineHeightVisible = M(terminal, "行高", "terminal.lineHeight");
-        var terminalMinContrastVisible = M(terminal, "最小对比度", "terminal.minContrast");
-        var terminalCloseConfirmVisible = M(terminal, "关闭确认", "关闭仍在运行的终端页签", "terminal.closeConfirm");
-        var terminalCursorStyleVisible = M(terminal, "光标样式", "terminal.cursorStyle");
-        var terminalCursorBlinkVisible = M(terminal, "光标闪烁", "闪烁", "terminal.cursorBlink");
-        var terminalRightClickVisible = M(terminal, "右键行为", "terminal.rightClickBehavior");
-        var terminalBellVisible = M(terminal, "bell", "响铃", "terminal.bellDuration");
-        var terminalIgnoreBracketedVisible = M(terminal, "忽略 shell 的 bracketed paste 请求",
+        const string terminal = "Terminal appearance";
+        const string terminalZh = "终端外观";
+        var terminalFontVisible = M(terminal, terminalZh, "字体族", "Font family", "terminal.fontFamily");
+        var terminalFontSizeVisible = M(terminal, terminalZh, "字号", "Font size", "terminal.fontSize");
+        var terminalLineHeightVisible = M(terminal, terminalZh, "行高", "Line height", "terminal.lineHeight");
+        var terminalMinContrastVisible = M(terminal, terminalZh, "最小对比度", "Minimum contrast", "terminal.minContrast");
+        var terminalCloseConfirmVisible = M(terminal, terminalZh, "关闭确认", "关闭仍在运行的终端页签", "Close confirmation", "Confirm before closing a terminal tab that is still running", "terminal.closeConfirm");
+        var terminalCursorStyleVisible = M(terminal, terminalZh, "光标样式", "Cursor style", "terminal.cursorStyle");
+        var terminalCursorBlinkVisible = M(terminal, terminalZh, "光标闪烁", "闪烁", "Cursor blink", "Blink", "terminal.cursorBlink");
+        var terminalRightClickVisible = M(terminal, terminalZh, "右键行为", "Right-click behavior", "terminal.rightClickBehavior");
+        var terminalBellVisible = M(terminal, terminalZh, "bell", "响铃", "Ring", "terminal.bellDuration");
+        var terminalIgnoreBracketedVisible = M(terminal, terminalZh, "忽略 shell 的 bracketed paste 请求", "Ignore the shell's bracketed paste requests",
             "bracketed paste", "terminal.ignoreBracketedPasteMode");
-        var terminalPasteWarningVisible = M(terminal, "多行粘贴先确认", "粘贴确认", "terminal.pasteWarning");
-        var terminalWorkspaceTrustVisible = M(terminal, "工作区信任", "信任此工作区", "trustedWorkspaces");
-        var terminalProfileVisible = M(terminal, "profile", "终端配置摘要", "默认配置");
+        var terminalPasteWarningVisible = M(terminal, terminalZh, "多行粘贴先确认", "粘贴确认", "Confirm before pasting multiple lines", "Paste confirmation", "terminal.pasteWarning");
+        var terminalWorkspaceTrustVisible = M(terminal, terminalZh, "工作区信任", "信任此工作区", "Workspace trust", "Trust this workspace", "trustedWorkspaces");
+        var terminalProfileVisible = M(terminal, terminalZh, "profile", "终端配置摘要", "默认配置", "Terminal profile summary", "Default profile");
         var terminalSectionVisible = terminalFontVisible || terminalFontSizeVisible || terminalLineHeightVisible
                                      || terminalMinContrastVisible || terminalCloseConfirmVisible
                                      || terminalCursorStyleVisible || terminalCursorBlinkVisible
@@ -147,8 +148,8 @@ public sealed partial class SettingsFilterState : ObservableObject
                                    || terminalIgnoreBracketedVisible || terminalPasteWarningVisible
                                    || terminalWorkspaceTrustVisible || terminalProfileVisible;
 
-        var themeSectionVisible = M("主题包", "主题", "theme.uiTheme", "ThemePacks");
-        var diagnosticsSectionVisible = M("诊断", "配置键", "事实表", "diagnostics", "SettingsFacts", "agents.json");
+        var themeSectionVisible = M("主题包", "主题", "Theme pack", "Theme", "theme.uiTheme", "ThemePacks");
+        var diagnosticsSectionVisible = M("诊断", "配置键", "事实表", "Diagnostics", "Config keys", "facts", "diagnostics", "SettingsFacts", "agents.json");
 
         var noMatches = !(runSectionVisible || authSectionVisible || wallpaperSectionVisible || fontSectionVisible
                           || terminalSectionVisible || themeSectionVisible || diagnosticsSectionVisible);
@@ -233,8 +234,8 @@ public partial class MainWindowViewModel
     private int _terminalDirtyVersion;
 
     public string TerminalSaveHint => TerminalDirty
-        ? "未保存 · 点「应用终端设置并写回 coax-terminal.json」"
-        : "已保存到 coax-terminal.json";
+        ? "Unsaved · use Apply to write coax-terminal.json"
+        : "Saved to coax-terminal.json";
 
     partial void OnTerminalDirtyChanged(bool value) => OnPropertyChanged(nameof(TerminalSaveHint));
 

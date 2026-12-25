@@ -207,7 +207,7 @@ public sealed class TodoAutopilotTests : IDisposable
         await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 4 });
         var item = _store.Get(id)!;
         Assert.Equal(TodoStatus.Blocked, item.Status);
-        Assert.Contains("证据", item.BlockedReason ?? "");
+        Assert.Contains("Evidence", item.BlockedReason ?? "");
         Assert.True(item.VerificationFailures >= 2);
     }
 
@@ -402,7 +402,7 @@ public sealed class TodoAutopilotTests : IDisposable
         await autopilot.TickOnceAsync(_settings with { MaxTurnsPerTodo = 4 });
         var item = _store.Get(id)!;
         Assert.Equal(TodoStatus.Blocked, item.Status);
-        Assert.Contains("无进展", item.BlockedReason ?? "");
+        Assert.Contains("No progress", item.BlockedReason ?? "");
         Assert.Equal(2, _host.Turns.Count);
     }
 
@@ -420,7 +420,7 @@ public sealed class TodoAutopilotTests : IDisposable
         }
         var item = _store.Get(id)!;
         Assert.Equal(TodoStatus.Blocked, item.Status);
-        Assert.Contains("无法启动会话", item.BlockedReason ?? "");
+        Assert.Contains("Failed to start a session", item.BlockedReason ?? "");
         Assert.Single(_host.Notifications);
     }
 
@@ -446,7 +446,7 @@ public sealed class TodoAutopilotTests : IDisposable
         await autopilot.TickOnceAsync(_settings with { MaxTodosPerShift = 2 });
         Assert.Equal(2, _host.Sessions.Count);
         Assert.Single(_store.Load().Items, i => i.Status == TodoStatus.Pending);
-        Assert.Contains("上限", autopilot.Snapshot().Reason);
+        Assert.Contains("limit", autopilot.Snapshot().Reason);
     }
 
     // ── B3-4（S-16）：租约 / 续租 / 关停等待 / 心跳节流 / git 快照 TTL ──

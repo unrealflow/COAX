@@ -34,9 +34,9 @@
       <Border Classes="card">
         <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="cron 提醒" />
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="Cron reminders" />
             <TextBlock Grid.Column="1" Classes="fieldDesc"
-                       Text="{Binding Reminders.Count, StringFormat='{}{0} 条'}" />
+                       Text="{Binding Reminders.Count, StringFormat='{}{0} reminders'}" />
           </Grid>
           <Panel Grid.Row="1">
             <ListBox ItemsSource="{Binding Reminders}" SelectedItem="{Binding SelectedReminder}"
@@ -54,11 +54,11 @@
             </ListBox>
             <TextBlock Classes="fieldDesc" IsVisible="{Binding !HasReminders}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Text="（暂无 cron 提醒 · 到点后逐条入列）" />
+                       Text="(No cron reminders yet · due ones queue here)" />
           </Panel>
           <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
-            <Button Classes="optionBtn" Content="填入输入框" Command="{Binding ApplyReminderCommand}" />
-            <Button Classes="optionBtn" Content="清空提醒" Command="{Binding ClearRemindersCommand}" />
+            <Button Classes="optionBtn" Content="Insert into composer" Command="{Binding ApplyReminderCommand}" />
+            <Button Classes="optionBtn" Content="Clear Reminders" Command="{Binding ClearRemindersCommand}" />
           </StackPanel>
         </Grid>
       </Border>
@@ -67,13 +67,13 @@
       <Border Classes="card">
         <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
           <Grid ColumnDefinitions="Auto,*,Auto">
-            <CheckBox Grid.Column="0" Content="启用 Validation" IsChecked="{Binding ValidationEnabled}" />
+            <CheckBox Grid.Column="0" Content="Enable Validation" IsChecked="{Binding ValidationEnabled}" />
             <TextBlock Grid.Column="1" Classes="fieldDesc" Margin="10,0,0,0"
-                       ToolTip.Tip="任务表位于工作区的 .vscode/tasks.json"
-                       Text="task 走任务表；script 直跑命令" />
+                       ToolTip.Tip="The task list is in the workspace's .vscode/tasks.json"
+                       Text="task uses the task list; script runs the command directly" />
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
-              <Button Classes="optionBtn" Content="运行验证" Command="{Binding RunValidationCommand}" />
-              <Button Classes="optionBtn" Content="保存" Command="{Binding SaveValidationCommand}" />
+              <Button Classes="optionBtn" Content="Run Validation" Command="{Binding RunValidationCommand}" />
+              <Button Classes="optionBtn" Content="Save" Command="{Binding SaveValidationCommand}" />
             </StackPanel>
           </Grid>
           <Grid Grid.Row="1" ColumnDefinitions="Auto,120,*,Auto">
@@ -81,15 +81,15 @@
             <ComboBox Grid.Column="1" Margin="6,0,10,0" ItemsSource="{Binding ValidationSources}"
                       SelectedItem="{Binding ValidationSource}" />
             <TextBox Grid.Column="2" Classes="field" Text="{Binding ValidationTask}"
-                     ToolTip.Tip="任务表位于工作区的 .vscode/tasks.json"
-                     PlaceholderText="填任务表里的任务标签（source=task）" />
-            <Button Grid.Column="3" Classes="optionBtn" Content="用选中任务" Margin="6,0,0,0"
+                     ToolTip.Tip="The task list is in the workspace's .vscode/tasks.json"
+                     PlaceholderText="Task label from the task list (source=task)" />
+            <Button Grid.Column="3" Classes="optionBtn" Content="Use Selected Task" Margin="6,0,0,0"
                     Command="{Binding UseSelectedTaskCommand}" />
           </Grid>
           <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,80,Auto,90">
             <TextBlock Grid.Column="0" Classes="fieldLabel" Text="script" />
             <TextBox Grid.Column="1" Classes="field" Margin="6,0,10,0" Text="{Binding ValidationScript}"
-                     PlaceholderText="source=script 时执行的命令" />
+                     PlaceholderText="Command to run when source=script" />
             <TextBlock Grid.Column="2" Classes="fieldLabel" Text="timeoutMs" Margin="0,0,4,0" />
             <TextBox Grid.Column="3" Classes="field" Text="{Binding ValidationTimeoutMs}" />
             <TextBlock Grid.Column="4" Classes="fieldLabel" Text="maxLog" Margin="10,0,4,0" />
@@ -105,12 +105,12 @@
       <Border Classes="card">
         <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="git 快照" />
-            <Button Grid.Column="1" Classes="optionBtn" Content="刷新快照"
+            <TextBlock Grid.Column="0" Classes="fieldLabel" Text="Git snapshot" />
+            <Button Grid.Column="1" Classes="optionBtn" Content="Refresh Snapshot"
                     Command="{Binding GitSnapshotCommand}" />
           </Grid>
           <TextBlock Grid.Row="1" Classes="fieldDesc"
-                     Text="只读：HEAD / 分支 / 变更文件 / porcelain 摘要。" />
+                     Text="Read-only: HEAD, branch, changed files, porcelain summary." />
           <Border Grid.Row="2" Classes="wfLog">
             <TextBlock Classes="mono" Text="{Binding GitText}" TextWrapping="Wrap" MaxHeight="140" />
           </Border>

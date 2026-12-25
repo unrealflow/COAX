@@ -26,16 +26,16 @@ public static class WorkerDuty
     {
         [WorkerDutyId.Designer] = new(
             WorkerDutyId.Designer, "Designer", "设计师", false,
-            "只读：方案/设计/规划，禁止写文件"),
+            "Read-only: design and planning; file writes are blocked"),
         [WorkerDutyId.Developer] = new(
             WorkerDutyId.Developer, "Developer", "开发者", true,
-            "可写：仅工作区内（全局最多 1 个；区外路径会被拒绝）"),
+            "Writable: workspace only (at most 1 globally; paths outside the workspace are rejected)"),
         [WorkerDutyId.Reviewer] = new(
             WorkerDutyId.Reviewer, "Reviewer", "审查者", false,
-            "只读：审查与反馈，禁止写文件"),
+            "Read-only: review and feedback; file writes are blocked"),
         [WorkerDutyId.DesignerReviewer] = new(
             WorkerDutyId.DesignerReviewer, "Designer+Reviewer", "设计+审查", false,
-            "只读：设计+审查双职责（合并），禁止写文件；notify 固定 Primary"),
+            "Read-only: combined design and review; file writes are blocked; notifications always go to the primary session"),
     };
 
     public static bool IsDutyId(string? v) =>

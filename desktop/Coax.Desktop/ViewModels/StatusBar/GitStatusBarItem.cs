@@ -20,7 +20,7 @@ public sealed partial class GitStatusBarItem : StatusBarItemBase
     private bool _refreshAgain;
 
     public GitStatusBarItem(Action openSourceControl)
-        : base("git", "Git 状态", StatusBarAlignment.Left, 100,
+        : base("git", "Git Status", StatusBarAlignment.Left, 100,
             new RelayCommand(openSourceControl))
     {
     }
@@ -65,10 +65,10 @@ public sealed partial class GitStatusBarItem : StatusBarItemBase
         get
         {
             if (!IsRepo) return Title;
-            var text = $"{RepoName}\n分支：{BranchDisplay}";
-            text += HasUpstream ? $"\n上游：落后 {Behind} 个提交，领先 {Ahead} 个提交" : "\n未设置上游分支";
-            text += $"\n待处理变更（pending changes）：{PendingChanges} 个文件";
-            return text + "\n点击打开源代码管理";
+            var text = $"{RepoName}\nBranch: {BranchDisplay}";
+            text += HasUpstream ? $"\nUpstream: {Behind} behind, {Ahead} ahead" : "\nNo upstream branch";
+            text += $"\nPending changes: {PendingChanges} files";
+            return text + "\nClick to open source control";
         }
     }
 

@@ -204,7 +204,7 @@ public sealed class TranscriptSelection
     }
 
     /// <summary>右键菜单「全选已显示内容」的文案（与 Ctrl+A 的已实现范围语义对齐）。</summary>
-    internal const string SelectAllMenuLabel = "全选已显示内容";
+    internal const string SelectAllMenuLabel = "Select all shown content";
 
     /// <summary>选中全部已实体目标的全部块（Ctrl+A 在会话流内的语义）。</summary>
     public void SelectAll()
@@ -228,7 +228,7 @@ public sealed class TranscriptSelection
         if (total is { } count && count > 0 &&
             (range is not { } realized || realized.First > 0 || realized.Last < count - 1))
         {
-            LastHintForTest = "已全选当前已显示内容；更早行请先点「显示更早」";
+            LastHintForTest = "Selected all currently shown content; click Show earlier to reach older rows";
             HintRequested?.Invoke(LastHintForTest);
         }
     }
@@ -847,14 +847,14 @@ public sealed class TranscriptSelection
 
     private ContextMenu BuildMenu()
     {
-        var copy = new MenuItem { Header = "复制" };
+        var copy = new MenuItem { Header = "Copy" };
         copy.Click += (_, _) => Copy();
         var selectAll = new MenuItem { Header = SelectAllMenuLabel };
         selectAll.Click += (_, _) => SelectAll();
         // X-04：右键菜单提供折叠（E）与原始 Markdown（r）入口，作用于右键命中的那一行；l / h 仍用短键。
-        var foldRow = new MenuItem { Header = "折叠 / 展开此行（E）" };
+        var foldRow = new MenuItem { Header = "Fold / unfold this row (E)" };
         foldRow.Click += (_, _) => FoldRowRequested?.Invoke(_menuRow);
-        var rawRow = new MenuItem { Header = "查看原始 Markdown（r）" };
+        var rawRow = new MenuItem { Header = "View raw Markdown (r)" };
         rawRow.Click += (_, _) => RawRowRequested?.Invoke(_menuRow as AssistantRow);
         var menu = new ContextMenu();
         menu.Items.Add(copy);

@@ -78,7 +78,7 @@ public sealed partial class InsChannelRow(string id, string title, string kind) 
     public bool DotDone => DotKey == "done";
 
     /// <summary>计数徽标文本；待批准时改显「待批准」（nx `.ins-badge.badge-perm`）。</summary>
-    public string BadgeText => PendingPermission ? "待批准" : Count.ToString();
+    public string BadgeText => PendingPermission ? "Pending" : Count.ToString();
 
     partial void OnDotKeyChanged(string value)
     {
@@ -104,7 +104,7 @@ public sealed partial class MentionHit(string kind, string path) : ObservableObj
 
     public string Path { get; } = path;
 
-    public string KindText => Kind == "dir" ? "目录" : "文件";
+    public string KindText => Kind == "dir" ? "Folder" : "File";
 
     [ObservableProperty]
     private bool _isSelected;
@@ -166,14 +166,14 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
 
     public string PinGlyph => IsPinned ? "★" : "☆";
 
-    public string PinTip => IsPinned ? "取消置顶" : "置顶";
+    public string PinTip => IsPinned ? "Unpin" : "Pin";
 
     /// <summary>副标题：置顶标记 · 消息数 · 模型 · agent 预设 · 时间（ChatACP historyList 的同序摘要）。</summary>
     public string MetaText => string.Join(" · ", new[]
     {
         // 行内不再有置顶按钮，置顶状态（★）落在副标题里，不占标题宽度。
-        IsPinned ? "★ 置顶" : "",
-        Messages is { } count ? $"{count} 条" : "? 条",
+        IsPinned ? "★ Pinned" : "",
+        Messages is { } count ? $"{count} msg" : "? msg",
         ModelId ?? "",
         AgentName ?? "",
         UpdatedAt,
@@ -212,7 +212,7 @@ public sealed class ImageAttachment : System.ComponentModel.INotifyPropertyChang
 
     public string MetaText => $"{MimeType} · {Bytes / 1024.0:0.#} KB" +
         (Scaled && PixelWidth > 0 ? $" · {PixelWidth}×{PixelHeight}" : "") +
-        (Scaled ? "（已缩图）" : "");
+        (Scaled ? " (scaled)" : "");
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
@@ -282,7 +282,7 @@ public sealed record AgentConfigRow(
     string McpServers)
 {
     public string MetaText => string.IsNullOrWhiteSpace(Command)
-        ? "（未配置 command）"
+        ? "(no command configured)"
         : Command + (string.IsNullOrWhiteSpace(ApprovalMode) ? "" : " · approval=" + ApprovalMode);
 }
 
@@ -300,7 +300,7 @@ public sealed partial class CommandItem(string name, string description, string 
 
     public bool HasKeys => Keys.Length > 0;
 
-    public string Meta => Source == "agent" ? "agent" : "应用";
+    public string Meta => Source == "agent" ? "agent" : "App";
 
     [ObservableProperty]
     private bool _isSelected;
@@ -554,7 +554,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public ObservableCollection<AuthMethodRow> AuthMethods { get; } = [];
 
     [ObservableProperty]
-    private string _authStatus = "（未收到 authMethods）";
+    private string _authStatus = "(no authMethods received)";
 
     /// <summary>ACP 登录：调用 authenticate(methodId)。登出在协议里没有对应方法。</summary>
     [RelayCommand]
@@ -563,12 +563,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (method is null) return;
         if (_session is null)
         {
-            AuthStatus = "会话尚未建立，无法登录";
+            AuthStatus = "Session not established; cannot sign in";
             return;
         }
-        AuthStatus = $"authenticate({method.Id}) 执行中…";
+        AuthStatus = $"Running authenticate({method.Id})…";
         var result = await _session.AuthenticateAsync(method.Id).ConfigureAwait(true);
-        AuthStatus = result.Ok ? $"已通过 {method.Id} 鉴权" : $"鉴权失败：{result.Error}";
+        AuthStatus = result.Ok ? $"Authenticated via {method.Id}" : $"Authentication failed: {result.Error}";
         AddLog(AuthStatus, "agent");
     }
 
@@ -1206,8 +1206,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public int DiffSelectionCount => HasDiffSelection ? DiffSelectionEnd - DiffSelectionStart + 1 : 0;
 
     public string DiffSelectionText => HasDiffSelection
-        ? $"评论选中 {DiffSelectionCount} 行"
-        : "评论选中行";
+        ? $"Comment on {DiffSelectionCount} lines"
+        : "Comment on selected lines";
 
     partial void OnDiffSelectionStartChanged(int value) => NotifyDiffSelectionChanged();
 
@@ -1283,7 +1283,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (!Composer.ComposeAnnotationsForSend())
         {
-            ShowToast("没有待发送的行内评论");
+            ShowToast("No inline comments to send");
             return;
         }
         await SendAsync().ConfigureAwait(true);
@@ -1394,12 +1394,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var outcome = await HibernateRuntimesAsync(_hibernation, _activeSession?.SessionId, InputText,
             runtimes, Stream.ForgetDisplaySnapshot, MemoryGuard.RequestFinishCollectAsync,
             finishTimeoutMs: 5_000, onReleased: () => Hibernating = true).ConfigureAwait(true);
-        var note = outcome.FinishCollectCompleted ? "" : "（收尾超时，读数为收尾前）";
+        var note = outcome.FinishCollectCompleted ? "" : " (finish timed out; readings are pre-finish)";
         AddAction(
-            $"已休眠：私有提交 {outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB，释放 {outcome.ReleasedRows} 行会话流{note}",
+            $"Hibernated: private commit {outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB, released {outcome.ReleasedRows} transcript rows{note}",
             "automation",
-            outcome.FinishCollectCompleted ? "已进入休眠，唤醒可恢复会话流与草稿" : "已进入休眠（收尾超时）");
-        ShowToast($"已休眠（{outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB）{note}，唤醒后会重载会话流");
+            outcome.FinishCollectCompleted ? "Hibernated; wake to restore the transcript and draft" : "Hibernated (finish timed out)");
+        ShowToast($"Hibernated ({outcome.Snapshot.PrivateMb} → {outcome.AfterMb} MB){note}; waking reloads the transcript");
     }
 
     internal sealed record HibernateOutcome(
@@ -1455,7 +1455,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             RestoreSession = async runtime =>
             {
                 if (!await EnsureHibernatedRestoredAsync(runtime).ConfigureAwait(true))
-                    throw new InvalidOperationException("会话流重载失败");
+                    throw new InvalidOperationException("Transcript reload failed");
             },
             ActiveSession = () => _activeSession,
             CurrentInput = () => InputText,
@@ -1465,17 +1465,17 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         }).ConfigureAwait(true);
         if (outcome.Succeeded)
         {
-            AddAction("已唤醒：会话流已从源文件重载", "automation", "已从休眠唤醒");
+            AddAction("Woken: transcript reloaded from the source file", "automation", "Woken from hibernation");
             return;
         }
         if (!outcome.FoundTarget)
         {
-            AddLog("唤醒跳过：" + (outcome.Error ?? "找不到休眠现场"), "automation");
-            ShowToast("唤醒跳过：找不到休眠时的会话");
+            AddLog("Wake skipped: " + (outcome.Error ?? "No hibernation state found"), "automation");
+            ShowToast("Wake skipped: the hibernated session was not found");
             return;
         }
-        AddLog("唤醒失败：" + (outcome.Error ?? "未知错误") + "（可再次唤醒重试）", "automation");
-        ShowToast("唤醒失败，可再次唤醒重试");
+        AddLog("Wake failed: " + (outcome.Error ?? "unknown error") + " (retry by waking again)", "automation");
+        ShowToast("Wake failed; try waking again");
     }
 
     internal sealed record HibernationWakeOutcome(
@@ -1505,7 +1505,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         try
         {
             if (snapshot is null)
-                return new HibernationWakeOutcome(false, false, null, "没有休眠现场");
+                return new HibernationWakeOutcome(false, false , null, "No hibernation state");
             if (string.IsNullOrEmpty(snapshot.ActiveSessionId))
             {
                 context.Service.CompleteWake(snapshot.Generation);
@@ -1516,7 +1516,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             {
                 context.Service.CompleteWake(snapshot.Generation);
                 return new HibernationWakeOutcome(false, false, snapshot,
-                    "找不到休眠时的活动会话：" + snapshot.ActiveSessionId);
+                    "Active session from the hibernation snapshot was not found: " + snapshot.ActiveSessionId);
             }
             await context.RestoreSession(target).ConfigureAwait(true);
             if (snapshot.Draft is { Length: > 0 } draft &&
@@ -1565,7 +1565,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             await runtime.EnsureTranscriptRestoredAsync(async () =>
             {
                 if (!await Stream.LoadEarlierForAsync(runtime).ConfigureAwait(true))
-                    throw new InvalidOperationException("会话档案未返回可恢复的行");
+                    throw new InvalidOperationException("Session archive returned no restorable rows");
             }).ConfigureAwait(true);
             ok = true;
             // 休眠释放清掉了尾追加回调：唤醒成功后重新挂回，后续裁剪 / 再释放照旧收口。
@@ -1573,7 +1573,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         }
         catch (Exception ex)
         {
-            AddLog($"会话流重载失败（{runtime.TrajectoryTitle}）：{ex.Message}", "agent");
+            AddLog($"Transcript reload failed ({runtime.TrajectoryTitle}): {ex.Message}", "agent");
         }
         finally
         {
@@ -1710,7 +1710,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (runtime is null) return;
         runtime.Unread = runtime.Unread > 0 ? 0 : 1;
         UpdateSessionTab(runtime);
-        ShowToast(runtime.Unread > 0 ? "已标记为未读" : "已标记为已读");
+        ShowToast(runtime.Unread > 0 ? "Marked unread" : "Marked read");
     }
 
     /// <summary>
@@ -1724,11 +1724,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         var running = row.Agents.Where(a => a.IsBusy).ToList();
         if (running.Count == 0)
         {
-            ShowToast("该工作区没有运行中的 agent");
+            ShowToast("No running agent in this workspace");
             return;
         }
         foreach (var agent in running) CloseAgent(agent);
-        ShowToast($"已停止 {running.Count} 个 agent");
+        ShowToast($"Stopped {running.Count} agents");
     }
 
     /// <summary>按 LocalId 激活 agent（宿主跨工作区打开时用）。</summary>
@@ -1825,7 +1825,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public bool HasDiffLanguage => DiffLanguage.Length > 0;
 
     /// <summary>标题栏切换钮文案：当前整篇就提示回到改动视图。</summary>
-    public string DiffViewToggleText => DiffFullFile ? "只看改动" : "整篇文件";
+    public string DiffViewToggleText => DiffFullFile ? "Changes only" : "Full file";
 
     /// <summary>hunk 视图（含 hunk 卡或扁平改动行）在整篇文件模式下隐藏。</summary>
     public bool ShowDiffHunks => !DiffFullFile && HasDiffHunks;
@@ -2305,7 +2305,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         return goal.Status switch
         {
             ReviewGoalStatus.Active when !snapshot.HasCarrier =>
-                "无可用 Reviewer：先在 Workers 面板创建 reviewer 或 designer+reviewer，目标会在下次正常回合结束时重试",
+                "No Reviewer available: create a reviewer or designer+reviewer in the Workers panel; the goal will retry at the end of the next normal turn",
             ReviewGoalStatus.Paused => ReviewGoalText.PausedHint(goal.Reason),
             _ => null,
         };
@@ -2469,7 +2469,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public AsyncRelayCommand RefreshHistoryCommand { get; }
 
     [ObservableProperty]
-    private string _statusText = "没有打开的会话";
+    private string _statusText = "No open session";
 
     /// <summary>
     /// 状态胶囊悬停：会话状态 + MCP 服务清单（nx `statusBarTooltip.ts` 的
@@ -2480,9 +2480,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         get
         {
             var tip = _state.Runtime is not { Mcp.Running: true } runtime
-                ? StatusText + Environment.NewLine + "MCP 服务（0）：未启动"
+                ? StatusText + Environment.NewLine + "MCP servers (0): not started"
                 : StatusText + Environment.NewLine
-                    + $"MCP 服务（{runtime.Mcp.Endpoints.Count}）：" + string.Join("、",
+                    + $"MCP servers ({runtime.Mcp.Endpoints.Count}): " + string.Join(", ",
                         runtime.Mcp.Endpoints.Select((_, i) => i switch
                         {
                             0 => "chatacp-tools",
@@ -2493,7 +2493,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             // leader 共享实例的连接状态只在日志里看不到，补进悬停提示（审计 D-20）。
             if (_state.ActiveSession is { } leaderSession
                 && leaderSession.Session?.LeaderAddress is { Length: > 0 } address)
-                tip += Environment.NewLine + "leader 共享实例：" + address + LeaderOwnerText(leaderSession);
+                tip += Environment.NewLine + "Leader shared instance: " + address + LeaderOwnerText(leaderSession);
             return tip;
         }
     }
@@ -2512,16 +2512,16 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         {
             var claim = store.Read(sessionId, cwd);
             if (claim?.Takeover is { } takeover && takeover.ByWindowId != store.WindowId)
-                return "，接管请求来自窗口 " + takeover.ByWindowId;
+                return "; takeover requested by window " + takeover.ByWindowId;
             if (claim?.Owner is { } owner)
                 return owner.WindowId == store.WindowId
-                    ? "，属主：本窗口"
-                    : $"，属主窗口 {owner.WindowId}（本窗口只订阅）";
-            return "，尚未登记属主";
+                    ? "; owner: this window"
+                    : $"; owner window {owner.WindowId} (this window only subscribes)";
+            return "; owner not registered";
         }
         catch (Exception ex)
         {
-            return "，属主读取失败：" + ex.Message;
+            return "; failed to read owner: " + ex.Message;
         }
     }
 
@@ -2534,7 +2534,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// 只有短文案在任何窗口宽度下都不会被省略号截断。
     /// </summary>
     [ObservableProperty]
-    private string _statusPill = "就绪";
+    private string _statusPill = "Ready";
 
     /// <summary>状态药丸状态：ready / running / error。</summary>
     [ObservableProperty]
@@ -2656,12 +2656,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private bool _insUsageUnknown = true;
 
     [ObservableProperty]
-    private string _quotaText = "未连接";
+    private string _quotaText = "Not connected";
 
     /// <summary>额度胶囊的悬停说明：胶囊只留「档位 · 已用 % · 重置倒计时」，
     /// 计费周期类型（周 / 月 / 日额度）这类细节放这里，避免页头出现第二枚长胶囊。</summary>
     [ObservableProperty]
-    private string _quotaTooltip = "订阅额度：agent 启动后读取";
+    private string _quotaTooltip = "Subscription usage: read after the agent starts";
 
     [ObservableProperty]
     private double _quotaPercent;
@@ -2703,7 +2703,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (row is not UserRow user) return;
         InputText = user.Text;
         ComposerFocusRequested?.Invoke();
-        ShowToast("已载入到输入框，编辑后发送");
+        ShowToast("Loaded into the input; edit and send");
     }
 
     /// <summary>C5：原样重发这条用户消息（追加一轮，不改动已有历史）。</summary>
@@ -2731,7 +2731,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
             row.Copied = true;
             _ = Task.Delay(1200).ContinueWith(_ => Post(() => row.Copied = false));
         }
-        ShowToast("已复制到剪贴板");
+        ShowToast("Copied to clipboard");
     }
 
     public void ShowToast(string text) => Post(() =>
@@ -2756,7 +2756,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (section is null || !section.IsJson) return;
         CopyRequested?.Invoke(section.Body);
-        ShowToast("已复制 JSON");
+        ShowToast("Copied JSON");
     }
 
     /// <summary>工具输出全文浮层（「查看全文」）：内联段按字符上限渲染，完整正文在这里滚动查看。</summary>
@@ -2789,7 +2789,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (ToolOutputText.Length == 0) return;
         CopyRequested?.Invoke(ToolOutputText);
-        ShowToast("已复制完整输出");
+        ShowToast("Copied full output");
     }
 
     /// <summary>工具批组头的「复制本组摘要」（标签 + 成员标题与状态）。</summary>
@@ -2798,7 +2798,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         if (row is null || row.Items.Count == 0) return;
         CopyRequested?.Invoke(row.CopyText);
-        ShowToast("已复制本组摘要");
+        ShowToast("Copied group summary");
     }
 
     // ── 回合快照（需求 3：影子 Git 的 refs/turns，保留 3 天）──
@@ -2820,7 +2820,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [ObservableProperty]
     private bool _turnHistoryPaused;
 
-    public string TurnHistoryPauseText => TurnHistoryPaused ? "继续记录" : "暂停记录";
+    public string TurnHistoryPauseText => TurnHistoryPaused ? "Resume recording" : "Pause recording";
 
     partial void OnTurnHistoryPausedChanged(bool value)
     {
@@ -2909,8 +2909,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private void ClearTurnHistory()
     {
         var service = Runtime.TurnHistory;
-        SourceControl.Confirm("清除全部回合记录？",
-            $"会删除本工作区的全部回合快照（{service.Root}），操作不可恢复。",
+        SourceControl.Confirm("Clear all turn snapshots?",
+            $"This deletes all turn snapshots in this workspace ({service.Root}) and cannot be undone.",
             async () =>
             {
                 await service.ClearAsync().ConfigureAwait(false);
@@ -2920,7 +2920,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
                     SelectedTurnHistory = null;
                     TurnHistoryDiff = "";
                     TurnHistoryOpen = false;
-                    ShowToast("已清除全部回合记录");
+                    ShowToast("Cleared all turn snapshots");
                 });
             });
     }
@@ -2928,9 +2928,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>空态建议（nx `.suggestion-chip`：点一下把文本填进输入框，由用户决定是否发送）。</summary>
     public IReadOnlyList<string> EmptySuggestions { get; } =
     [
-        "帮我梳理这个仓库，指出最值得先改的一处",
-        "解释刚才的改动，指出其中的风险",
-        "写一个工作流脚本并跑一遍（需要工作区里已有可用的工作流配置）",
+        "Survey this repository and point out the most valuable change to make first",
+        "Explain the recent changes and call out the risks",
+        "Write and run a workflow script (requires an existing workflow setup in the workspace)",
     ];
 
     [RelayCommand]
@@ -2974,7 +2974,7 @@ public sealed partial class QueuedMessage : ObservableObject
 
     public string CreatedAt { get; }
 
-    public string ToggleText => Editing ? "完成" : "编辑";
+    public string ToggleText => Editing ? "Done" : "Edit";
 
     public string Preview
     {

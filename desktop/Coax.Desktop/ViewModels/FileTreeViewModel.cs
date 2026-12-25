@@ -324,7 +324,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             Crumbs.Clear();
             SelectedNode = null;
             Loaded = true;
-            StatusLine = hits.Count == 0 ? $"无匹配：{query}" : $"筛选 {hits.Count} 个文件（{query}）";
+            StatusLine = hits.Count == 0 ? $"No matches: {query}" : $"Filtered {hits.Count} files ({query})";
         }
         catch (Exception ex)
         {
@@ -423,7 +423,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         Rows.Clear();
         if (!Directory.Exists(_root))
         {
-            StatusLine = "工作区目录不存在";
+            StatusLine = "Workspace folder does not exist";
             return;
         }
         var rootNode = new FileTreeNode(Path.GetFileName(_root), _root, true, 0, isRoot: true)
@@ -519,7 +519,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 }
                 catch (Exception ex)
                 {
-                    node.Children.Add(new FileTreeNode("(读取失败: " + ex.Message + ")", path, false, node.Depth + 1));
+                    node.Children.Add(new FileTreeNode("(read failed: " + ex.Message + ")", path, false, node.Depth + 1));
                 }
                 node.ChildrenLoaded = true;
             }
@@ -586,7 +586,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
         catch (Exception ex)
         {
-            node.Children.Add(new FileTreeNode("(读取失败: " + ex.Message + ")", node.FullPath, false, node.Depth + 1));
+            node.Children.Add(new FileTreeNode("(read failed: " + ex.Message + ")", node.FullPath, false, node.Depth + 1));
         }
     }
 
@@ -783,7 +783,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         if (node is null) return;
         var name = node.EditName.Trim();
         if (name.Length == 0) { CancelEdit(node); return; }
-        if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) { StatusLine = "名称不能包含路径分隔符"; return; }
+        if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) { StatusLine = "Name cannot contain a path separator"; return; }
         var parent = node.Parent ?? Rows.FirstOrDefault(r => r.IsRoot);
         if (parent is null) return;
 
@@ -792,7 +792,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             if (node.IsPlaceholder)
             {
                 var path = Path.Combine(parent.FullPath, name);
-                if (Directory.Exists(path) || File.Exists(path)) { StatusLine = "同名文件/文件夹已存在"; return; }
+                if (Directory.Exists(path) || File.Exists(path)) { StatusLine = "A file or folder with that name already exists"; return; }
                 if (node.IsDir) Directory.CreateDirectory(path);
                 else { using var _ = File.Create(path); }
                 node.CommitName(path, name);
@@ -813,7 +813,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 var dir = Path.GetDirectoryName(node.FullPath) ?? _root;
                 var dst = Path.Combine(dir, name);
                 if (string.Equals(dst, node.FullPath, StringComparison.OrdinalIgnoreCase)) { node.IsEditing = false; return; }
-                if (Directory.Exists(dst) || File.Exists(dst)) { StatusLine = "同名文件/文件夹已存在"; return; }
+                if (Directory.Exists(dst) || File.Exists(dst)) { StatusLine = "A file or folder with that name already exists"; return; }
                 if (node.IsDir) Directory.Move(node.FullPath, dst);
                 else File.Move(node.FullPath, dst);
                 node.CommitName(dst, name);
@@ -823,7 +823,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
         catch (Exception ex)
         {
-            StatusLine = "操作失败: " + ex.Message;
+            StatusLine = "Operation failed: " + ex.Message;
         }
         Rescan(parent);
     }
@@ -869,7 +869,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
         catch (Exception ex)
         {
-            StatusLine = "删除失败: " + ex.Message;
+            StatusLine = "Delete failed: " + ex.Message;
             return;
         }
         if (parent is not null) Rescan(parent);

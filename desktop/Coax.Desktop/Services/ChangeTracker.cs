@@ -233,7 +233,7 @@ public partial class ChangeEntry : ObservableObject
     private bool _undoAvailable;
 
     [ObservableProperty]
-    private string _undoHint = "等待回合快照提供整文件基线";
+    private string _undoHint = "Waiting for the turn snapshot to provide a full-file baseline";
 
     public bool CanKeep => Status == ChangeStatus.Pending;
 
@@ -242,7 +242,7 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>按钮区显示一行「不可撤销」及原因（设计文档 §4.6 的「显示原因」）。</summary>
     public bool ShowUndoBlocked => Status == ChangeStatus.Pending && !CanUndo;
 
-    public string UndoShortReason => OutsideWorkspace ? "不可撤销（工作区外）" : "不可撤销";
+    public string UndoShortReason => OutsideWorkspace ? "Cannot undo (outside workspace)" : "Cannot undo";
 
     partial void OnUndoAvailableChanged(bool value) => NotifyUndoState();
 
@@ -390,7 +390,7 @@ public partial class ChangeEntry : ObservableObject
     /// <summary>Diff 面板脚注：来源与基线可用性（无来源时为空）。</summary>
     public string SourceNote => Source.Length == 0
         ? ""
-        : (BaselineKnown || UndoAvailable ? $"来源：{Source}" : $"来源：{Source}（未取得写前整文，整文件撤销不可用）");
+        : (BaselineKnown || UndoAvailable ? $"Source: {Source}" : $"Source: {Source} (no pre-write full text; full-file undo unavailable)");
 
     public bool HasSourceNote => SourceNote.Length > 0;
 
@@ -837,7 +837,7 @@ public sealed partial class HunkRow : ObservableObject
     [ObservableProperty]
     private string? _note;
 
-    public string StatusText => IsReverted ? "已还原" : Note ?? (IsAccepted ? "已接受" : "");
+    public string StatusText => IsReverted ? "Reverted" : Note ?? (IsAccepted ? "Accepted" : "");
 
     public bool HasStatus => StatusText.Length > 0;
 
@@ -965,7 +965,7 @@ public sealed class ChangeTracker
     {
         var known = before is not null;
         var computeDiff = after.Length <= MaxObservedDiffChars;
-        var entry = new ChangeEntry(absolutePath, before, after, known, "回合快照", computeDiff)
+        var entry = new ChangeEntry(absolutePath, before, after, known, "Turn snapshot", computeDiff)
         {
             Origin = "turn-shadow",
             TurnId = turnId,
@@ -976,8 +976,8 @@ public sealed class ChangeTracker
             UndoHint = "",
         };
         if (!computeDiff)
-            entry.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，只保留条目；" +
-                                      "可打开文件查看当前内容。");
+            entry.MarkDiffUnavailable($"Body is {after.Length / 1024} KB, over the diff limit; only the entry is kept. " +
+                                      "Open the file to see the current content.");
 
         var existing = Entries.LastOrDefault(x =>
             string.Equals(x.Path, absolutePath, StringComparison.OrdinalIgnoreCase) && x.Status == ChangeStatus.Pending);
@@ -995,12 +995,12 @@ public sealed class ChangeTracker
             Origin = "tool-result",
             OutsideWorkspace = outsideWorkspace,
             UndoAvailable = false,
-            UndoHint = outsideWorkspace ? "工作区外路径不提供撤销" : "等待回合快照提供整文件基线",
+            UndoHint = outsideWorkspace ? "Undo is not available outside the workspace" : "Waiting for the turn snapshot to provide a full-file baseline",
         };
         if (!entry.DiffReady)
         {
-            entry.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，" +
-                                      "只保留条目；可打开文件查看当前内容。");
+            entry.MarkDiffUnavailable($"Body is {after.Length / 1024} KB, over the diff limit; " +
+                                      "only the entry is kept. Open the file to see the current content.");
         }
         return entry;
     }
@@ -1023,8 +1023,8 @@ public sealed class ChangeTracker
         };
         if (!merged.DiffReady)
         {
-            merged.MarkDiffUnavailable($"正文 {after.Length / 1024} KB 超过 diff 生成上限，" +
-                                       "只保留条目；可打开文件查看当前内容。");
+            merged.MarkDiffUnavailable($"Body is {after.Length / 1024} KB, over the diff limit; " +
+                                       "only the entry is kept. Open the file to see the current content.");
         }
         var index = Entries.IndexOf(existing);
         if (index >= 0) Entries[index] = merged;
@@ -1036,17 +1036,17 @@ public sealed class ChangeTracker
         // 重复点击「保留」不再重复写决策记忆。
         if (entry.Status == ChangeStatus.Kept) return;
         entry.Status = ChangeStatus.Kept;
-        entry.Note = "已保留";
+        entry.Note = "Kept";
 
         await Task.CompletedTask.ConfigureAwait(false);
-        Resolved?.Invoke(entry, $"保留改动 {entry.FileName}（+{entry.Added} -{entry.Removed}）");
+        Resolved?.Invoke(entry, $"Kept changes in {entry.FileName} (+{entry.Added} -{entry.Removed})");
     }
 
     public async Task UndoAsync(ChangeEntry entry)
     {
         if (entry.OutsideWorkspace)
         {
-            Conflict(entry, "工作区外路径不提供撤销");
+            Conflict(entry, "Undo is not available outside the workspace");
             return;
         }
         if (entry.Origin == "turn-shadow")
@@ -1056,12 +1056,12 @@ public sealed class ChangeTracker
         }
         if (!entry.UndoAvailable)
         {
-            Conflict(entry, entry.UndoHint.Length > 0 ? entry.UndoHint : "整文件撤销不可用");
+            Conflict(entry, entry.UndoHint.Length > 0 ? entry.UndoHint : "Full-file undo is unavailable");
             return;
         }
         if (!entry.BaselineKnown)
         {
-            Conflict(entry, "缺少写前基线（工具结果只提供了修改片段），整文件撤销不可用；请逐块还原或人工处理");
+            Conflict(entry, "No pre-write baseline (the tool result only provided a patch); full-file undo is unavailable. Revert hunk by hunk or resolve manually.");
             return;
         }
         try
@@ -1069,12 +1069,12 @@ public sealed class ChangeTracker
             var disk = ReadDisk(entry.Path);
             if (disk.Error is not null)
             {
-                Conflict(entry, "读取磁盘失败：" + disk.Error);
+                Conflict(entry, "Failed to read from disk: " + disk.Error);
                 return;
             }
             if (entry.ExternalEditsAbsorbed)
             {
-                Conflict(entry, "文件含外部修改（hunk 还原时已吸收），整文件撤销未执行（请逐块还原或人工合并）");
+                Conflict(entry, "The file has external changes (absorbed by hunk reverts); full-file undo was not applied (revert hunk by hunk or merge manually)");
                 return;
             }
 
@@ -1083,21 +1083,21 @@ public sealed class ChangeTracker
                 if (!disk.Exists)
                 {
                     entry.Status = ChangeStatus.Undone;
-                    entry.Note = "文件已不存在";
-                    Resolved?.Invoke(entry, $"撤销改动 {entry.FileName}（文件已不存在）");
+                    entry.Note = "File no longer exists";
+                    Resolved?.Invoke(entry, $"Reverted {entry.FileName} (the file no longer exists)");
                     return;
                 }
                 // 新文件删除同样要确认磁盘上还是本次写入的内容：被继续编辑的文件不能直接删掉。
                 if (!SameLines(disk.Text, entry.After))
                 {
-                    Conflict(entry, "文件在写入后被外部修改，未删除");
+                    Conflict(entry, "The file was modified externally after the write; it was not deleted");
                     return;
                 }
                 // 删除前紧邻地再读一次：File.Delete 没有写管线那样的守卫，窗口只能这样收窄。
                 var again = ReadDisk(entry.Path);
                 if (again.Error is not null || !again.Exists || !SameLines(again.Text, entry.After))
                 {
-                    Conflict(entry, "文件在核对后又被修改，未删除");
+                    Conflict(entry, "The file changed again after verification; it was not deleted");
                     return;
                 }
                 File.Delete(entry.Path);
@@ -1106,12 +1106,12 @@ public sealed class ChangeTracker
             {
                 if (!disk.Exists)
                 {
-                    Conflict(entry, "文件已被外部删除，撤销未执行（不凭旧内容重建）");
+                    Conflict(entry, "The file was deleted externally; undo was not applied (it is not recreated from stale content)");
                     return;
                 }
                 if (!SameLines(disk.Text, entry.After))
                 {
-                    Conflict(entry, "文件在写入后被外部修改，撤销未执行（请人工合并）");
+                    Conflict(entry, "The file was modified externally after the write; undo was not applied (merge manually)");
                     return;
                 }
                 // 用刚核对过的磁盘内容当守卫基线：写管线会自己再读一次磁盘并比对，
@@ -1135,20 +1135,20 @@ public sealed class ChangeTracker
                 }
                 catch (WorkerServerException ex) when (ex.Code == ErrorCodes.StaleWrite)
                 {
-                    Conflict(entry, "文件在核对后又被修改，撤销未执行（请重试或人工合并）");
+                    Conflict(entry, "The file changed again after verification; undo was not applied (retry or merge manually)");
                     return;
                 }
             }
 
             entry.Status = ChangeStatus.Undone;
-            entry.Note = "已撤销";
-            Resolved?.Invoke(entry, $"撤销改动 {entry.FileName}");
+            entry.Note = "Reverted";
+            Resolved?.Invoke(entry, $"Reverted {entry.FileName}");
         }
         catch (Exception ex)
         {
             entry.Status = ChangeStatus.Failed;
-            entry.Note = "撤销失败: " + ex.Message;
-            Resolved?.Invoke(entry, $"撤销 {entry.FileName} 失败: {ex.Message}");
+            entry.Note = "Undo failed: " + ex.Message;
+            Resolved?.Invoke(entry, $"Failed to revert {entry.FileName}: {ex.Message}");
         }
     }
 
@@ -1157,7 +1157,7 @@ public sealed class ChangeTracker
     {
         if (TurnHistory is null || entry.PrevCommit.Length == 0 && entry.CurrCommit.Length == 0)
         {
-            Conflict(entry, "回合快照不可用，撤销未执行");
+            Conflict(entry, "The turn snapshot is unavailable; undo was not applied");
             return;
         }
         try
@@ -1171,14 +1171,14 @@ public sealed class ChangeTracker
                 return;
             }
             entry.Status = ChangeStatus.Undone;
-            entry.Note = "已撤销";
+            entry.Note = "Reverted";
             Resolved?.Invoke(entry, message);
         }
         catch (Exception ex)
         {
             entry.Status = ChangeStatus.Failed;
-            entry.Note = "撤销失败: " + ex.Message;
-            Resolved?.Invoke(entry, $"撤销 {entry.FileName} 失败: {ex.Message}");
+            entry.Note = "Undo failed: " + ex.Message;
+            Resolved?.Invoke(entry, $"Failed to revert {entry.FileName}: {ex.Message}");
         }
     }
 
@@ -1195,12 +1195,12 @@ public sealed class ChangeTracker
             var disk = ReadDisk(entry.Path);
             if (disk.Error is not null)
             {
-                hunk.Note = "读取磁盘失败：" + disk.Error;
+                hunk.Note = "Failed to read from disk: " + disk.Error;
                 return entry;
             }
             if (!disk.Exists)
             {
-                hunk.Note = "文件已被外部删除，还原未执行";
+                hunk.Note = "The file was deleted externally; revert was not applied";
                 return entry;
             }
 
@@ -1229,7 +1229,7 @@ public sealed class ChangeTracker
                         addSeen++;
                         if (cursor >= current.Count || !string.Equals(current[cursor], text, StringComparison.Ordinal))
                         {
-                            hunk.Note = "这一块在写入后被外部修改或位置已变，还原未执行";
+                            hunk.Note = "This hunk changed externally after the write or moved; revert was not applied";
                             return entry;
                         }
                         cursor++;
@@ -1237,7 +1237,7 @@ public sealed class ChangeTracker
                     default:
                         if (cursor >= current.Count)
                         {
-                            hunk.Note = "文件内容比台账记录短，还原未执行（请人工核对）";
+                            hunk.Note = "The file is shorter than recorded; revert was not applied (check manually)";
                             return entry;
                         }
                         // 纯删除块在磁盘上没有可核对的新增行，位置只能靠上下文确认。
@@ -1255,12 +1255,12 @@ public sealed class ChangeTracker
             {
                 if (ctxSeen > 0 && ctxMatched != ctxSeen)
                 {
-                    hunk.Note = $"这一块的位置已变（上下文 {ctxMatched}/{ctxSeen} 条对得上），还原未执行";
+                    hunk.Note = $"This hunk moved (context matched {ctxMatched}/{ctxSeen}); revert was not applied";
                     return entry;
                 }
                 if (ctxSeen == 0 && externalEdits)
                 {
-                    hunk.Note = "这一块没有可核对的上下文，且文件已被外部修改，还原未执行";
+                    hunk.Note = "This hunk has no context to verify and the file changed externally; revert was not applied";
                     return entry;
                 }
             }
@@ -1288,7 +1288,7 @@ public sealed class ChangeTracker
             }
             catch (WorkerServerException ex) when (ex.Code == ErrorCodes.StaleWrite)
             {
-                hunk.Note = "这一块的文件在核对后又被修改，还原未执行（请重试）";
+                hunk.Note = "The file changed again after verification; revert was not applied (retry)";
                 return entry;
             }
 
@@ -1301,17 +1301,17 @@ public sealed class ChangeTracker
             if (fresh.Added == 0 && fresh.Removed == 0)
             {
                 fresh.Status = ChangeStatus.Undone;
-                fresh.Note = "已完整还原";
+                fresh.Note = "Fully reverted";
             }
             var index = Entries.IndexOf(entry);
             if (index >= 0) Entries[index] = fresh;
-            Resolved?.Invoke(fresh, $"还原 hunk {hunk.Header}（{entry.FileName}）");
+            Resolved?.Invoke(fresh, $"Reverted hunk {hunk.Header} ({entry.FileName})");
             return fresh;
         }
         catch (Exception ex)
         {
-            hunk.Note = "hunk 还原失败: " + ex.Message;
-            Resolved?.Invoke(entry, $"还原 {entry.FileName} 的 hunk 失败: {ex.Message}");
+            hunk.Note = "Hunk revert failed: " + ex.Message;
+            Resolved?.Invoke(entry, $"Failed to revert a hunk in {entry.FileName}: {ex.Message}");
             return entry;
         }
     }
@@ -1329,7 +1329,7 @@ public sealed class ChangeTracker
             if (!File.Exists(path)) return new DiskState(false, "", null);
             var text = DiskText.ReadOrNull(path);
             return text is null
-                ? new DiskState(false, "", "无法解码文件内容")
+                ? new DiskState(false, "", "Cannot decode the file content")
                 : new DiskState(true, text, null);
         }
         catch (Exception ex)
@@ -1349,8 +1349,8 @@ public sealed class ChangeTracker
     private void Conflict(ChangeEntry entry, string reason)
     {
         entry.Status = ChangeStatus.Conflict;
-        entry.Note = "冲突：" + reason;
-        Resolved?.Invoke(entry, $"撤销 {entry.FileName} 未执行：{reason}");
+        entry.Note = "Conflict: " + reason;
+        Resolved?.Invoke(entry, $"Undo for {entry.FileName} was not applied: {reason}");
     }
 
     public async Task KeepAllAsync()

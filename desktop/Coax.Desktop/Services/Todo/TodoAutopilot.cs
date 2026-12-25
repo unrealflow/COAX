@@ -151,7 +151,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
     internal int LeaseHeartbeatCallsForTest => Volatile.Read(ref _leaseHeartbeatCalls);
 
     private TodoAutopilotPhase _phase = TodoAutopilotPhase.Disabled;
-    private string _reason = "未启动";
+    private string _reason = "Not started";
     private string? _lastError;
     private DateTimeOffset? _nextCheckAt;
     private double _idleSeconds;
@@ -267,7 +267,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _manualTakeover = true;
             _manualStartTodoId = null;
             _pauseByUser = false;
-            _reason = "已收到立即接管";
+            _reason = "Take-over requested";
         }
         Start();
         Raise();
@@ -302,15 +302,15 @@ public sealed class TodoAutopilot : IAsyncDisposable
         }).ConfigureAwait(true);
         if (error is not null) return error;
         if (item is null) return "条目不存在";
-        if (item.Status == TodoStatus.Running) return "该条目正在执行";
-        if (item.Status == TodoStatus.Done) return "该条目已完成；先点「重试」再启动";
+        if (item.Status == TodoStatus.Running) return "This item is running";
+        if (item.Status == TodoStatus.Done) return "This item is done; click Retry before starting";
         lock (_gate)
         {
             _manualStartTodoId = id;
             _manualTakeover = true;
             _pauseByUser = false;
             _interruptRequested = false;
-            _reason = "已收到启动请求 · " + item.ShortId;
+            _reason = "Start requested · " + item.ShortId;
         }
         Start();
         Raise();
@@ -325,7 +325,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _interruptRequested = false;
             _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.Paused;
-            _reason = "已暂停（人工）";
+            _reason = "Paused (manual)";
         }
         Raise();
     }
@@ -340,7 +340,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _interruptRequested = true;
             _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.Paused;
-            _reason = "已暂停（人工中断）";
+            _reason = "Paused (manual interrupt)";
             cts = _turnCts;
         }
         try { cts?.Cancel(); } catch (Exception) { /* 已取消 */ }
@@ -356,7 +356,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _manualTakeover = true;
             _manualStartTodoId = null;
             _phase = TodoAutopilotPhase.WaitingForIdle;
-            _reason = "已恢复，等待下一次接管";
+            _reason = "Resumed; waiting for the next take-over";
         }
         Start();
         Raise();
@@ -419,7 +419,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.Disabled;
-                _reason = "自动驾驶已关闭（agents.json todoAutopilot.enabled=false）";
+                _reason = "Autopilot is off (agents.json todoAutopilot.enabled=false)";
                 _idleSeconds = _probe.Idle.TotalSeconds;
             }
             // 一次性启动后又被暂停 / 关掉：租约要交还，避免挡住别的实例。
@@ -458,7 +458,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                     lock (_gate)
                     {
                         _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                        _reason = "等待在途条目结束 · " + running.ShortId;
+                        _reason = "Waiting for the running item to finish · " + running.ShortId;
                     }
                     return;
                 }
@@ -467,7 +467,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 if (after?.Status == TodoStatus.Running && !_pauseByUser) continue;
                 if (oneShotStart)
                 {
-                    FinishOneShot("单条启动已结束（自动驾驶关闭）");
+                    FinishOneShot("Single-item run finished (autopilot off)");
                 }
                 return;
             }
@@ -475,7 +475,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate) requestedId = _manualStartTodoId;
             if (oneShotStart && requestedId is null)
             {
-                FinishOneShot("单条启动已结束（自动驾驶关闭）");
+                FinishOneShot("Single-item run finished (autopilot off)");
                 return;
             }
 
@@ -506,7 +506,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 {
                     _phase = TodoAutopilotPhase.WaitingForIdle;
                     var remaining = TimeSpan.FromMinutes(settings.IdleMinutes) - idle;
-                    _reason = $"等待接管 · 还有 {(int)Math.Ceiling(remaining.TotalMinutes)} 分钟";
+                    _reason = $"Waiting to take over · {(int)Math.Ceiling(remaining.TotalMinutes)} min left";
                 }
                 return;
             }
@@ -515,7 +515,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForIdle;
-                    _reason = $"静默时段 {settings.QuietHours}，暂不接管";
+                    _reason = $"Quiet hours ({settings.QuietHours}); not taking over";
                 }
                 return;
             }
@@ -524,7 +524,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForIdle;
-                    _reason = "屏幕已锁定（allowWhenLocked=false）";
+                    _reason = "Screen locked (allowWhenLocked=false)";
                 }
                 return;
             }
@@ -534,7 +534,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 {
                     _shiftExhausted = true;
                     _phase = TodoAutopilotPhase.WaitingForIdle;
-                    _reason = $"本次接管已完成 {_shiftCompleted} 项（上限 {settings.MaxTodosPerShift}），等待用户回来后再接管";
+                    _reason = $"Completed {_shiftCompleted} items this shift (limit {settings.MaxTodosPerShift}); waiting for the user to return";
                 }
                 return;
             }
@@ -545,7 +545,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                    _reason = "让位 · 等待工作区空闲（" + busyReason + "）";
+                    _reason = "Yielding · waiting for the workspace to be idle (" + busyReason + ")";
                 }
                 return;
             }
@@ -569,7 +569,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                     next = null;
                     if (oneShotStart)
                     {
-                        FinishOneShot("启动请求已失效（条目已处理或不存在）");
+                        FinishOneShot("Start request expired (the item was handled or no longer exists)");
                         return;
                     }
                 }
@@ -580,7 +580,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.Idle;
-                    _reason = "队列为空";
+                    _reason = "Queue is empty";
                 }
                 return;
             }
@@ -589,7 +589,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                    _reason = $"等待重试 · {next.ShortId}（启动失败后的冷却）";
+                    _reason = $"Waiting to retry · {next.ShortId} (cooldown after a failed start)";
                 }
                 return;
             }
@@ -602,7 +602,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                    _reason = "让位 · " + gate.Reason;
+                    _reason = "Yielding · " + gate.Reason;
                 }
                 return;
             }
@@ -612,7 +612,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 lock (_gate)
                 {
-                    _lastError = claimError ?? "认领失败";
+                    _lastError = claimError ?? "Claim failed";
                     if (string.Equals(_manualStartTodoId, next.Id, StringComparison.Ordinal))
                     {
                         _manualStartTodoId = null;
@@ -689,8 +689,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
         {
             _phase = TodoAutopilotPhase.FollowOtherInstance;
             _reason = holder is null
-                ? $"租约获取失败：{leaseError ?? "未知"}"
-                : $"另一实例在调度（pid {holder.Pid}）";
+                ? $"Lease acquisition failed: {leaseError ?? "unknown"}"
+                : $"Another instance is scheduling (pid {holder.Pid})";
         }
         return false;
     }
@@ -723,7 +723,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "等待重试 · " + item.ShortId + "（会话启动冷却）";
+                _reason = "Waiting to retry · " + item.ShortId + " (session start cooldown)";
             }
             return;
         }
@@ -734,16 +734,16 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "让位 · 等待工作区空闲（" + busyReason + "）";
+                _reason = "Yielding · waiting for the workspace to be idle (" + busyReason + ")";
             }
             return;
         }
 
         if (item.Attempts >= settings.MaxTurnsPerTodo)
         {
-            _store.Block(item.Id, "超过回合上限 " + settings.MaxTurnsPerTodo, "autopilot");
-            _host.Notify(new TodoNotification("TODO 已阻塞",
-                item.ShortId + " " + item.EffectiveTitle + "：超过回合上限", true, item.Id));
+            _store.Block(item.Id, "Turn limit exceeded " + settings.MaxTurnsPerTodo, "autopilot");
+            _host.Notify(new TodoNotification("TODO blocked",
+                item.ShortId + " " + item.EffectiveTitle + ": turn limit exceeded", true, item.Id));
             CompleteShiftStep(_store.Get(item.Id) ?? item);
             return;
         }
@@ -755,7 +755,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var claimed = _store.Claim(item.Id, out var error);
             if (claimed is null)
             {
-                lock (_gate) _lastError = error ?? "恢复认领失败";
+                lock (_gate) _lastError = error ?? "Reclaim failed";
                 return;
             }
             item = claimed;
@@ -794,7 +794,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 if (_lastGit is not null) _lastGitStale = true;
             }
-            return (false, null, "git 快照失败：" + ex.Message);
+            return (false, null, "git snapshot failed: " + ex.Message);
         }
     }
 
@@ -810,14 +810,14 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 if (_lastGit is { } stale) git = stale;
             }
             if (git is null) return new TodoDirtyGate(false, false, error);
-            note = "git 快照失败（沿用上次快照）";
+            note = "git snapshot failed (reusing the last snapshot)";
         }
         if (!git!.Available) return new TodoDirtyGate(false, false, note);
         if (git.ChangedFiles <= 0) return new TodoDirtyGate(false, false, note);
         return settings.AllowDirtyStart
             ? new TodoDirtyGate(false, true, note)
             : new TodoDirtyGate(true, true,
-                (note is null ? "" : note + "；") + $"工作区有 {git.ChangedFiles} 个未提交改动，请先提交或暂存");
+                (note is null ? "" : note + "；") + $"The workspace has {git.ChangedFiles} uncommitted changes; commit or stash them first");
     }
 
     private sealed record TodoDirtyGate(bool Blocked, bool Dirty, string? Reason);
@@ -835,7 +835,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.Running;
-                _reason = $"已接管 · {item.ShortId} {item.EffectiveTitle}";
+                _reason = $"Taken over · {item.ShortId} {item.EffectiveTitle}";
             }
             Raise();
             var request = new TodoSessionRequest("[TODO] " + item.EffectiveTitle,
@@ -844,7 +844,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             try { created = await _host.CreateSessionAsync(request, ct).ConfigureAwait(false); }
             catch (Exception ex)
             {
-                var reason = "建会话失败：" + ex.Message;
+                var reason = "Failed to create the session: " + ex.Message;
                 _host.Log("[todo] " + reason, "todo");
                 if (BlockAfterSessionFailures(item, reason)) return false;
                 Backoff(item.Id);
@@ -859,12 +859,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
             if (created is null)
             {
                 // 额度 / 内存是瞬时资源条件（§22.3）：让位 + 退避；连续多次起不来才停机交给人。
-                if (BlockAfterSessionFailures(item, "会话额度不足或启动失败")) return false;
+                if (BlockAfterSessionFailures(item, "Session budget exhausted or start failed")) return false;
                 Backoff(item.Id);
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                    _reason = "让位 · 进程额度已满或会话启动失败";
+                    _reason = "Yielding · process budget full or session start failed";
                 }
                 Raise();
                 return false;
@@ -886,7 +886,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         var continuing = resumed || priorAttempts > 0;
         if (priorAttempts >= settings.MaxTurnsPerTodo)
         {
-            Stop(item, "超过回合上限 " + settings.MaxTurnsPerTodo);
+            Stop(item, "Turn limit exceeded " + settings.MaxTurnsPerTodo);
             return false;
         }
         if (await _host.IsSessionBusy(localId!).ConfigureAwait(false))
@@ -894,7 +894,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "让位 · 本会话仍在上一回合";
+                _reason = "Yielding · this session is still in its previous turn";
             }
             return false;
         }
@@ -907,18 +907,18 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "让位 · TODO 队列写入失败";
+                _reason = "Yielding · failed to write the TODO queue";
             }
             Raise();
             return false;
         }
         item = _store.Get(item.Id) ?? item;
         var prompt = BuildPrompt(item, settings, continuing, recovery, dirtyAtStart);
-        var label = $"[TODO] {item.ShortId} · 回合 {Math.Max(attempt, 1)}/{settings.MaxTurnsPerTodo}";
+        var label = $"[TODO] {item.ShortId} · turn {Math.Max(attempt, 1)}/{settings.MaxTurnsPerTodo}";
         lock (_gate)
         {
             _phase = _yieldAfterCurrent && continuing ? TodoAutopilotPhase.FinishingThenYield : TodoAutopilotPhase.Running;
-            _reason = $"执行中 · {item.ShortId} {item.EffectiveTitle}";
+            _reason = $"Running · {item.ShortId} {item.EffectiveTitle}";
             _activeTodoId = item.Id;
             _activeAttempt = Math.Max(attempt, 1);
         }
@@ -941,7 +941,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            outcome = new TodoTurnOutcome(false, true, "已中断", null);
+            outcome = new TodoTurnOutcome(false, true, "Interrupted", null);
         }
         catch (Exception ex)
         {
@@ -965,19 +965,19 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
         if (_interruptRequested)
         {
-            if (after.Status == TodoStatus.Running) _store.Pause(after.Id, "人工中断", "user");
+            if (after.Status == TodoStatus.Running) _store.Pause(after.Id, "Manual interrupt", "user");
             lock (_gate)
             {
                 _interruptRequested = false;
                 _phase = TodoAutopilotPhase.Paused;
-                _reason = "已暂停（人工中断）";
+                _reason = "Paused (manual interrupt)";
             }
             Raise();
             return true;
         }
         if (_pauseByUser)
         {
-            if (after.Status == TodoStatus.Running) _store.Pause(after.Id, "人工暂停", "user");
+            if (after.Status == TodoStatus.Running) _store.Pause(after.Id, "Manual pause", "user");
             return true;
         }
 
@@ -988,13 +988,13 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "让位 · 本会话仍在上一回合";
+                _reason = "Yielding · this session is still in its previous turn";
             }
             return true;
         }
 
         if (!outcome.Ok && !outcome.Cancelled && after.Status == TodoStatus.Running
-            && string.Equals(outcome.Error, "会话已关闭", StringComparison.Ordinal))
+            && string.Equals(outcome.Error, "Session closed", StringComparison.Ordinal))
         {
             // 自动会话被用户关掉（或崩溃恢复后本地句柄已失效）：清 LocalId 转 Paused，
             // 下一拍按 SessionId 续原会话（失败则新建 + Recovery 提示），不把死句柄当在途回合。
@@ -1002,12 +1002,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 item.LocalSessionId = null;
                 item.Status = TodoStatus.Paused;
-                item.BlockedReason = "自动会话已关闭，下次接管时续接";
+                item.BlockedReason = "The autopilot session closed; it will resume at the next take-over";
             }, out _);
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                _reason = "自动会话已关闭，等待下一拍续接";
+                _reason = "The autopilot session closed; waiting for the next tick";
             }
             return true;
         }
@@ -1026,7 +1026,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _pendingRejection = _store.RecentEventsFor(after.Id, 20)
                 .Where(e => e.Kind == "todo.evidence.rejected")
                 .Select(e => e.Data)
-                .FirstOrDefault(d => d is { Length: > 0 }) ?? "证据未通过";
+                .FirstOrDefault(d => d is { Length: > 0 }) ?? "Evidence check failed";
         }
 
         if (after.Attempts >= settings.MaxTurnsPerTodo)
@@ -1036,7 +1036,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         }
         if (after.VerificationFailures >= settings.MaxVerificationFailures)
         {
-            Stop(after, "证据连续校验失败 " + after.VerificationFailures + " 次");
+            Stop(after, "Evidence verification failed " + after.VerificationFailures + " times in a row");
             return true;
         }
 
@@ -1046,7 +1046,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _noProgressStreak++;
             if (_noProgressStreak >= 2)
             {
-                Stop(after, "连续两回合无进展（工作区指纹未变且没有新的文件证据）");
+                Stop(after, "No progress for two turns (workspace fingerprint unchanged and no new file evidence)");
                 return true;
             }
         }
@@ -1057,14 +1057,14 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
         if (outcome.Cancelled)
         {
-            _store.Pause(after.Id, "回合被取消：" + (outcome.Error ?? "cancelled"), "system");
+            _store.Pause(after.Id, "Turn cancelled: " + (outcome.Error ?? "cancelled"), "system");
             return true;
         }
 
         lock (_gate)
         {
             _phase = _yieldAfterCurrent ? TodoAutopilotPhase.FinishingThenYield : TodoAutopilotPhase.Running;
-            _reason = "执行中 · " + after.ShortId + "，等待下一回合";
+            _reason = "Running · " + after.ShortId + "; waiting for the next turn";
         }
         Raise();
         return true;
@@ -1117,13 +1117,13 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ResetSessionStartFailures();
             return false;
         }
-        if (!_store.Block(item.Id, $"连续 {streak} 次无法启动会话：{reason}", "autopilot"))
+        if (!_store.Block(item.Id, $"Failed to start a session {streak} times in a row: {reason}", "autopilot"))
         {
             ResetSessionStartFailures();
             return false;
         }
-        _host.Notify(new TodoNotification("TODO 已阻塞",
-            $"{item.ShortId} {item.EffectiveTitle}：连续 {streak} 次无法启动会话（{reason}）", true, item.Id));
+        _host.Notify(new TodoNotification("TODO blocked",
+            $"{item.ShortId} {item.EffectiveTitle}: failed to start a session {streak} times in a row ({reason})", true, item.Id));
         lock (_gate)
         {
             _activeTodoId = null;
@@ -1134,7 +1134,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _noProgressStreak = 0;
             _pendingRejection = null;
             _phase = TodoAutopilotPhase.WaitingForWorkspace;
-            _reason = $"会话启动连续失败，{item.ShortId} 已阻塞";
+            _reason = $"Session start kept failing; {item.ShortId} is blocked";
         }
         Raise();
         return true;
@@ -1144,7 +1144,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
     {
         _store.Block(item.Id, reason, "autopilot");
         var after = _store.Get(item.Id) ?? item;
-        _host.Notify(new TodoNotification("TODO 已阻塞", after.ShortId + " " + after.EffectiveTitle + "：" + reason,
+        _host.Notify(new TodoNotification("TODO blocked", after.ShortId + " " + after.EffectiveTitle + "：" + reason,
             true, after.Id));
         CompleteShiftStep(after);
     }
@@ -1160,7 +1160,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _noProgressStreak = 0;
             _pendingRejection = null;
             _phase = TodoAutopilotPhase.Running;
-            _reason = "本项已结束，准备下一项";
+            _reason = "Item finished; moving to the next";
         }
         Raise();
     }
@@ -1510,8 +1510,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var detail = verification.Failures.Count == 0 ? "证据未通过" : string.Join("\n", verification.Failures);
             if (failures >= settings.MaxVerificationFailures)
             {
-                _store.Block(id, "证据连续校验失败 " + failures + " 次", "autopilot");
-                _host.Notify(new TodoNotification("TODO 证据校验失败",
+                _store.Block(id, "Evidence verification failed " + failures + " times in a row", "autopilot");
+                _host.Notify(new TodoNotification("TODO evidence check failed",
                     $"{item.ShortId} {item.EffectiveTitle}：{detail}", true, id));
                 Raise();
             }
@@ -1559,7 +1559,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return Error("TODO_ALREADY_DONE", "该条目已完成");
         var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "；需要人：" + need;
         if (!_store.Block(id, detail, "agent")) return Error("TODO_WRITE_FAILED", "阻塞状态落盘失败");
-        _host.Notify(new TodoNotification("TODO 需要你处理", item.ShortId + " " + item.EffectiveTitle + "：" + detail,
+        _host.Notify(new TodoNotification("TODO needs you", item.ShortId + " " + item.EffectiveTitle + ": " + detail,
             true, id));
         Raise();
         return new JsonObject { ["ok"] = true, ["id"] = id, ["blocked"] = true };

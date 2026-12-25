@@ -53,7 +53,7 @@
       <sys:Double x:Key="CoaxSpaceXl">16</sys:Double>
       <sys:Double x:Key="CoaxSpace2xl">24</sys:Double>
       <!-- X-14：启动骨架与启动遮罩共用同一加载措辞（二选一定为「正在载入工作区…」）。 -->
-      <sys:String x:Key="CoaxLoadingWorkspaceText">正在载入工作区…</sys:String>
+      <sys:String x:Key="CoaxLoadingWorkspaceText">Loading workspace…</sys:String>
       <CornerRadius x:Key="CoaxRadiusXs">4</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusSm">8</CornerRadius>
       <CornerRadius x:Key="CoaxRadiusMd">12</CornerRadius>
@@ -243,7 +243,7 @@
                        Classes.is-goal="{Binding IsGoal}"
                        Classes.is-goal-cancelled="{Binding IsGoalCancelled}"
                        VerticalAlignment="Center" />
-              <TextBlock Classes="bubbleLabel" Text="你" Margin="0" />
+              <TextBlock Classes="bubbleLabel" Text="You" Margin="0" />
             </StackPanel>
             <!-- 附图回显：纯图片消息只出缩略图，不再出现「（图片）／N 张图片」占位（V3.4）。 -->
             <ItemsControl ItemsSource="{Binding Images}" IsVisible="{Binding HasImages}"
@@ -275,12 +275,12 @@
                C5：用户行动作条 = 编辑（载入输入框）/ 重放 / Goal / 复制（Goal 在复制左侧）。 -->
           <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
                       Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}" Margin="0,-7,-9,0">
-            <Button Classes="msgCopy" ToolTip.Tip="编辑并重发（载入输入框）"
+            <Button Classes="msgCopy" ToolTip.Tip="Edit and resend (loads into the input)"
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).EditMessageCommand}"
                     CommandParameter="{Binding}">
               <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2" Data="{StaticResource IconFilePen}" />
             </Button>
-            <Button Classes="msgCopy" ToolTip.Tip="原样重发这条消息"
+            <Button Classes="msgCopy" ToolTip.Tip="Resend this message unchanged"
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ReplayMessageCommand}"
                     CommandParameter="{Binding}">
               <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2" Data="{StaticResource IconRotateCcw}" />
@@ -303,7 +303,7 @@
                               Data="{StaticResource IconCheck}" IsVisible="{Binding GoalShowCheckIcon}" />
               </Panel>
             </Button>
-            <Button Classes="msgCopy" Classes.copied="{Binding Copied}" ToolTip.Tip="复制"
+            <Button Classes="msgCopy" Classes.copied="{Binding Copied}" ToolTip.Tip="Copy"
                     Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
                     CommandParameter="{Binding}">
               <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
@@ -336,7 +336,7 @@
 
           <Button Classes="msgCopy" Classes.copied="{Binding Copied}"
                   HorizontalAlignment="Right" VerticalAlignment="Top"
-                  Margin="0,-7,-9,0" ToolTip.Tip="复制"
+                  Margin="0,-7,-9,0" ToolTip.Tip="Copy"
                   Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyMessageCommand}"
                   CommandParameter="{Binding}">
             <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
@@ -431,11 +431,11 @@
                       <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}" ClipToBounds="True">
                         <TextBlock Grid.Column="0" Classes="toolLabel batchLabel" Text="{Binding Title}" />
                         <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
-                                      IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
+                                      IsVisible="{Binding CanOpenPath}" ToolTip.Tip="Open file / diff"
                                       PointerPressed="OnToolPathOpen" />
                         <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconExternalLink}"
                                       IsVisible="{Binding IsSubagentLink}"
-                                      ToolTip.Tip="在工作台打开该子代理的旁观会话" />
+                                      ToolTip.Tip="Open this subagent's spectate session in the workbench" />
                         <ctl:CoaxIcon Grid.Column="2" Classes="chev"
                                       Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                                       IsVisible="{Binding ShowsChevron}" />
@@ -455,7 +455,7 @@
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                                   <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
                                   <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                                          Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                                          Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
                                           Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
                                           CommandParameter="{Binding}">
                                     <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
@@ -471,7 +471,7 @@
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Button Classes="miniBtn" Content="查看全文" Margin="0,2,0,0"
+                        <Button Classes="miniBtn" Content="View full text" Margin="0,2,0,0"
                                 HorizontalAlignment="Left" IsVisible="{Binding HasMoreOutput}"
                                 Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowToolOutputCommand}"
                                 CommandParameter="{Binding}" />
@@ -559,12 +559,12 @@
               <TextBlock Grid.Column="0" Classes="toolLabel" Text="{Binding Title}" />
               <!-- 路径仍可打开文件 / Diff：独立图标按钮，表头点击留给三态折叠。 -->
               <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconFilePen}"
-                            IsVisible="{Binding CanOpenPath}" ToolTip.Tip="打开文件 / Diff"
+                            IsVisible="{Binding CanOpenPath}" ToolTip.Tip="Open file / diff"
                             PointerPressed="OnToolPathOpen" />
               <!-- 子代理行是只读链接行：点这枚图标或表头都切到工作台的旁观会话。 -->
               <ctl:CoaxIcon Grid.Column="1" Classes="pathOpen" Data="{StaticResource IconExternalLink}"
                             IsVisible="{Binding IsSubagentLink}"
-                            ToolTip.Tip="在工作台打开该子代理的旁观会话" />
+                            ToolTip.Tip="Open this subagent's spectate session in the workbench" />
               <ctl:CoaxIcon Grid.Column="2" Classes="chev"
                             Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}"
                             IsVisible="{Binding ShowsChevron}" />
@@ -584,7 +584,7 @@
                       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                         <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
                         <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                                Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="复制 JSON"
+                                Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
                                 Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
                                 CommandParameter="{Binding}">
                           <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
@@ -600,7 +600,7 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-              <Button Classes="miniBtn" Content="查看全文" Margin="0,2,0,0"
+              <Button Classes="miniBtn" Content="View full text" Margin="0,2,0,0"
                       HorizontalAlignment="Left" IsVisible="{Binding HasMoreOutput}"
                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowToolOutputCommand}"
                       CommandParameter="{Binding}" />
@@ -662,7 +662,7 @@
                 <ctl:CoaxIcon Width="11" Height="11" StrokeThickness="2.2"
                               Foreground="{DynamicResource CoaxPurple80}"
                               Data="{StaticResource IconListChecks}" />
-                <TextBlock Classes="planTitle" Text="计划" />
+                <TextBlock Classes="planTitle" Text="Plan" />
               </StackPanel>
               <Border Grid.Column="2" Classes="planCount">
                 <TextBlock Classes="planCountText" Text="{Binding CountText}" />
@@ -726,8 +726,8 @@
                     <TextBlock Grid.Column="0" Classes="compactionMemory" Text="{Binding MemoryText}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <!-- 在右栏打开整份压缩记忆（dsh 0.2.3-alpha.1「可从对话中的压缩记录预览上下文压缩摘要」）。 -->
-                    <Button Grid.Column="1" Classes="miniBtn" Content="在右栏查看"
-                            ToolTip.Tip="在文件查看器里打开压缩记忆（全部压缩记录）"
+                    <Button Grid.Column="1" Classes="miniBtn" Content="View in details pane"
+                            ToolTip.Tip="Open compaction memory in the file viewer (all compaction records)"
                             Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenCompactionMemoryCommand}"
                             CommandParameter="{Binding}" />
                   </Grid>
@@ -792,9 +792,9 @@
         <TextBlock Classes="planText" Text="{Binding Goal}" IsVisible="{Binding HasGoal}"
                    Margin="0,2,0,0" />
         <StackPanel Orientation="Horizontal" Margin="0,6,0,0" IsVisible="{Binding CanStop}">
-          <Button Classes="miniBtn undo" Content="停止编排"
+          <Button Classes="miniBtn undo" Content="Stop orchestration"
                   Command="{Binding StopCommand}"
-                  ToolTip.Tip="取消规划 / 主任务回合 / 次要任务 / 复核派发；迟到的通道结果不再覆盖状态" />
+                  ToolTip.Tip="Cancels planning, the main turn, secondary tasks and review dispatch; late channel results no longer change state" />
         </StackPanel>
       </StackPanel>
     </DataTemplate>
@@ -828,7 +828,7 @@
 
     <!-- 提问表单（nx `.card.elicitation-card`：标题行 + 进度胶囊 + 题号点 + 单题表单 + 导航/动作） -->
     <DataTemplate x:DataType="vm:ElicitationCardRow">
-      <Border Classes="card elicitationCard" AutomationProperties.Name="Agent 追问">
+      <Border Classes="card elicitationCard" AutomationProperties.Name="Agent follow-up">
         <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
             <TextBlock Grid.Column="0" Classes="cardTitle" Text="{Binding HeaderTitle}" />
@@ -915,7 +915,7 @@
                     <!-- 选中 Custom / Other 后回填自由文本（V3.2）。 -->
                     <TextBox Classes="elicInput" Text="{Binding CustomValue}"
                              IsVisible="{Binding IsCustomActive}"
-                             PlaceholderText="输入自定义答案" />
+                             PlaceholderText="Enter a custom answer" />
                   </StackPanel>
                 </DataTemplate>
               </ContentControl.ContentTemplate>
@@ -925,15 +925,15 @@
           <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding !IsResolved}">
             <StackPanel Grid.Column="0" Classes="elicNav" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
                         IsVisible="{Binding IsMultiQuestion}">
-              <Button Classes="optionBtn elicNavBtn" Content="上一题"
+              <Button Classes="optionBtn elicNavBtn" Content="Previous question"
                       Command="{Binding PrevCommand}" IsEnabled="{Binding HasPrev}" />
-              <Button Classes="optionBtn elicNavBtn" Content="下一题"
+              <Button Classes="optionBtn elicNavBtn" Content="Next question"
                       Command="{Binding NextCommand}" IsEnabled="{Binding HasNext}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Classes="elicActions" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
                         HorizontalAlignment="Right">
-              <Button Classes="optionBtn primary" Content="提交" Command="{Binding SubmitCommand}" />
-              <Button Classes="optionBtn reject" Content="拒绝" Command="{Binding DeclineCommand}" />
+              <Button Classes="optionBtn primary" Content="Submit" Command="{Binding SubmitCommand}" />
+              <Button Classes="optionBtn reject" Content="Reject" Command="{Binding DeclineCommand}" />
             </StackPanel>
           </Grid>
 

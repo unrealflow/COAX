@@ -53,7 +53,7 @@ public sealed class DeleteConfirmTests : IDisposable
             dir = dir.Parent;
         Assert.NotNull(dir);
         var xaml = File.ReadAllText(Path.Combine(dir!.FullName, "desktop", "Coax.Desktop", "Controls", "InlineConfirmBar.axaml"));
-        var cancel = xaml.IndexOf("Content=\"取消\"", StringComparison.Ordinal);
+        var cancel = xaml.IndexOf("Content=\"Cancel\"", StringComparison.Ordinal);
         var confirm = xaml.IndexOf("ConfirmText", StringComparison.Ordinal);
         Assert.True(cancel >= 0 && confirm >= 0 && cancel < confirm, "取消按钮应排在确认按钮之前，FocusTrap 默认焦点才落在取消上");
         Assert.Contains("FocusTrap.IsEnabled=\"True\"", xaml);
@@ -72,7 +72,7 @@ public sealed class DeleteConfirmTests : IDisposable
         page.RequestDeleteCommand.Execute(row);
         Assert.True(page.HasPendingDeleteTask);
         Assert.Contains("每日巡检", page.PendingDeleteTaskText);
-        Assert.Contains("不可恢复", page.PendingDeleteTaskText);
+        Assert.Contains("This cannot be undone", page.PendingDeleteTaskText);
         Assert.Contains(AutomationService.AllJobs, j => j.Id == id);
         Assert.Single(page.Tasks);
 
@@ -92,7 +92,7 @@ public sealed class DeleteConfirmTests : IDisposable
         Assert.False(page.HasPendingDeleteTask);
         Assert.DoesNotContain(AutomationService.AllJobs, j => j.Id == id);
         Assert.True(page.IsEmpty);
-        Assert.Contains("已删除", page.StatusText);
+        Assert.Contains("Deleted", page.StatusText);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class DeleteConfirmTests : IDisposable
         page.RequestDeleteCommand.Execute(row);
         Assert.True(page.HasPendingDeleteChannel);
         Assert.Contains("qa", page.PendingDeleteChannelText);
-        Assert.Contains("不可恢复", page.PendingDeleteChannelText);
+        Assert.Contains("This cannot be undone", page.PendingDeleteChannelText);
         Assert.Contains(FeishuChannelStore.List(), c => c.Name == "qa");
         Assert.Single(page.Channels);
 
@@ -125,6 +125,6 @@ public sealed class DeleteConfirmTests : IDisposable
         Assert.False(page.HasPendingDeleteChannel);
         Assert.Empty(page.Channels);
         Assert.DoesNotContain(FeishuChannelStore.List(), c => c.Name == "qa");
-        Assert.Contains("已删除", page.StatusText);
+        Assert.Contains("Deleted", page.StatusText);
     }
 }

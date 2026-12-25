@@ -57,13 +57,13 @@ public partial class MainWindowViewModel
     private async Task<CronSuperDispatch> DispatchSuperAutomationOnUiAsync(CronJob job)
     {
         var prompt = job.Prompt?.Trim() ?? "";
-        if (prompt.Length == 0) return new CronSuperDispatch(CronSuperOutcome.Unavailable, "提示词为空");
+        if (prompt.Length == 0) return new CronSuperDispatch(CronSuperOutcome.Unavailable, "Empty prompt");
 
         EnsureSuperRuntime();
         if (_superSession is not { } session || !session.Available)
-            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "Super agent 模型未配置");
+            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "Super agent model not configured");
         if (_superRuntime is { Busy: true } || session.Busy)
-            return EnqueueSuperDispatch(job, "Super agent 正在跑回合");
+            return EnqueueSuperDispatch(job, "Super agent is running a turn");
 
         var prepared = (job.Prompt ?? "").Trim();
         if (await session.SendAsync(prepared).ConfigureAwait(true))
@@ -73,7 +73,7 @@ public partial class MainWindowViewModel
             return new CronSuperDispatch(CronSuperOutcome.Sent);
         }
         // SendAsync 也可能因刚开回合 / 模型装配失败返回 false：一律排队，下个 tick 或回合结束再试。
-        return EnqueueSuperDispatch(job, "Super agent 暂未接受");
+        return EnqueueSuperDispatch(job, "Super agent did not accept yet");
     }
 
     /// <summary>
@@ -85,7 +85,7 @@ public partial class MainWindowViewModel
         if (job.Channels is not { Count: > 0 }) return;
         var answer = _superRuntime is { } runtime ? TurnAnswerSegment.Of(runtime.Rows, "") : "";
         var body = answer;
-        if (string.IsNullOrWhiteSpace(body)) body = "（Super 回合没有产出正文）";
+        if (string.IsNullOrWhiteSpace(body)) body = "(the Super turn produced no text)";
         try
         {
             var result = await AutomationService.PushCardAsync(job, FeishuCardStatus.Info, body).ConfigureAwait(true);

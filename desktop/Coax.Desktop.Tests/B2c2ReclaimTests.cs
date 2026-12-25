@@ -200,7 +200,7 @@ public sealed class B2c2ReclaimTests : IDisposable
         Assert.False(ok);
         Assert.False(victim.Reclaiming);
         Assert.False(victim.Reclaimed);
-        Assert.NotEqual("已回收", victim.StatusPill);
+        Assert.NotEqual("Reclaimed", victim.StatusPill);
         Assert.Single(victim.Rows);
     }
 
@@ -221,7 +221,7 @@ public sealed class B2c2ReclaimTests : IDisposable
         Assert.False(ok);
         Assert.True(victim.Reclaimed);
         Assert.False(victim.Reclaiming);
-        Assert.Equal("已回收", victim.StatusPill);
+        Assert.Equal("Reclaimed", victim.StatusPill);
         Assert.True(victim.PendingUpdatesClosed);
         Assert.Empty(victim.Rows);
     }
@@ -243,7 +243,7 @@ public sealed class B2c2ReclaimTests : IDisposable
         Assert.False(ok);
         Assert.True(victim.Reclaimed);
         Assert.False(victim.Reclaiming);
-        Assert.Equal("已回收", victim.StatusPill);
+        Assert.Equal("Reclaimed", victim.StatusPill);
         Assert.True(victim.PendingUpdatesClosed);
         Assert.Empty(victim.Rows);
     }
@@ -335,7 +335,7 @@ public sealed class B2c2ReclaimTests : IDisposable
         Assert.Equal(1, forgotten);
         Assert.True(victim.Reclaimed);
         Assert.False(victim.Reclaiming);
-        Assert.Equal("已回收", victim.StatusPill);
+        Assert.Equal("Reclaimed", victim.StatusPill);
         Assert.Equal("idle", victim.StatusState);
     }
 
@@ -361,10 +361,10 @@ public sealed class B2c2ReclaimTests : IDisposable
         Assert.True(forgetOnUi);
 
         await WaitUntilAsync(() => ui.PendingActions == 1, "第二条 UI 动作入队");
-        Assert.NotEqual("已回收", victim.StatusPill);
+        Assert.NotEqual("Reclaimed", victim.StatusPill);
         Assert.False(victim.Reclaimed);
         await ui.RunNextAsync();
-        Assert.Equal("已回收", victim.StatusPill);
+        Assert.Equal("Reclaimed", victim.StatusPill);
         Assert.True(victim.Reclaimed);
         Assert.True(await task.WaitAsync(TimeSpan.FromSeconds(3)));
     }

@@ -1118,7 +1118,7 @@ public sealed class AutomationService : IAsyncDisposable
     private async Task ResolveTargetFailedAsync(CronJob job, string? primaryText, int? turnId, string? sessionId,
         string? agentName)
     {
-        const string detail = "无法解析 task/script 目标";
+        const string detail = "cannot resolve task/script target";
         SetJobState(job, "error", detail, sessionId: sessionId);
         _log?.Invoke($"[automation] job {job.Id} {detail}（task={job.Task ?? ""} script={job.Script ?? ""}）");
         Emit(job, "warn", $"任务 {JobName(job)}: 无法解析目标（task={job.Task ?? ""} script={job.Script ?? ""}）",
@@ -1147,7 +1147,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (!job.HasAgentSegment)
         {
             _log?.Invoke($"[automation] {job.Id} runAgent=true 但 agentPrompt 为空，跳过 agent");
-            SetJobState(job, "error", "runAgent=true 但 agentPrompt 为空，已跳过 agent");
+            SetJobState(job, "error", "runAgent=true but agentPrompt is empty; agent skipped");
             Emit(job, "warn",
                 $"任务 {JobName(job)}: runAgent=true 但 agentPrompt 为空，跳过 agent 且不发飞书",
                 sessionId, turnId);
@@ -1156,7 +1156,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (RunAgentPrompt is not { } channel)
         {
             _log?.Invoke($"[automation] {job.Id} agent 通道未就绪，跳过 agent");
-            SetJobState(job, "error", "runAgentPrompt 通道未注入（session 未就绪）");
+            SetJobState(job, "error", "runAgentPrompt channel not injected (session not ready)");
             Emit(job, "warn",
                 $"任务 {JobName(job)}: agent 通道未就绪，跳过 agent 且不发飞书",
                 sessionId, turnId);
@@ -1167,7 +1167,7 @@ public sealed class AutomationService : IAsyncDisposable
         var timeoutSeconds = (int)Math.Round(timeoutMs / 1000.0, MidpointRounding.AwayFromZero);
         var prompt = CronAgentPrompt.Compose(job.AgentPrompt ?? "", logPath ?? "");
         _log?.Invoke($"[automation] {job.Id} agent 段开始（超时 {timeoutMs / 1000}s，日志={(logPath is null ? "无" : "有")}）");
-        SetJobState(job, "agent_running", $"agent 运行中（超时 {timeoutSeconds}s）");
+        SetJobState(job, "agent_running", $"agent running (timeout {timeoutSeconds}s)");
 
         CronAgentResult agent;
         using var cts = new CancellationTokenSource(timeoutMs);
@@ -1194,7 +1194,7 @@ public sealed class AutomationService : IAsyncDisposable
                 ? $"skipped: agent timeout ({timeoutMs / 1000}s)"
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段超时（{timeoutMs / 1000}s）");
-            SetJobState(job, "error", "agent 超时");
+            SetJobState(job, "error", "agent timed out");
             Emit(job, "warn", $"任务 {JobName(job)}: agent 超时（{timeoutSeconds}s）", sessionId, turnId);
         }
         else if (!agent.Ok)
@@ -1205,7 +1205,7 @@ public sealed class AutomationService : IAsyncDisposable
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段失败：{agent.Error}");
             var reason = agent.Error ?? "未知";
-            SetJobState(job, "error", $"agent 失败: {reason}");
+            SetJobState(job, "error", $"agent failed: {reason}");
             Emit(job, "error", $"任务 {JobName(job)}: agent 失败 — {reason}", sessionId, turnId);
         }
         else
@@ -1213,7 +1213,7 @@ public sealed class AutomationService : IAsyncDisposable
             status = taskOk ? FeishuCardStatus.Passed : FeishuCardStatus.Failed;
             body = agent.FinalText ?? "";
             _log?.Invoke($"[automation] {job.Id} agent 段完成（{body.Length} 字）");
-            SetJobState(job, "agent_done", "agent 完成");
+            SetJobState(job, "agent_done", "agent done");
             Emit(job, "success", $"任务 {JobName(job)}: agent 完成（{body.Length} 字）", sessionId, turnId);
         }
 

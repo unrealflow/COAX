@@ -14,7 +14,7 @@ namespace Coax.Desktop.Tests;
 public sealed class B3_8UiRefactorTests
 {
     private const string VpnCorePlaceholder =
-        "核心下载地址（mihomo.exe，https://…；主机须在 vpn.coreAllowedHosts 内，且需配置 vpn.coreSha256）";
+        "Core download URL (mihomo.exe, https://…; the host must be in vpn.coreAllowedHosts and vpn.coreSha256 must be set)";
 
     private static string Root()
     {
@@ -87,10 +87,10 @@ public sealed class B3_8UiRefactorTests
         // 顶栏只保留会话级动作；自动化页入口不再出现在 ChatHeader。
         Assert.DoesNotContain("automationBtn", xaml);
         Assert.Contains("AutomationProperties.AutomationId=\"HistoryButton\"", xaml);
-        Assert.Contains("ToolTip.Tip=\"新建会话 (Ctrl+N)\"", xaml);
+        Assert.Contains("ToolTip.Tip=\"New session (Ctrl+N)\"", xaml);
         Assert.Single(Regex.Matches(xaml, Regex.Escape("Command=\"{Binding NewSessionCommand}\"")));
         // 右栏开关两处同图标同文案。
-        Assert.True(Regex.Matches(xaml, Regex.Escape("ToolTip.Tip=\"右栏 (Ctrl+Alt+B)\"")).Count >= 2);
+        Assert.True(Regex.Matches(xaml, Regex.Escape("ToolTip.Tip=\"Details pane (Ctrl+Alt+B)\"")).Count >= 2);
         Assert.True(Regex.Matches(xaml, Regex.Escape("Data=\"{StaticResource IconPanelRight}\"")).Count >= 2);
 
         // P1-1：进入 Super 表面时先 MarkSeen 清零未读并通知，再同步导航清单，角标不会滞留。
@@ -118,7 +118,7 @@ public sealed class B3_8UiRefactorTests
             Path.Combine("Views", "AgentRunPageView.axaml"),
             Path.Combine("Views", "ContextUsagePanel.axaml"),
         ];
-        string[] forbidden = ["Primary", "GOAL", "MODEL", "REASONING EFFORT", "新进程 Tab", "新建对话", "脊柱"];
+        string[] forbidden = ["Primary turn", "新进程 Tab", "新建对话", "脊柱"];
         foreach (var rel in files)
         {
             var visible = VisibleText(Read("desktop", "Coax.Desktop", rel));
@@ -127,35 +127,35 @@ public sealed class B3_8UiRefactorTests
         }
 
         var xaml = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
-        Assert.Contains("Text=\"目标\" ToolTip.Tip=\"GOAL\"", xaml);
-        Assert.Contains("Text=\"模型\" ToolTip.Tip=\"MODEL\"", xaml);
-        Assert.Contains("Text=\"推理强度\" ToolTip.Tip=\"REASONING EFFORT\"", xaml);
+        Assert.Contains("Text=\"Goal\" ToolTip.Tip=\"GOAL\"", xaml);
+        Assert.Contains("Text=\"Model\" ToolTip.Tip=\"MODEL\"", xaml);
+        Assert.Contains("Text=\"Reasoning effort\" ToolTip.Tip=\"REASONING EFFORT\"", xaml);
         Assert.Contains("Text=\"agent\" ToolTip.Tip=\"AGENT\"", xaml);
-        Assert.Contains("Content=\"对话\" ToolTip.Tip=\"Chat\"", xaml);
-        Assert.Contains("Content=\"轨迹\" ToolTip.Tip=\"Trajectory\"", xaml);
-        Assert.Contains("<TextBlock Text=\"清空当前对话\" />", xaml);
-        Assert.Contains("<TextBlock Text=\"新建 worker 会话\" />", xaml);
-        Assert.Contains("在同一个 worker 进程上再开一个会话标签", xaml);
-        Assert.Contains("清空这条 worker 会话的消息，进程与标签保留", xaml);
+        Assert.Contains("Content=\"Chat\" ToolTip.Tip=\"Chat\"", xaml);
+        Assert.Contains("Content=\"Trajectory\" ToolTip.Tip=\"Trajectory\"", xaml);
+        Assert.Contains("<TextBlock Text=\"Clear chat\" />", xaml);
+        Assert.Contains("<TextBlock Text=\"New worker session\" />", xaml);
+        Assert.Contains("Open another session tab on the same worker process", xaml);
+        Assert.Contains("Clear this worker session's messages; keeps the process and tab", xaml);
 
         var overlays = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Overlays.cs");
-        Assert.Contains("new CommandItem(\"新建会话\", \"清空会话流并重新开始当前会话\", \"app\",", overlays);
-        Assert.Contains("case \"新建会话\":", overlays);
+        Assert.Contains("new CommandItem(\"New session\", \"Clears the transcript and starts this session over\", \"app\",", overlays);
+        Assert.Contains("case \"New session\":", overlays);
         Assert.DoesNotContain("\"新进程 Tab\"", overlays);
         Assert.DoesNotContain("\"新建对话\"", overlays);
 
         var vpn = Read("desktop", "Coax.Desktop", "Views", "VpnPanel.axaml");
         foreach (var key in new[] { "enabled", "subscriptionUrl", "mixedPort", "externalController", "mode", "pid", "error" })
             Assert.Contains($"ToolTip.Tip=\"{key}\"", vpn);
-        Assert.Contains("StringFormat='外部控制端口 {0}'", vpn);
+        Assert.Contains("StringFormat='External controller {0}'", vpn);
 
         var auto = Read("desktop", "Coax.Desktop", "Views", "AutomationPageView.axaml");
-        Assert.Contains("Text=\"目标主作业\" ToolTip.Tip=\"原名 Primary 作业\"", auto);
-        Assert.Contains("使用「主回合推飞书」预设", auto);
+        Assert.Contains("Text=\"Target primary job\" ToolTip.Tip=\"Formerly the Primary job\"", auto);
+        Assert.Contains("Use 'After-turn Feishu push' preset", auto);
         var autoVm = Read("desktop", "Coax.Desktop", "ViewModels", "AutomationPageViewModel.cs");
-        Assert.Contains("[\"提示词 / 脚本\", \"启停主作业\"]", autoVm);
-        Assert.Contains("[\"定时\", \"主回合后\"]", autoVm);
-        Assert.Contains("DraftName = \"主回合推飞书\"", autoVm);
+        Assert.Contains("[\"Prompt / Script\", \"Toggle Main Job\"]", autoVm);
+        Assert.Contains("[\"Scheduled\", \"After Turn\"]", autoVm);
+        Assert.Contains("DraftName = \"Push Turn Answer\"", autoVm);
         var automation = Read("desktop", "Coax.Desktop", "Services", "AutomationService.cs");
         Assert.Contains("@all 只支持主回合触发", automation);
         Assert.DoesNotContain("Primary 触发", automation);
@@ -173,7 +173,7 @@ public sealed class B3_8UiRefactorTests
         var mainVisible = VisibleText(main[..settingsAt]);
         foreach (var token in configTokens)
             Assert.DoesNotContain(token, mainVisible, StringComparison.Ordinal);
-        Assert.Contains("工具调用会以可折叠的步骤行显示。", main);
+        Assert.Contains("Tool calls appear as collapsible steps.", main);
 
         string[] pages =
         [
@@ -199,69 +199,69 @@ public sealed class B3_8UiRefactorTests
         }
 
         var super = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.Superagent.cs");
-        Assert.Contains("Super agent 还没选模型：打开「设置」选一个可用模型", super);
-        Assert.Contains("public string ComposerInputTip => \"模型配置位置：~/.chatacp/agents.json 的 superagent.model\";", super);
+        Assert.Contains("The Super agent has no model yet: open Settings and pick one", super);
+        Assert.Contains("public string ComposerInputTip => \"Model config: superagent.model in ~/.chatacp/agents.json\";", super);
 
         var todoVm = Read("desktop", "Coax.Desktop", "ViewModels", "Todo", "TodoPageViewModel.cs");
-        Assert.Contains("新建一条 TODO；无人操作 30 分钟后自动驾驶会接管。", todoVm);
-        Assert.Contains("EmptyTitle = hiddenByFilter ? \"没有匹配的 TODO\" : \"队列为空\";", todoVm);
+        Assert.Contains("Add a TODO; autopilot takes over after 30 minutes idle.", todoVm);
+        Assert.Contains("EmptyTitle = hiddenByFilter ? \"No matching TODOs\" : \"Queue is empty\";", todoVm);
         var todoXaml = Read("desktop", "Coax.Desktop", "Views", "TodoPageView.axaml");
-        Assert.Contains("ToolTip.Tip=\"配置位置：~/.chatacp/agents.json 的 todoAutopilot.enabled\"", todoXaml);
+        Assert.Contains("ToolTip.Tip=\"Config: todoAutopilot.enabled in ~/.chatacp/agents.json\"", todoXaml);
 
         var chan = Read("desktop", "Coax.Desktop", "Views", "NotificationChannelsPageView.axaml");
-        Assert.Contains("新建一个渠道，填好接收地址后点「测试」确认能收到消息。", chan);
-        Assert.Contains("Text=\"接收地址（任选其一）\"", chan);
-        Assert.Contains("Text=\"群标识\"", chan);
-        Assert.Contains("Text=\"应用 ID\"", chan);
-        Assert.Contains("Text=\"应用密钥\"", chan);
-        Assert.Contains("至少填接收地址或群标识；应用方式三项要一起填。", chan);
+        Assert.Contains("Create a channel, fill in the endpoint, then click Test to confirm delivery.", chan);
+        Assert.Contains("Text=\"Endpoint (any one)\"", chan);
+        Assert.Contains("Text=\"Chat ID\"", chan);
+        Assert.Contains("Text=\"App ID\"", chan);
+        Assert.Contains("Text=\"App secret\"", chan);
+        Assert.Contains("Fill at least the endpoint or chat ID; the OpenAPI trio must be filled together.", chan);
         Assert.Contains("coax-channels.jsonc", chan);
         Assert.Contains("lark-cli", chan);
 
         var auto = Read("desktop", "Coax.Desktop", "Views", "AutomationPageView.axaml");
-        Assert.Contains("还没有跨工作区的主作业；先在「提示词 / 脚本」动作里创建一个。", auto);
-        Assert.Contains("PlaceholderText=\"填任务标签；与脚本二选一\"", auto);
-        Assert.Contains("ToolTip.Tip=\"任务表位于工作区的 .vscode/tasks.json\"", auto);
+        Assert.Contains("No cross-workspace primary job yet; create one with the Prompt / Script action first.", auto);
+        Assert.Contains("PlaceholderText=\"Task label; use this or the script\"", auto);
+        Assert.Contains("ToolTip.Tip=\"The task list is in the workspace's .vscode/tasks.json\"", auto);
 
         var runVm = Read("desktop", "Coax.Desktop", "ViewModels", "AgentRunPageViewModel.cs");
-        Assert.Contains("agent 让宿主代跑的终端命令会按轮次列在这里；你自己开的终端在「终端」页签。", runVm);
+        Assert.Contains("Terminal commands the agent runs through the host are listed here by turn; your own terminals are in the Terminal tab.", runVm);
 
         var tree = Read("desktop", "Coax.Desktop", "Views", "FileTreePanel.axaml");
-        Assert.Contains("还没有加载这个工作区的文件", tree);
-        Assert.Contains("点下面的按钮读取文件列表。", tree);
-        Assert.Contains("Content=\"加载文件\"", tree);
+        Assert.Contains("Files in this workspace are not loaded yet", tree);
+        Assert.Contains("Use the button below to load the file list.", tree);
+        Assert.Contains("Content=\"Load Files\"", tree);
     }
 
     [Fact]
     public void X07_Icon_Buttons_Have_ToolTip_And_Accessible_Name_And_Sidebar_Filter_Bindings()
     {
         var todo = Read("desktop", "Coax.Desktop", "Views", "TodoPageView.axaml");
-        Assert.Equal(4, Regex.Matches(todo, Regex.Escape("AutomationProperties.Name=\"更多操作\"")).Count);
-        Assert.Equal(4, Regex.Matches(todo, Regex.Escape("ToolTip.Tip=\"更多操作：")).Count);
-        Assert.Equal(3, Regex.Matches(todo, Regex.Escape("AutomationProperties.Name=\"关闭抽屉\"")).Count);
+        Assert.Equal(4, Regex.Matches(todo, Regex.Escape("AutomationProperties.Name=\"More actions\"")).Count);
+        Assert.Equal(4, Regex.Matches(todo, Regex.Escape("ToolTip.Tip=\"More actions: ")).Count);
+        Assert.Equal(3, Regex.Matches(todo, Regex.Escape("AutomationProperties.Name=\"Close drawer\"")).Count);
 
         var auto = Read("desktop", "Coax.Desktop", "Views", "AutomationPageView.axaml");
-        Assert.Single(Regex.Matches(auto, Regex.Escape("AutomationProperties.Name=\"更多操作\"")));
-        Assert.Contains("ToolTip.Tip=\"更多操作：启用 / 暂停 / 删除任务\"", auto);
-        Assert.Single(Regex.Matches(auto, Regex.Escape("AutomationProperties.Name=\"关闭抽屉\"")));
+        Assert.Single(Regex.Matches(auto, Regex.Escape("AutomationProperties.Name=\"More actions\"")));
+        Assert.Contains("ToolTip.Tip=\"More actions: enable, pause, delete task\"", auto);
+        Assert.Single(Regex.Matches(auto, Regex.Escape("AutomationProperties.Name=\"Close drawer\"")));
 
         var chan = Read("desktop", "Coax.Desktop", "Views", "NotificationChannelsPageView.axaml");
-        Assert.Single(Regex.Matches(chan, Regex.Escape("AutomationProperties.Name=\"更多操作\"")));
-        Assert.Contains("ToolTip.Tip=\"更多操作：启用 / 停用 / 删除渠道\"", chan);
-        Assert.Single(Regex.Matches(chan, Regex.Escape("AutomationProperties.Name=\"关闭抽屉\"")));
+        Assert.Single(Regex.Matches(chan, Regex.Escape("AutomationProperties.Name=\"More actions\"")));
+        Assert.Contains("ToolTip.Tip=\"More actions: enable, disable, delete channel\"", chan);
+        Assert.Single(Regex.Matches(chan, Regex.Escape("AutomationProperties.Name=\"Close drawer\"")));
 
         var main = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
         foreach (var name in new[]
                  {
-                     "会话历史", "导出 Markdown", "新建会话", "重启 agent", "右栏",
-                     "展开左侧栏", "折叠左侧栏", "筛选工作区与会话",
+                     "Session history", "Export Markdown", "New session", "Restart agent", "Details pane",
+                     "Expand sidebar", "Collapse sidebar", "Filter workspaces and sessions",
                  })
             Assert.Contains($"AutomationProperties.Name=\"{name}\"", main);
         Assert.Contains("Text=\"{Binding SidebarFilter}\"", main);
-        Assert.Contains("PlaceholderText=\"筛选工作区与会话\"", main);
-        Assert.Contains("ToolTip.Tip=\"按名称或路径筛选工作区与会话\"", main);
+        Assert.Contains("PlaceholderText=\"Filter workspaces and sessions\"", main);
+        Assert.Contains("ToolTip.Tip=\"Filter by name or path\"", main);
         Assert.Contains("IsVisible=\"{Binding Sidebar.FilterEmpty}\"", main);
-        Assert.Contains("Text=\"没有匹配的工作区或会话\"", main);
+        Assert.Contains("Text=\"No matching workspace or session\"", main);
         Assert.True(Regex.Matches(main, Regex.Escape("IsVisible=\"{Binding IsFilterVisible}\"")).Count >= 3);
     }
 
@@ -311,16 +311,16 @@ public sealed class B3_8UiRefactorTests
     public void X14_Loading_Text_Is_Shared_And_Suggestions_Only_Fill_Input()
     {
         var app = Read("desktop", "Coax.Desktop", "App.axaml");
-        Assert.Contains("<sys:String x:Key=\"CoaxLoadingWorkspaceText\">正在载入工作区…</sys:String>", app);
+        Assert.Contains("<sys:String x:Key=\"CoaxLoadingWorkspaceText\">Loading workspace…</sys:String>", app);
 
         var main = Read("desktop", "Coax.Desktop", "Views", "MainWindow.axaml");
         Assert.Equal(2, Regex.Matches(main, Regex.Escape("Text=\"{StaticResource CoaxLoadingWorkspaceText}\"")).Count);
         Assert.DoesNotContain("正在准备工作区", main);
 
         var vm = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.cs");
-        Assert.Contains("帮我梳理这个仓库，指出最值得先改的一处", vm);
-        Assert.Contains("解释刚才的改动，指出其中的风险", vm);
-        Assert.Contains("写一个工作流脚本并跑一遍（需要工作区里已有可用的工作流配置）", vm);
+        Assert.Contains("Survey this repository and point out the most valuable change to make first", vm);
+        Assert.Contains("Explain the recent changes and call out the risks", vm);
+        Assert.Contains("Write and run a workflow script (requires an existing workflow setup in the workspace)", vm);
         var use = MethodBody(vm, "private void UseSuggestion(");
         Assert.Contains("InputText = text;", use);
         Assert.DoesNotContain("Send", use);
@@ -350,7 +350,7 @@ public sealed class B3_8UiRefactorTests
         var probe = Read("desktop", "Coax.Desktop", "Views", "MainWindow.UiProbe.cs");
         Assert.Contains("settingsVm.WorkScheduler.SourceAttributionEnabled = false;", probe);
         Assert.Contains("var diagTextVisible =", probe);
-        Assert.Contains("text.Contains(\"宿主专用键\", StringComparison.Ordinal)", probe);
+        Assert.Contains("text.Contains(\"Host-only keys\", StringComparison.Ordinal)", probe);
         Assert.Contains("text.Contains(\"wci.llm\", StringComparison.Ordinal)", probe);
         Assert.Contains("!settingsVm.DiagnosticsExpanded &&", probe);
         Assert.Contains("!settingsVm.WorkScheduler.SourceAttributionEnabled &&", probe);

@@ -174,12 +174,12 @@ public static class SourceControlService
     {
         if (!IsRepo(root))
             return new RepoSnapshot(false, "", [], new Dictionary<string, GitStat>(),
-                new Dictionary<string, GitStat>(), "当前工作区不是 git 仓库");
+                new Dictionary<string, GitStat>(), "Current workspace is not a Git repository");
 
         var status = RunResult(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], 8000);
         if (!status.Ok)
             return new RepoSnapshot(true, Branch(root), [], new Dictionary<string, GitStat>(),
-                new Dictionary<string, GitStat>(), "读取 git 状态失败");
+                new Dictionary<string, GitStat>(), "Failed to read Git status");
 
         var (changes, truncated) = ParseStatus(status.Stdout, max);
         var stagedStats = ReadNumStat(root, cached: true);
@@ -289,7 +289,7 @@ public static class SourceControlService
                 // 索引里没有该路径（新删除的暂存）时按空内容处理。
                 after = Run(root, ["show", ":" + change.RelativePath], 8000) ?? "";
                 if (after.Contains('\0'))
-                    return new ScmDiff(null, "二进制文件：未生成文本 diff");
+                    return new ScmDiff(null, "Binary file: no text diff generated");
             }
             else if (!File.Exists(full))
             {
@@ -299,21 +299,21 @@ public static class SourceControlService
             {
                 var info = new FileInfo(full);
                 if (info.Length > MaxTextBytes)
-                    return new ScmDiff(null, "文件超过 2 MB：未生成文本 diff");
+                    return new ScmDiff(null, "File exceeds 2 MB: no text diff generated");
                 var bytes = File.ReadAllBytes(full);
                 if (Array.IndexOf(bytes, (byte)0) >= 0)
-                    return new ScmDiff(null, "二进制文件：未生成文本 diff");
+                    return new ScmDiff(null, "Binary file: no text diff generated");
                 after = Encoding.UTF8.GetString(bytes);
             }
 
             if (before is not null && before.Contains('\0'))
-                return new ScmDiff(null, "二进制文件：未生成文本 diff");
+                return new ScmDiff(null, "Binary file: no text diff generated");
 
             return new ScmDiff(ChangeEntry.Compute(before, after), null);
         }
         catch (Exception ex)
         {
-            return new ScmDiff(null, "读取文件失败：" + ex.Message);
+            return new ScmDiff(null, "Failed to read file: " + ex.Message);
         }
     }
 
@@ -342,7 +342,7 @@ public static class SourceControlService
             psi.Environment["GIT_OPTIONAL_LOCKS"] = "0";
 
             using var proc = Process.Start(psi);
-            if (proc is null) return new GitResult(-1, "", "无法启动 git");
+            if (proc is null) return new GitResult(-1, "", "Unable to start git");
             // 异步读取原始输出（保留 CRLF / LF，不做逐行拼接规范化）：过程退出后以有界轮询收齐两路读取任务。
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();
             var stderrTask = proc.StandardError.ReadToEndAsync();
@@ -350,14 +350,14 @@ public static class SourceControlService
             {
                 try { proc.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
                 try { proc.WaitForExit(2000); } catch (Exception) { /* 进程未退 */ }
-                return new GitResult(-1, FinishRead(stdoutTask), "git 超时（" + timeoutMs + " ms）");
+                return new GitResult(-1, FinishRead(stdoutTask), "git timed out (" + timeoutMs + " ms)");
             }
             proc.WaitForExit(); // 等进程退出（读取任务随流关闭完成）
             return new GitResult(proc.ExitCode, FinishRead(stdoutTask), FinishRead(stderrTask));
         }
         catch (Exception ex)
         {
-            return new GitResult(-1, "", "无法启动 git：" + ex.Message); // git 不在 PATH / 目录被锁
+            return new GitResult(-1, "", "Unable to start git: " + ex.Message); // git 不在 PATH / 目录被锁
         }
     }
 

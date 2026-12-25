@@ -30,7 +30,7 @@ public sealed class ViewLocator : IDataTemplate
 
     public Control Build(object? param)
     {
-        if (param is null) return new TextBlock { Text = "（空内容）" };
+        if (param is null) return new TextBlock { Text = "(Empty)" };
         var factory = Views[param.GetType()];
         return factory();
     }

@@ -27,28 +27,28 @@
     <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
       <StackPanel Grid.Column="0" Spacing="5">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Classes="pageTitle" Text="通知渠道" />
+          <TextBlock Classes="pageTitle" Text="Notification Channels" />
           <Border Background="{DynamicResource CoaxFg05}" CornerRadius="{StaticResource CoaxRadiusPill}"
                   Padding="8,2" VerticalAlignment="Center">
             <TextBlock Classes="meta" Text="{Binding CountText}" />
           </Border>
         </StackPanel>
         <TextBlock Classes="pageSub"
-                   ToolTip.Tip="配置文件：~/.chatacp/coax-channels.jsonc（JSONC，支持注释）"
-                   Text="管理飞书投递渠道；测试卡片会直接发送到对应渠道，回合推送由自动化任务控制。" />
+                   ToolTip.Tip="Config file: ~/.chatacp/coax-channels.jsonc (JSONC, comments allowed)"
+                   Text="Manage Feishu delivery channels; test cards are sent to the channel directly and turn push is controlled by automation tasks." />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Button Classes="tool" Content="刷新" Command="{Binding RefreshCommand}" />
-        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="关闭通知渠道页 (Esc)">
+        <Button Classes="tool" Content="Refresh" Command="{Binding RefreshCommand}" />
+        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="Close notification channels page (Esc)">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconX}" />
-            <TextBlock Text="关闭" />
+            <TextBlock Text="Close" />
           </StackPanel>
         </Button>
         <Button Classes="tool primary" Command="{Binding NewChannelCommand}">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2" Data="{StaticResource IconPlus}" />
-            <TextBlock Text="新建渠道" />
+            <TextBlock Text="New Channel" />
           </StackPanel>
         </Button>
       </StackPanel>
@@ -64,7 +64,7 @@
                               ConfirmCommand="{Binding ConfirmDeleteCommand}"
                               CancelCommand="{Binding CancelDeleteCommand}" />
         <TextBlock DockPanel.Dock="Top" Classes="meta"
-                   Text="按渠道名在自动化任务里引用；任务留空 = 不推送，* / @all = 全部启用渠道。" Margin="2,0,0,10" />
+                   Text="Reference channels by name in automation tasks; empty = no push, * / @all = all enabled channels." Margin="2,0,0,10" />
         <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,10"
                    TextWrapping="Wrap" />
 
@@ -86,7 +86,7 @@
                           <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
                                   Content="{Binding EnabledText}"
                                   AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
-                                  ToolTip.Tip="点击启用 / 停用"
+                                  ToolTip.Tip="Click to enable or disable"
                                   Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
                                   CommandParameter="{Binding}" />
                           <Border Grid.Column="3" Classes="statusChip" VerticalAlignment="Center">
@@ -99,25 +99,25 @@
                       </StackPanel>
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
                                   VerticalAlignment="Center">
-                        <Button Classes="tool" Content="测试"
+                        <Button Classes="tool" Content="Test"
                                 AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
                                 IsEnabled="{Binding !IsTesting}"
                                 Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
                                 CommandParameter="{Binding}" />
-                        <Button Classes="tool" Content="编辑"
+                        <Button Classes="tool" Content="Edit"
                                 AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
                                 Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
                                 CommandParameter="{Binding}" />
                         <Button Classes="tool" Content="⋯"
-                                ToolTip.Tip="更多操作：启用 / 停用 / 删除渠道"
-                                AutomationProperties.Name="更多操作">
+                                ToolTip.Tip="More actions: enable, disable, delete channel"
+                                AutomationProperties.Name="More actions">
                           <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedRight">
                               <MenuItem Header="{Binding ToggleText}"
                                         Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
                                         CommandParameter="{Binding}" />
                               <Separator />
-                              <MenuItem Header="删除渠道"
+                              <MenuItem Header="Delete Channel"
                                         Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
                                         CommandParameter="{Binding}" />
                             </MenuFlyout>
@@ -139,11 +139,11 @@
               <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Data="{StaticResource IconBell}" />
             </Border>
-            <TextBlock Text="还没有通知渠道" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
+            <TextBlock Text="No notification channels yet" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-            <TextBlock Text="新建一个渠道，填好接收地址后点「测试」确认能收到消息。"
+            <TextBlock Text="Create a channel, fill in the endpoint, then click Test to confirm delivery."
                        Classes="pageSub" HorizontalAlignment="Center" />
-            <Button Classes="tool primary" Content="新建渠道" HorizontalAlignment="Center"
+            <Button Classes="tool primary" Content="New Channel" HorizontalAlignment="Center"
                     Command="{Binding NewChannelCommand}" Margin="0,4,0,0" />
           </StackPanel>
         </Panel>
@@ -155,7 +155,7 @@
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
             <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
+                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
                     Command="{Binding CloseDrawerCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -163,50 +163,50 @@
               <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="{Binding DraftError}" FontSize="{DynamicResource CoaxFsCaption}"
                          Foreground="{DynamicResource CoaxErr}" TextWrapping="Wrap" Margin="0,0,0,8"
                          IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
+              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
                       HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="保存"
+              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
                       Command="{Binding SaveCommand}" />
             </Grid>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
             <StackPanel>
-              <TextBlock Classes="fieldLabel" Text="渠道名" Margin="0,4,0,5" />
-              <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="例如：qa" />
+              <TextBlock Classes="fieldLabel" Text="Channel name" Margin="0,4,0,5" />
+              <TextBox Classes="field" Text="{Binding DraftName}" PlaceholderText="e.g. qa" />
 
-              <TextBlock Classes="fieldLabel" Text="飞书域" />
+              <TextBlock Classes="fieldLabel" Text="Feishu domain" />
               <ComboBox Classes="field" ItemsSource="{Binding DomainOptions}"
                         SelectedIndex="{Binding DraftDomainIndex}" HorizontalAlignment="Stretch" />
 
-              <TextBlock Classes="fieldLabel" Text="接收地址（任选其一）"
-                         ToolTip.Tip="Webhook 地址，例如 https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+              <TextBlock Classes="fieldLabel" Text="Endpoint (any one)"
+                         ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…" />
               <TextBox Classes="field" Text="{Binding DraftWebhook}"
-                       ToolTip.Tip="Webhook 地址，例如 https://open.feishu.cn/open-apis/bot/v2/hook/…"
-                       PlaceholderText="填写接收地址" />
-              <TextBlock Classes="fieldLabel" Text="签名密钥（可选）" />
+                       ToolTip.Tip="Webhook URL, e.g. https://open.feishu.cn/open-apis/bot/v2/hook/…"
+                       PlaceholderText="Enter endpoint" />
+              <TextBlock Classes="fieldLabel" Text="Signing secret (optional)" />
               <TextBox Classes="field" Text="{Binding DraftSignSecret}" PasswordChar="●"
-                       PlaceholderText="webhook 开启签名时填写" />
+                       PlaceholderText="Required when the webhook has signing enabled" />
 
-              <TextBlock Classes="fieldLabel" Text="群标识"
-                         ToolTip.Tip="群 chatId：lark-cli 只认 chatId（用本机已有登录）；OpenAPI 需同时填应用 ID 与应用密钥" />
+              <TextBlock Classes="fieldLabel" Text="Chat ID"
+                         ToolTip.Tip="Group chatId: lark-cli only accepts chatId (reuses the local login); OpenAPI also needs app ID and app secret" />
               <TextBox Classes="field" Text="{Binding DraftChatId}"
-                       ToolTip.Tip="群 chatId（oc_…）"
-                       PlaceholderText="填写群标识" />
-              <TextBlock Classes="fieldLabel" Text="应用 ID"
-                         ToolTip.Tip="OpenAPI 的 appId（cli_…）" />
+                       ToolTip.Tip="Group chatId (oc_…)"
+                       PlaceholderText="Enter chat ID" />
+              <TextBlock Classes="fieldLabel" Text="App ID"
+                         ToolTip.Tip="OpenAPI appId (cli_…)" />
               <TextBox Classes="field" Text="{Binding DraftAppId}"
-                       ToolTip.Tip="OpenAPI 的 appId（cli_…）"
-                       PlaceholderText="填写应用 ID" />
-              <TextBlock Classes="fieldLabel" Text="应用密钥"
-                         ToolTip.Tip="OpenAPI 的 appSecret" />
+                       ToolTip.Tip="OpenAPI appId (cli_…)"
+                       PlaceholderText="Enter app ID" />
+              <TextBlock Classes="fieldLabel" Text="App secret"
+                         ToolTip.Tip="OpenAPI appSecret" />
               <TextBox Classes="field" Text="{Binding DraftAppSecret}" PasswordChar="●"
-                       ToolTip.Tip="OpenAPI 的 appSecret"
-                       PlaceholderText="填写应用密钥" />
+                       ToolTip.Tip="OpenAPI appSecret"
+                       PlaceholderText="Enter app secret" />
 
-              <CheckBox Content="启用该渠道" IsChecked="{Binding DraftEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
+              <CheckBox Content="Enable this channel" IsChecked="{Binding DraftEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
               <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,12,0,0"
-                         ToolTip.Tip="高级配置：OpenAPI 需要 chatId + appId + appSecret 三项同时填写；lark-cli 只认 chatId，用本机已有登录。"
-                         Text="至少填接收地址或群标识；应用方式三项要一起填。" />
+                         ToolTip.Tip="Advanced: OpenAPI needs chatId + appId + appSecret together; lark-cli only uses chatId with the local login."
+                         Text="Fill at least the endpoint or chat ID; the OpenAPI trio must be filled together." />
             </StackPanel>
           </ScrollViewer>
         </DockPanel>

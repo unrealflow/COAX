@@ -168,19 +168,19 @@ public sealed partial class MainWindowViewModel
         {
             if (state.Sessions.Any(s => s.Busy && !string.Equals(s.LocalId, exceptLocalSessionId,
                     StringComparison.Ordinal)))
-                return (true, "会话回合进行中");
+                return (true, "Session turn in progress");
             var runtime = state.Runtime;
             if (runtime is not null)
             {
-                if (runtime.Workers.List().Any(w => w.Busy)) return (true, "worker 回合进行中");
-                if (runtime.Workers.AnyWorkflowWait()) return (true, "worker 细调等待中");
-                if (runtime.Workflows.AnyRunning()) return (true, "workflow 运行中");
+                if (runtime.Workers.List().Any(w => w.Busy)) return (true, "Worker turn in progress");
+                if (runtime.Workers.AnyWorkflowWait()) return (true, "Worker waiting on a follow-up");
+                if (runtime.Workflows.AnyRunning()) return (true, "Workflow running");
             }
             if (state.Orchestrator?.Active == true || state.OrchestratorPlanning is not null)
-                return (true, "编排进行中");
+                return (true, "Orchestration in progress");
             if (state.ReviewLoop is { Active: true } loop
                 && loop.Snapshot().Phase is ReviewLoopPhase.Capturing or ReviewLoopPhase.Waiting)
-                return (true, "复核回路进行中");
+                return (true, "Review loop in progress");
             return (false, "");
         });
 
@@ -240,7 +240,7 @@ public sealed partial class MainWindowViewModel
         // 会话集合必须取发起方工作区：后台工作区的调度器不能查「当前」工作区的会话表。
         var runtime = workspace.Sessions.FirstOrDefault(s =>
             string.Equals(s.LocalId, localSessionId, StringComparison.Ordinal));
-        if (runtime is null) return TodoTurnOutcome.Fail("会话已关闭");
+        if (runtime is null) return TodoTurnOutcome.Fail("Session closed");
         // 提示词要像手动发送一样出现在会话流：promptVisible 让宿主回合复用 OnSendBegin 落用户行。
         var result = await runtime.Controller!.SendHostAsync(label, prompt, hideOutput: false, ct,
             promptVisible: true);

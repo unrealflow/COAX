@@ -94,7 +94,7 @@ public sealed partial class EditorTab : ObservableObject
         CachedWriteTime = default;
     }
 
-    public string Tooltip => IsDirty ? Path + "（磁盘已更新）" : Path;
+    public string Tooltip => IsDirty ? Path + " (changed on disk)" : Path;
 }
 
 /// <summary>
@@ -192,7 +192,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 
     /// <summary>大文件后台分词期间的状态文案。</summary>
     [ObservableProperty]
-    private string _loadingText = "正在解析文件…";
+    private string _loadingText = "Parsing file…";
 
     [ObservableProperty]
     private PreviewKind _kind;
@@ -290,7 +290,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     [ObservableProperty]
     private int _matchCursor;
 
-    public string MatchText => MatchCount == 0 ? "0 处" : $"{MatchCursor}/{MatchCount}";
+    public string MatchText => MatchCount == 0 ? "0 matches" : $"{MatchCursor}/{MatchCount}";
 
     partial void OnFindTextChanged(string value) => RefreshFind();
 
@@ -386,7 +386,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
                 }
                 if (!File.Exists(path))
                 {
-                    ErrorText = "文件已被删除：" + path;
+                    ErrorText = "File was deleted: " + path;
                     return;
                 }
                 var keepFind = FindText;
@@ -653,16 +653,16 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             }
             catch (Exception ex)
             {
-                ErrorText = "读取失败：" + ex.Message;
+                ErrorText = "Read failed: " + ex.Message;
                 return;
             }
         }
         if (string.IsNullOrEmpty(text)) return;
         _ = _clipboard.SetTextAsync(text);
-        CopiedNotice = $"已复制 {tab.Name}（{text.Length} 字符）";
+        CopiedNotice = $"Copied {tab.Name} ({text.Length} chars)";
         _ = Task.Delay(1800).ContinueWith(_ => _ui.Post(() =>
         {
-            if (CopiedNotice.StartsWith("已复制 " + tab.Name, StringComparison.Ordinal)) CopiedNotice = "";
+            if (CopiedNotice.StartsWith("Copied " + tab.Name, StringComparison.Ordinal)) CopiedNotice = "";
         }));
     }
 
@@ -700,7 +700,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         {
             if (!File.Exists(path))
             {
-                ErrorText = "文件不存在：\n" + path;
+                ErrorText = "File not found:\n" + path;
                 Kind = PreviewKind.Empty;
                 return;
             }
@@ -717,7 +717,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             if (imageExts.Contains(ext))
             {
                 // 按视口宽度解码（宿主回填 SetImageViewport），不为看一张图把原图整张解进内存。
-                LoadingText = "正在解码图片…";
+                LoadingText = "Decoding image…";
                 Kind = PreviewKind.Loading;
                 var bitmap = await Task.Run(() => DecodeImage(full)).ConfigureAwait(true);
                 if (generation != _loadGeneration)
@@ -729,7 +729,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
                 PreviewBitmap = bitmap;
                 if (bitmap is null)
                 {
-                    ErrorText = "图片解码失败：\n" + full;
+                    ErrorText = "Image decode failed:\n" + full;
                     Kind = PreviewKind.Empty;
                 }
                 else
@@ -747,15 +747,15 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             // 不设上限时打开几百 MB 的日志会把进程顶到 GB 级（GC 提交上限 176 MB 时直接 OOM）。
             if (length > MaxTextPreviewBytes)
             {
-                ErrorText = $"文件过大（{length / (1024.0 * 1024.0):0.0} MiB），超过预览上限 " +
-                            $"{MaxTextPreviewBytes / (1024 * 1024)} MiB。";
+                ErrorText = $"File too large ({length / (1024.0 * 1024.0):0.0} MiB), over the " +
+                            $"{MaxTextPreviewBytes / (1024 * 1024)} MiB preview limit.";
                 Kind = PreviewKind.Empty;
                 return;
             }
 
             if (ext is ".md" or ".markdown")
             {
-                LoadingText = $"{FileName} 正在读取…";
+                LoadingText = $"Reading {FileName}…";
                 Kind = PreviewKind.Loading;
                 var (markdown, encoding, isBinary) =
                     await Task.Run(() => ReadText(full)).ConfigureAwait(true);
@@ -778,7 +778,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             }
 
             // 先给「正在读取」的反馈，再读盘：大文件读盘不再冻结帧。
-            LoadingText = $"{FileName} 正在读取…";
+            LoadingText = $"Reading {FileName}…";
             Kind = PreviewKind.Loading;
             var (text, detectedEncoding, binary) = await Task.Run(() => ReadText(full)).ConfigureAwait(true);
             if (generation != _loadGeneration) return;
@@ -794,7 +794,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             // 小文件不切「正在解析」文案，避免一次多余的占位闪烁。
             if (text.Length > InlineTokenLimit)
             {
-                LoadingText = $"{FileName} 共 {text.Length / 1024} KB，正在解析…";
+                LoadingText = $"{FileName}: {text.Length / 1024} KB, parsing…";
                 Kind = PreviewKind.Loading;
             }
 
@@ -811,7 +811,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
                     _ui.Post(() =>
                     {
                         if (token != _loadGeneration) return;
-                        ErrorText = "解析失败：\n" + ex.Message;
+                        ErrorText = "Parse failed:\n" + ex.Message;
                         Kind = PreviewKind.Empty;
                     });
                     return;
@@ -832,7 +832,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         catch (Exception ex)
         {
             ClearPreviewBitmap();
-            ErrorText = "打开失败：\n" + ex.Message;
+            ErrorText = "Open failed:\n" + ex.Message;
             Kind = PreviewKind.Empty;
         }
     }
@@ -992,7 +992,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         "gb18030" => "GB18030",
         "utf-16le" => "UTF-16 LE",
         "utf-16be" => "UTF-16 BE",
-        "binary" => "二进制",
+        "binary" => "Binary",
         _ => "UTF-8",
     };
 
@@ -1000,8 +1000,8 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     private void ShowBinary(string fullPath)
     {
         ClearPreviewBitmap();
-        EncodingLabel = "二进制";
-        ErrorText = "非文本文件，已停止预览：" + fullPath;
+        EncodingLabel = "Binary";
+        ErrorText = "Not a text file; preview stopped: " + fullPath;
         Kind = PreviewKind.Empty;
     }
 

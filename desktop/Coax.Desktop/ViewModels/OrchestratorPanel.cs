@@ -16,17 +16,17 @@ public sealed class OrchestratorStepViewModel
         Id = step.Id;
         Title = step.Title;
         Primary = step.Primary;
-        AssigneeText = step.Primary ? "主任务" : step.Assignee;
+        AssigneeText = step.Primary ? "Primary task" : step.Assignee;
         Status = step.Status;
         Reason = step.Reason ?? "";
         StatusText = step.Status switch
         {
-            "pending" => "等待",
-            "running" => "进行中",
-            "done" => "完成",
-            "error" => "失败",
-            "skipped" => "跳过",
-            "cancelled" => "已取消",
+            "pending" => "Waiting",
+            "running" => "Running",
+            "done" => "Done",
+            "error" => "Failed",
+            "skipped" => "Skipped",
+            "cancelled" => "Cancelled",
             _ => step.Status,
         };
     }
@@ -59,7 +59,7 @@ public sealed partial class OrchestratorPanelViewModel : ObservableObject
     /// <summary>停止键入口（宿主注入：停规划回合 / 停双通道 / 停复核派发）。</summary>
     public Action? StopRequested { get; set; }
 
-    [ObservableProperty] private string _title = "编排 · 规划中";
+    [ObservableProperty] private string _title = "Orchestration · Planning";
 
     [ObservableProperty] private string _detail = "";
 
@@ -91,18 +91,18 @@ public sealed partial class OrchestratorPanelViewModel : ObservableObject
 
     public string StatusText => Status switch
     {
-        "planning" => "规划中",
-        "running" => "运行中",
-        "reviewing" => "复核中",
-        "done" => "完成",
-        "review_failed" => "复核未通过",
-        "rejected" => "计划被拒",
-        "cancelled" => "已取消",
-        _ => "失败",
+        "planning" => "Planning",
+        "running" => "Running",
+        "reviewing" => "Reviewing",
+        "done" => "Done",
+        "review_failed" => "Review failed",
+        "rejected" => "Plan rejected",
+        "cancelled" => "Cancelled",
+        _ => "Failed",
     };
 
     /// <summary>折叠 pill 上的附加段（完成数 / 总数；没有步骤时为空）。</summary>
-    public string PillText => ProgressText.Length > 0 ? "编排 " + ProgressText : "编排";
+    public string PillText => ProgressText.Length > 0 ? "Orchestration " + ProgressText : "Orchestration";
 
     /// <summary>规划期快照（<see cref="OrchestratorService.Start"/> 之前卡片已可见）。</summary>
     public void Apply(string title, string detail, string status, string goal, string? verdict)

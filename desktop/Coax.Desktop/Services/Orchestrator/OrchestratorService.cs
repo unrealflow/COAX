@@ -99,14 +99,14 @@ public sealed record OrchestratorRunState(
 
     public string Title => Status switch
     {
-        OrchestratorStatus.Planning => "编排 · 规划中",
-        OrchestratorStatus.Running => "编排 · 双通道运行中",
-        OrchestratorStatus.Reviewing => "编排 · 复核中",
-        OrchestratorStatus.Done => "编排 · 完成",
-        OrchestratorStatus.ReviewFailed => "编排 · 复核未通过",
-        OrchestratorStatus.Rejected => "编排 · 计划被拒",
-        OrchestratorStatus.Cancelled => "编排 · 已取消",
-        _ => "编排 · 失败",
+        OrchestratorStatus.Planning => "Orchestration · Planning",
+        OrchestratorStatus.Running => "Orchestration · Running (dual channel)",
+        OrchestratorStatus.Reviewing => "Orchestration · Reviewing",
+        OrchestratorStatus.Done => "Orchestration · Done",
+        OrchestratorStatus.ReviewFailed => "Orchestration · Review failed",
+        OrchestratorStatus.Rejected => "Orchestration · Plan rejected",
+        OrchestratorStatus.Cancelled => "Orchestration · Cancelled",
+        _ => "Orchestration · Failed",
     };
 
     public int DoneCount => Steps.Count(s => s.IsDone || s.IsFailed || s.IsSkipped || s.IsCancelled);
@@ -521,8 +521,8 @@ public sealed class OrchestratorService
         lock (_gate)
         {
             run.PrimaryText = outcome.Text;
-            if (!outcome.Ok && !outcome.Cancelled) run.Detail = "主任务失败，等待次要任务结算";
-            else if (outcome.Ok) run.Detail = "主任务已完成，等待次要任务结算";
+            if (!outcome.Ok && !outcome.Cancelled) run.Detail = "Primary task failed; waiting for the secondary task";
+            else if (outcome.Ok) run.Detail = "Primary task finished; waiting for the secondary task";
         }
         PublishCurrent(run);
         return outcome;

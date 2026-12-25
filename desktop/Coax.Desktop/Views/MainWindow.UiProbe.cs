@@ -710,7 +710,7 @@ public partial class MainWindow
                     .Count(b => b.Classes.Contains("card")) ?? 0;
                 var diagTextVisible = this.GetVisualDescendants().OfType<TextBlock>()
                     .Any(t => t.IsEffectivelyVisible && t.Text is { } text &&
-                              (text.Contains("宿主专用键", StringComparison.Ordinal) ||
+                              (text.Contains("Host-only keys", StringComparison.Ordinal) ||
                                text.Contains("wci.llm", StringComparison.Ordinal) ||
                                text.Contains("桥工具白名单", StringComparison.Ordinal)));
                 var widthLimit = Application.Current is { } app &&

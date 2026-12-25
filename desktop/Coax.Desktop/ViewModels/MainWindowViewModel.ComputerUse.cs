@@ -92,8 +92,8 @@ public partial class MainWindowViewModel
         get
         {
             if (_cuaInstall is { } install)
-                return $"{install.Launcher} · home={install.Home} · 来源={install.Source}";
-            return _cuaDetectError ?? "未检测到 dsh 桌面版安装（可在设置里指定路径）";
+                return $"{install.Launcher} · home={install.Home} · source={install.Source}";
+            return _cuaDetectError ?? "No dsh desktop installation found (set the path in Settings)";
         }
     }
 
@@ -144,7 +144,7 @@ public partial class MainWindowViewModel
         catch (Exception ex)
         {
             _cuaInstall = null;
-            _cuaDetectError = "检测失败：" + ex.Message;
+            _cuaDetectError = "Detection failed: " + ex.Message;
         }
         RefreshCuaRelaySnapshot();
         OnPropertyChanged(nameof(ComputerUseDetail));
@@ -165,11 +165,11 @@ public partial class MainWindowViewModel
         if (ComputerUseEnabled) DetectComputerUse();
         OnPropertyChanged(nameof(ComputerUseDetail));
         AddAction(saved
-                ? $"计算机操作：{ComputerUseText}（已写回 agents.json）"
-                : "计算机操作设置未写盘",
+                ? $"Computer use: {ComputerUseText} (written to agents.json)"
+                : "Computer use setting not saved",
             "setting", saved ? $"computerUse.enabled={ComputerUseEnabled}" : _agentsConfig.SaveFailureText);
         if (ComputerUseEnabled && _cuaInstall is null)
-            ShowToast("已开启，但没找到 DeepSeek Harness 桌面版安装：请在设置里指定路径");
+            ShowToast("Enabled, but no DeepSeek Harness desktop installation was found: set the path in Settings");
         RestartCuaRelays();
         RestartLiveAgent();
     }
@@ -184,8 +184,8 @@ public partial class MainWindowViewModel
         if (!saved)
             AddLog($"计算机操作同意方式未写盘：{_agentsConfig.SaveFailureText}", "setting");
         AddAction(saved
-                ? $"计算机操作授权方式：{ComputerUseConsentText}（已写回 agents.json）"
-                : "计算机操作授权方式未写盘",
+                ? $"Computer use authorization: {ComputerUseConsentText} (written to agents.json)"
+                : "Computer use authorization not saved",
             "setting", saved ? $"computerUse.consent={ComputerUseConsent}" : _agentsConfig.SaveFailureText);
         RestartCuaRelays();
         RestartLiveAgent();
@@ -197,7 +197,7 @@ public partial class MainWindowViewModel
     {
         DetectComputerUse();
         AddAction($"计算机操作检测：{ComputerUseDetail}", "setting", "computerUse.detect");
-        ShowToast(_cuaInstall is null ? "未检测到 dsh 桌面版 Computer Use" : "已找到 dsh 桌面版 Computer Use");
+        ShowToast(_cuaInstall is null ? "No dsh desktop computer use detected" : "Found dsh desktop computer use");
     }
 
     /// <summary>

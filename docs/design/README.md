@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-24。目录按状态划分，130 篇文档：待实现 1 篇、已完成 108 篇、废弃 21 篇。
+> 最后整理：2026-12-24。目录按状态划分，131 篇文档：待实现 1 篇、已完成 109 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 1 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 108 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 109 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -35,10 +35,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（108）
+## 3. 已完成（109）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-24-coax-ui-english.md` | 界面文案英文化：COAX 自身界面 chrome（标签 / 按钮 / 菜单 / 工具提示 / 占位符 / 空态 / 状态行 / 错误提示 / toast / 面板标题 / 设置项 / 对话框标题）全部改英文并统一术语；提示词、会话流正文、系统行、日志、MCP 工具描述与用户数据保持中文，设置过滤保留中文别名 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1540 / 0；新增 `UiEnglishGuardTests`（XAML 注释外无 CJK + 展示文案文件无 CJK）；mock `-Shot` 截图留证 |
 | `done/2026-12-24-session-identity-and-routing-refactor-todo.md` | 会话身份与路由重构：收敛会话身份单一来源（`SessionRuntime` 身份字段私有化，只经具名方法迁移）、路由规则单点定义（新增 `SessionRouting`，网络层与 VM 共用一条判定，`allowWhenUnbound` 区分两层）、载入流程显式化（`ReplayTranscriptAsync(targetSessionId)` + `CompactionPairing.Reset`）、渲染目标显式化（删除 `_renderTarget`），注入路径统一入口；P2-1~P2-3 留 BACKLOG §2.19 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1521 / 0；新增 `SessionRoutingTests` / `SessionIdentityTests` / `SessionConfigRoutingTests` / `SessionApplyRoutingTests`；`grep _renderTarget` 0 命中；§8 实施记录逐项列出落点 |
 | `done/2026-12-24-session-parity-followups-todo.md` | 会话流对标复核（ChatACP 踩坑点 15 条）：3 条真问题已修复（A1 auto-continue 读回合缓冲全文快照、A2 worker 多会话模式 / 配置项按 `sessionId` 分桶、A3 `interaction_resolved` 提到会话过滤之前），C1 子代理时间线按用户确认补齐并对齐 ChatACP 形态（主会话流只读链接行 → 工作台「旁观」只读会话），其余判为不成立或已对齐；盘符大写在 grok 1.0.116 上实测不成立 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1529 / 0；`AutoContinue_Decision_Uses_Full_Turn_Buffer` / `SessionConfigRoutingTests` / `B4dGrokSplitTests.InteractionResolved_Closes_Card_Even_For_Foreign_Session` / `SubagentTimelineTests`（6）/ `SubagentChildRoutingTests`（2）；A3 请求侧经 ChatACP 核对不做过滤；C1 的 mock `fold` 探针 `subagent.spectator ok=True` 与 `spectator.view` 见 §2.20 |
 | `done/2026-12-23-vulkan-render-backend-evaluation.md` | Vulkan 渲染后端评估（`COAX_RENDER=vulkan`）：9 个探针场景 75 项断言全绿、布局树/样式转储与 ANGLE 完全一致、截图 MAE 0.0029–0.0314；采样 CPU 持平、线程 48 vs 173、GPU 3D 峰值 7% vs 2–3%；私有提交峰值 542–564 MB vs 428–433 MB、共享显存 67 MB vs 5 MB；`image-attach` 3/3 次 143–396 ms GC 暂停（ANGLE 3–9 ms）；结论：保持 ANGLE 默认，Vulkan 保留实验开关 | 已完成（2026-12-23 归档）：PerfProbe Vulkan r1–r3 vs ANGLE v2–v3；探针 ui-surface 30/30、a11y 11/11、md-cards 5/5、wallpaper 2/2、visual 1/1、selection 2/2、diff-5k 14/14、panes 6/6、keys 4/4；chat-column / agent-terminals / source-control 两侧同为 exit=2（脚本或夹具问题）；未验真实回合与 RenderDoc Vulkan 抓帧 |

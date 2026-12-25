@@ -104,11 +104,11 @@ public sealed partial class InspectorViewModel : ObservableObject
     public bool HasInsEvents => WireLines.Count > 0;
 
     /// <summary>报文归档路径（nx `.ins-footer-filetext`）。</summary>
-    public string InsArchiveText => _host.WireLogPath ?? "未启用（未设 --wire-log 目录）";
+    public string InsArchiveText => _host.WireLogPath ?? "Not enabled (no --wire-log directory)";
 
     /// <summary>Inspector 头部状态胶囊的文案与状态键（nx `.ins-pill[data-state]`）。</summary>
     [ObservableProperty]
-    private string _insStateText = "未连接";
+    private string _insStateText = "Disconnected";
 
     [ObservableProperty]
     private string _insStateKey = "idle";
@@ -162,24 +162,24 @@ public sealed partial class InspectorViewModel : ObservableObject
         foreach (var runtime in _host.SessionRuntimes)
         {
             InsChannels.Add(MakeInsChannel(_host.ChannelIdFor(runtime),
-                "主会话 · " + Truncate(runtime.TrajectoryTitle, 18), "session", PrimaryInsSub(runtime),
+                "Session · " + Truncate(runtime.TrajectoryTitle, 18), "session", PrimaryInsSub(runtime),
                 runtime.Busy ? "running" : "done", false));
         }
         if (_host.SessionRuntimes.Count == 0)
         {
-            InsChannels.Add(MakeInsChannel(PrimaryChannelId, "主会话", "session", "agent 未启动", "done", false));
+            InsChannels.Add(MakeInsChannel(PrimaryChannelId, "Session", "session", "Agent not started", "done", false));
         }
         foreach (var worker in _host.ListWorkers())
         {
             InsChannels.Add(MakeInsChannel(WorkerPrefix + worker.WorkerId, worker.Label, "worker",
                 WorkerInsSub(worker), WorkerInsDotKey(worker), worker.PendingPermission));
         }
-        InsChannels.Add(MakeInsChannel(AppChannelId, "运行日志", "app",
-            "进程 / 主题 / 厂商通知", "done", false));
+        InsChannels.Add(MakeInsChannel(AppChannelId, "Runtime Log", "app",
+            "process / theme / vendor notices", "done", false));
         if (_host.RuntimeBuilt)
         {
-            InsChannels.Add(MakeInsChannel(AuditChannelId, "MCP 审计", "mcp",
-                "工具调用 · capability · 耗时", "done", false));
+            InsChannels.Add(MakeInsChannel(AuditChannelId, "MCP Audit", "mcp",
+                "tool calls · capability · latency", "done", false));
         }
 
         // 不自动选中（nx 侧没点条目时 `.ins-main` 显示 `.ins-empty`）。
@@ -252,19 +252,19 @@ public sealed partial class InspectorViewModel : ObservableObject
     private string PrimaryInsSub(SessionRuntime? runtime = null)
     {
         runtime ??= _host.ActiveSession;
-        if (runtime is null) return "agent 未启动";
-        var id = runtime.SessionId is { Length: > 0 } value ? Truncate(value, 26) : "无会话";
-        return (runtime.Busy ? "回合进行中 · " : "就绪 · ") + id;
+        if (runtime is null) return "Agent not started";
+        var id = runtime.SessionId is { Length: > 0 } value ? Truncate(value, 26) : "No session";
+        return (runtime.Busy ? "Turn running · " : "Ready · ") + id;
     }
 
     private string SessionInsText() =>
-        _host.ActiveSession?.SessionId is { Length: > 0 } id ? Truncate(id, 26) : "无会话";
+        _host.ActiveSession?.SessionId is { Length: > 0 } id ? Truncate(id, 26) : "No session";
 
     private static string WorkerInsSub(WorkerListItem worker)
     {
         var text = worker.Duty + " · " + worker.Status;
-        if (worker.Busy) text += " · 忙";
-        if (!worker.CanWrite) text += " · 只读";
+        if (worker.Busy) text += " · busy";
+        if (!worker.CanWrite) text += " · read-only";
         return text;
     }
 
@@ -287,8 +287,8 @@ public sealed partial class InspectorViewModel : ObservableObject
         var hasError = InsChannels.Any(c => c.DotKey == "err");
         var busy = InsChannels.Any(c => c.DotKey is "running" or "starting");
         InsStateKey = hasError ? "error" : busy ? "running" : "ok";
-        InsStateText = hasError ? "有错误" : busy ? "运行中" : "就绪";
-        InsCountsText = $"{InsChannels.Count} 通道 · {total} 条报文";
+        InsStateText = hasError ? "Error" : busy ? "Running" : "Ready";
+        InsCountsText = $"{InsChannels.Count} channels · {total} frames";
         OnPropertyChanged(nameof(InsArchiveText));
     }
 
@@ -320,16 +320,16 @@ public sealed partial class InspectorViewModel : ObservableObject
         InsRunName = channel.Title;
         InsRunMeta = channel.Kind switch
         {
-            "session" => "ACP 主会话 · " + channel.Sub,
+            "session" => "ACP session · " + channel.Sub,
             "worker" => "worker · " + channel.Sub,
-            "mcp" => "MCP 工具面审计 · " + channel.Sub,
-            _ => "应用诊断 · " + channel.Sub,
+            "mcp" => "MCP tool audit · " + channel.Sub,
+            _ => "App diagnostics · " + channel.Sub,
         };
-        InsKv.Add(new InsKvRow("通道", channel.Kind));
-        InsKv.Add(new InsKvRow("报文", $"{list.Count} 条（上行 {up} · 下行 {list.Count - up}）"));
-        InsKv.Add(new InsKvRow("错误", err.ToString()));
-        if (channel.Kind != "app") InsKv.Add(new InsKvRow("会话", channel.Kind == "session" ? channel.Sub : SessionInsText()));
-        InsKv.Add(new InsKvRow("归档", InsArchiveText));
+        InsKv.Add(new InsKvRow("Channel", channel.Kind));
+        InsKv.Add(new InsKvRow("Frames", $"{list.Count} (up {up} · down {list.Count - up})"));
+        InsKv.Add(new InsKvRow("Errors", err.ToString()));
+        if (channel.Kind != "app") InsKv.Add(new InsKvRow("Session", channel.Kind == "session" ? channel.Sub : SessionInsText()));
+        InsKv.Add(new InsKvRow("Archive", InsArchiveText));
         RefreshInsSteps();
         RefreshInsHeader();
         NotifyInsTimeline();
@@ -347,7 +347,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         InsSteps.Clear();
         if (SelectedInsChannel is not { } channel) return;
         if (!_insByChannel.TryGetValue(channel.Id, out var list) || list.Count == 0) return;
-        foreach (var group in list.GroupBy(l => l.IsError ? "错误" : MethodFamily(l.Method))
+        foreach (var group in list.GroupBy(l => l.IsError ? "Errors" : MethodFamily(l.Method))
                                   .OrderByDescending(g => g.Count())
                                   .Take(8))
         {
@@ -358,9 +358,9 @@ public sealed partial class InspectorViewModel : ObservableObject
 
     private static string MethodFamily(string method) => method switch
     {
-        "" => "诊断",
-        "result/error" => "应答",
-        "notification" => "通知",
+        "" => "Diagnostic",
+        "result/error" => "Response",
+        "notification" => "Notification",
         _ => method,
     };
 
@@ -423,7 +423,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         var reason = entry.Reason is { Length: > 0 } value ? " · " + value : "";
         Append(new WireLine(AuditChannelId, NowClock(), entry.Outcome, entry.Tool,
             $"{entry.Caller} · {entry.Server}/{entry.Tool} · {entry.Outcome}{reason}" +
-            $" · {entry.ElapsedMs}ms · {entry.ArgKeys.Count} 键/{entry.ArgChars} 字符")
+            $" · {entry.ElapsedMs}ms · {entry.ArgKeys.Count} keys/{entry.ArgChars} chars")
         {
             IsError = entry.Outcome is "denied" or "error" or "exception",
         });
@@ -441,7 +441,7 @@ public sealed partial class InspectorViewModel : ObservableObject
     private void RefreshInspector()
     {
         RefreshChannels();
-        InsFooterNote = $"已刷新：{InsChannels.Count} 个通道 · {_insByChannel.Values.Sum(v => v.Count)} 条报文";
+        InsFooterNote = $"Refreshed: {InsChannels.Count} channels · {_insByChannel.Values.Sum(v => v.Count)} frames";
     }
 
     [RelayCommand]
@@ -451,7 +451,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         if (_insByChannel.TryGetValue(channel.Id, out var list)) list.Clear();
         channel.Count = 0;
         RebuildInsDetail();
-        InsFooterNote = "已清空该通道的报文";
+        InsFooterNote = "Cleared the frames of this channel";
     }
 
     [RelayCommand]
@@ -461,13 +461,13 @@ public sealed partial class InspectorViewModel : ObservableObject
         var list = _insByChannel.TryGetValue(channel.Id, out var cached) ? cached : [];
         if (list.Count == 0)
         {
-            InsFooterNote = "该通道还没有报文";
+            InsFooterNote = "This channel has no frames yet";
             return;
         }
         _host.CopyText(string.Join(Environment.NewLine,
             list.Select(l => $"{l.Time}\t{l.Badge}\t{l.Method}\t{l.Msg}")));
-        _host.ShowToast("报文已复制到剪贴板");
-        InsFooterNote = $"已复制 {list.Count} 条报文";
+        _host.ShowToast("Frames copied to clipboard");
+        InsFooterNote = $"Copied {list.Count} frames";
     }
 
     [RelayCommand]
@@ -475,17 +475,17 @@ public sealed partial class InspectorViewModel : ObservableObject
     {
         if (_host.WireLogPath is not { Length: > 0 } path)
         {
-            InsFooterNote = "未启用归档（启动时未设 --wire-log 目录）";
+            InsFooterNote = "Archive is not enabled (no --wire-log directory at startup)";
             return;
         }
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
-            InsFooterNote = "已交给系统默认程序打开归档";
+            InsFooterNote = "Opened the archive with the system default app";
         }
         catch (Exception ex)
         {
-            InsFooterNote = "打开归档失败：" + ex.Message;
+            InsFooterNote = "Failed to open archive: " + ex.Message;
         }
     }
 

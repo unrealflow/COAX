@@ -12,9 +12,9 @@
       <TextBlock Grid.Column="0" Classes="paneTitle" Text="{Binding StatusLine}"
                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}" VerticalAlignment="Center">
-        <Button x:Name="FtCollapseAll" Classes="miniBtn" Content="收起全部" ToolTip.Tip="收起所有目录"
+        <Button x:Name="FtCollapseAll" Classes="miniBtn" Content="Collapse All" ToolTip.Tip="Collapse all folders"
                 Command="{Binding CollapseAllCommand}" />
-        <Button x:Name="FtRefresh" Classes="iconBtn" ToolTip.Tip="刷新文件树与 Git 状态"
+        <Button x:Name="FtRefresh" Classes="iconBtn" ToolTip.Tip="Refresh file tree and Git status"
                 Command="{Binding RefreshCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
         </Button>
@@ -23,7 +23,7 @@
 
     <!-- 筛选框（VS Code explorer 的 filter）：输入即筛，清空回到展开树。 -->
     <TextBox x:Name="FtFilter" DockPanel.Dock="Top" Classes="ftFilter" Margin="0,0,0,4"
-             Text="{Binding Filter, Mode=TwoWay}" PlaceholderText="筛选文件（文件名 / 相对路径）" />
+             Text="{Binding Filter, Mode=TwoWay}" PlaceholderText="Filter files (name / relative path)" />
 
     <!-- Breadcrumb (VS Code explorer style): root → selected node chain, click to navigate. -->
     <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding Crumbs}" Margin="0,0,0,4">
@@ -51,18 +51,18 @@
                每行各带一套 ContextMenu 会让上千个 MenuItem/Separator 常驻堆里。 -->
           <ItemsControl.ContextMenu>
             <ContextMenu>
-              <MenuItem Header="新建文件" Command="{Binding ContextRow.MenuNewFileCommand}" />
-              <MenuItem Header="新建文件夹" Command="{Binding ContextRow.MenuNewFolderCommand}" />
+              <MenuItem Header="New File" Command="{Binding ContextRow.MenuNewFileCommand}" />
+              <MenuItem Header="New Folder" Command="{Binding ContextRow.MenuNewFolderCommand}" />
               <Separator />
-              <MenuItem Header="重命名" Command="{Binding ContextRow.MenuRenameCommand}" />
-              <MenuItem Header="删除到回收站" Command="{Binding ContextRow.MenuDeleteCommand}" />
+              <MenuItem Header="Rename" Command="{Binding ContextRow.MenuRenameCommand}" />
+              <MenuItem Header="Move to Recycle Bin" Command="{Binding ContextRow.MenuDeleteCommand}" />
               <Separator />
-              <MenuItem Header="添加到对话" Command="{Binding ContextRow.MenuAddToChatCommand}"
-                        ToolTip.Tip="把该路径作为 @引用插进输入卡（不发送）" />
+              <MenuItem Header="Add to Chat" Command="{Binding ContextRow.MenuAddToChatCommand}"
+                        ToolTip.Tip="Insert this path into the composer as an @reference (without sending)" />
               <Separator />
-              <MenuItem Header="复制路径" Command="{Binding ContextRow.MenuCopyPathCommand}" />
-              <MenuItem Header="复制相对路径" Command="{Binding ContextRow.MenuCopyRelCommand}" />
-              <MenuItem Header="在资源管理器中显示" Command="{Binding ContextRow.MenuExplorerCommand}" />
+              <MenuItem Header="Copy Path" Command="{Binding ContextRow.MenuCopyPathCommand}" />
+              <MenuItem Header="Copy Relative Path" Command="{Binding ContextRow.MenuCopyRelCommand}" />
+              <MenuItem Header="Reveal in Explorer" Command="{Binding ContextRow.MenuExplorerCommand}" />
             </ContextMenu>
           </ItemsControl.ContextMenu>
           <ItemsControl.ItemsPanel>
@@ -126,9 +126,9 @@
         </ItemsControl>
 
         <StackPanel IsVisible="{Binding !Loaded}" Spacing="{StaticResource CoaxSpaceSm}" Margin="0,10,0,0">
-          <TextBlock Classes="fieldDesc" Text="还没有加载这个工作区的文件" />
-          <TextBlock Classes="fieldDesc" Text="点下面的按钮读取文件列表。" />
-          <Button Classes="miniBtn" Content="加载文件" Command="{Binding RefreshCommand}" />
+          <TextBlock Classes="fieldDesc" Text="Files in this workspace are not loaded yet" />
+          <TextBlock Classes="fieldDesc" Text="Use the button below to load the file list." />
+          <Button Classes="miniBtn" Content="Load Files" Command="{Binding RefreshCommand}" />
         </StackPanel>
       </Panel>
     </ScrollViewer>

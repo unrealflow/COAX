@@ -110,7 +110,7 @@ public sealed class ComposerViewModelTests
             await composer.AddImageAttachmentAsync(path);
             Assert.Single(composer.PendingImages);
             Assert.True(composer.HasPendingImages);
-            Assert.Equal("1 张图片", composer.ImageCountText);
+            Assert.Equal("1 image", composer.ImageCountText);
             Assert.True(composer.CanSend);
 
             composer.RemoveImageCommand.Execute(composer.PendingImages[0]);
@@ -210,7 +210,7 @@ public sealed class ComposerViewModelTests
         Assert.Contains("请处理以下 diff 行内评论（涉及 2 个文件）", composer.InputText);
         Assert.Contains("@src/a.cs", composer.InputText);
         Assert.Contains("@src/b.cs", composer.InputText);
-        Assert.Contains("第 3 行：这里要判空", composer.InputText);
+        Assert.Contains("Line 3：这里要判空", composer.InputText);
         Assert.StartsWith("先看下 diff\n\n请处理", composer.InputText);
     }
 

@@ -33,10 +33,10 @@ public sealed record ReviewLoopState(
         : Goal?.Status switch
         {
             ReviewGoalStatus.Active => HasCarrier ? "复核目标：等待下一回合交付" : "复核目标：当前没有 reviewer 载体",
-            ReviewGoalStatus.Paused => "复核目标已暂停",
-            ReviewGoalStatus.Done => "复核通过",
-            ReviewGoalStatus.Cancelled => "复核目标已取消",
-            _ => "未设置复核目标",
+            ReviewGoalStatus.Paused => "Review goal paused",
+            ReviewGoalStatus.Done => "Review passed",
+            ReviewGoalStatus.Cancelled => "Review goal cancelled",
+            _ => "No review goal set",
         };
 }
 

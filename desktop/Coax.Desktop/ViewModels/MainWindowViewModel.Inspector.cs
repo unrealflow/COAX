@@ -119,7 +119,7 @@ public partial class MainWindowViewModel
         if (SelectedWorkflow is null) return;
         // workflow 会拉起 agent：先确保宿主工具桥 / MCP 已在本工作区绑好端口。
         EnsureServicesStarted();
-        WorkflowStatusText = "运行中…";
+        WorkflowStatusText = "Running…";
         // 还没建过活动槽（用户没点过脚本）时先 Select：run_workflow 按 workflowId 命中库内脚本，
         // 脚本文件引用（`storage:stem`）会落到 preset 分支而找不到。
         var engineId = SelectedWorkflow.EngineId;
@@ -131,7 +131,7 @@ public partial class MainWindowViewModel
             }
             catch (Exception ex)
             {
-                WorkflowStatusText = "选中失败：" + ex.Message;
+                WorkflowStatusText = "Select failed: " + ex.Message;
                 AddLog($"workflow {SelectedWorkflow.Id} 选中失败：{ex.Message}", "workflow");
                 return;
             }
@@ -141,12 +141,12 @@ public partial class MainWindowViewModel
             }
         }
         var id = string.IsNullOrEmpty(engineId) ? SelectedWorkflow.Id : engineId!;
-        WorkflowStatusText = "运行中…";
+        WorkflowStatusText = "Running…";
         var result = await _workflows.RunAsync(id, string.IsNullOrWhiteSpace(WorkflowInput) ? null : WorkflowInput, false);
         WorkflowStatusText = result["error"] is not null
-            ? "失败：" + (Json.StrOf(result, "message") ?? "未知")
-            : $"状态={Json.StrOf(result, "status")} · 报告={Json.StrOf(result, "reportPath") ?? "-"}";
-        AddAction($"workflow {id} {WorkflowStatusText}", "workflow", $"workflow {id} 已运行");
+            ? "Failed: " + (Json.StrOf(result, "message") ?? "unknown")
+            : $"status={Json.StrOf(result, "status")} · report={Json.StrOf(result, "reportPath") ?? "-"}";
+        AddAction($"workflow {id} {WorkflowStatusText}", "workflow", $"workflow {id} started");
         RefreshWorkflows();
     }
 
@@ -155,7 +155,7 @@ public partial class MainWindowViewModel
     {
         if (SelectedWorkflow is null) return;
         var result = await _workflows.WaitAsync(SelectedWorkflow.Id, 30_000);
-        WorkflowStatusText = $"状态={Json.StrOf(result, "status")}";
+        WorkflowStatusText = $"status={Json.StrOf(result, "status")}";
         RefreshWorkflows();
     }
 
@@ -164,8 +164,8 @@ public partial class MainWindowViewModel
     {
         if (SelectedWorkflow is null) return;
         _workflows.Stop(SelectedWorkflow.Id);
-        WorkflowStatusText = "已请求停止";
-        AddAction($"workflow {SelectedWorkflow.Id} 已停止", "workflow", "workflow 已请求停止");
+        WorkflowStatusText = "Stop requested";
+        AddAction($"workflow {SelectedWorkflow.Id} 已停止", "workflow", "Workflow stop requested");
         RefreshWorkflows();
     }
 
@@ -178,10 +178,10 @@ public partial class MainWindowViewModel
         var result = _workflows.UpdateScript(SelectedWorkflow.Id, WorkflowScriptText);
         var diag = result.Diagnostics;
         var saveText = diag is null
-            ? $"workflow {SelectedWorkflow.Id} 脚本已保存"
-            : $"workflow {SelectedWorkflow.Id} 脚本已保存 · 校验={(diag.Ok ? "通过" : "失败：" + diag.Error)}";
+            ? $"workflow {SelectedWorkflow.Id} script saved"
+            : $"workflow {SelectedWorkflow.Id} script saved · validation={(diag.Ok ? "passed" : "failed: " + diag.Error)}";
         AddAction(saveText, "workflow",
-            diag is null ? "脚本已保存" : diag.Ok ? "脚本已保存 · 校验通过" : "脚本已保存 · 校验失败");
+            diag is null ? "Script saved" : diag.Ok ? "Script saved · validation passed" : "Script saved · validation failed");
         RefreshWorkflows();
     }
 
@@ -199,7 +199,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            WorkflowStatusText = "选中失败：" + ex.Message;
+            WorkflowStatusText = "Select failed: " + ex.Message;
             return null;
         }
     }
@@ -211,16 +211,16 @@ public partial class MainWindowViewModel
     private void CreateWorkflow()
     {
         var name = WorkflowNameOrSelection();
-        if (name.Length == 0) { WorkflowStatusText = "请先填脚本名"; return; }
+        if (name.Length == 0) { WorkflowStatusText = "Enter a script name first"; return; }
         try
         {
             var result = _workflows.CreateIn(name, WorkflowStorageInput);
-            WorkflowStatusText = $"已新建 {name}（{result.Storage ?? WorkflowStorageInput}）";
-            AddAction($"workflow 新建 {name}", "workflow", "脚本已创建");
+            WorkflowStatusText = $"Created {name} ({result.Storage ?? WorkflowStorageInput})";
+            AddAction($"workflow 新建 {name}", "workflow", "Script created");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == name) ?? SelectedWorkflow;
         }
-        catch (Exception ex) { WorkflowStatusText = "新建失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Create failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -228,17 +228,17 @@ public partial class MainWindowViewModel
     {
         var path = WorkflowPathInput.Trim();
         if (path.Length == 0 && FilePicker is not null) path = await FilePicker() ?? "";
-        if (path.Length == 0) { WorkflowStatusText = "请先选择 .rhai 文件"; return; }
+        if (path.Length == 0) { WorkflowStatusText = "Choose a .rhai file first"; return; }
         try
         {
             var result = _workflows.Import(path);
-            WorkflowStatusText = $"已导入 {path}";
-            AddAction($"workflow 导入 {path}", "workflow", "脚本已导入库");
+            WorkflowStatusText = $"Imported {path}";
+            AddAction($"workflow 导入 {path}", "workflow", "Script imported");
             RefreshWorkflows();
             if (result.MetaName is { Length: > 0 } stem)
                 SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == stem) ?? SelectedWorkflow;
         }
-        catch (Exception ex) { WorkflowStatusText = "导入失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Import failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -249,10 +249,10 @@ public partial class MainWindowViewModel
         try
         {
             var path = _workflows.Export(id);
-            WorkflowStatusText = "已导出：" + path;
+            WorkflowStatusText = "Exported: " + path;
             AddLog($"workflow {SelectedWorkflow?.Name} 导出：{path}", "workflow");
         }
-        catch (Exception ex) { WorkflowStatusText = "导出失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Export failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -261,17 +261,17 @@ public partial class MainWindowViewModel
         var id = EnsureWorkflowEngineId();
         if (id is null) return;
         var name = WorkflowNameOrSelection();
-        if (name.Length == 0) { WorkflowStatusText = "请先填新脚本名"; return; }
+        if (name.Length == 0) { WorkflowStatusText = "Enter a new script name first"; return; }
         try
         {
             var result = _workflows.SaveAs(id, name);
-            WorkflowStatusText = $"已另存为 {name}";
-            AddAction($"workflow 另存为 {name}", "workflow", "脚本副本已建立");
+            WorkflowStatusText = $"Saved as {name}";
+            AddAction($"workflow 另存为 {name}", "workflow", "Script copy created");
             RefreshWorkflows();
             if (result.MetaName is { Length: > 0 } stem)
                 SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == stem) ?? SelectedWorkflow;
         }
-        catch (Exception ex) { WorkflowStatusText = "另存为失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Save as failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -281,16 +281,16 @@ public partial class MainWindowViewModel
         var id = EnsureWorkflowEngineId();
         if (row is null || id is null) return;
         var newName = WorkflowNameInput.Trim();
-        if (newName.Length == 0) { WorkflowStatusText = "请先填新脚本名"; return; }
+        if (newName.Length == 0) { WorkflowStatusText = "Enter a new script name first"; return; }
         try
         {
             _workflows.Rename(id, row.Name, newName);
-            WorkflowStatusText = $"已重命名 {row.Name} → {newName}";
-            AddAction($"workflow 重命名 {row.Name} → {newName}", "workflow", "脚本已重命名");
+            WorkflowStatusText = $"Renamed {row.Name} → {newName}";
+            AddAction($"workflow 重命名 {row.Name} → {newName}", "workflow", "Script renamed");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == newName) ?? SelectedWorkflow;
         }
-        catch (Exception ex) { WorkflowStatusText = "重命名失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Rename failed: " + ex.Message; }
     }
 
     /// <summary>在 workspace 与 global 两库之间移动（storage 值直接来自下拉）。</summary>
@@ -303,18 +303,18 @@ public partial class MainWindowViewModel
         var target = WorkflowStorageInput;
         if (string.Equals(row.Storage, target, StringComparison.OrdinalIgnoreCase))
         {
-            WorkflowStatusText = $"脚本已在 {target}";
+            WorkflowStatusText = $"Script is in {target}";
             return;
         }
         try
         {
             _workflows.MoveTo(id, target);
-            WorkflowStatusText = $"已移动到 {target}";
-            AddAction($"workflow {row.Name} 移动到 {target}", "workflow", "脚本已移动");
+            WorkflowStatusText = $"Moved to {target}";
+            AddAction($"workflow {row.Name} 移动到 {target}", "workflow", "Script moved");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == row.Name) ?? SelectedWorkflow;
         }
-        catch (Exception ex) { WorkflowStatusText = "移动失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Move failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -325,9 +325,9 @@ public partial class MainWindowViewModel
         try
         {
             var (path, shown) = _workflows.Reveal(id);
-            WorkflowStatusText = shown ? "已在资源管理器中定位：" + path : "脚本路径：" + path;
+            WorkflowStatusText = shown ? "Revealed in Explorer: " + path : "Script path: " + path;
         }
-        catch (Exception ex) { WorkflowStatusText = "定位失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Reveal failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -339,12 +339,12 @@ public partial class MainWindowViewModel
         try
         {
             _workflows.Delete(id);
-            WorkflowStatusText = $"已删除 {row.Name}";
-            AddAction($"workflow 删除 {row.Name}", "workflow", "脚本已从库移除");
+            WorkflowStatusText = $"Deleted {row.Name}";
+            AddAction($"workflow 删除 {row.Name}", "workflow", "Script removed from the library");
             SelectedWorkflow = null;
             RefreshWorkflows();
         }
-        catch (Exception ex) { WorkflowStatusText = "删除失败：" + ex.Message; }
+        catch (Exception ex) { WorkflowStatusText = "Delete failed: " + ex.Message; }
     }
 
     [RelayCommand]
@@ -359,13 +359,13 @@ public partial class MainWindowViewModel
     {
         var jobs = _automation.Jobs;
         var git = _agentsConfig.GetBool("workers", "enabled");
-        return $"cron 作业 {jobs.Count} 个（{jobs.Count(j => j.Enabled)} 启用） · " +
-               $"auto-continue={(AutoContinueEnabled ? "开" : "关")} · workers={(git == false ? "关" : "开")}";
+        return $"cron jobs: {jobs.Count} ({jobs.Count(j => j.Enabled)} enabled) · " +
+               $"auto-continue={(AutoContinueEnabled ? "on" : "off")} · workers={(git == false ? "off" : "on")}";
     }
 
     private void OnCronFired(CronJob job)
     {
-        AddAction($"cron 到点：{job.Id} → {Truncate(job.Prompt, 80)}", "automation", $"cron {job.Id} 到点");
+        AddAction($"cron 到点：{job.Id} → {Truncate(job.Prompt, 80)}", "automation", $"cron {job.Id} fired");
         // 提醒语义：输入框为空时填入提示词并标记该条已处理；已有草稿时保留草稿，
         // 提醒本身留在「自动化 → cron 提醒」列表里逐条可见。
         var row = _state.AutomationPanel.Reminders.LastOrDefault(r => r.JobId == job.Id && !r.Applied);
@@ -379,16 +379,16 @@ public partial class MainWindowViewModel
         }
         else
         {
-            ShowToast($"cron 到点：{job.Id}（草稿已保留，提醒已记入自动化面板）");
+            ShowToast($"cron fired: {job.Id} (draft kept; reminder recorded in Automation)");
         }
     }
 
     /// <summary>worker 回合完成：通知注入回 primary（对齐 ChatACP 的 notify 注入语义）。</summary>
     private void OnWorkerCompleted(ChatACP.WorkerServer.Core.Workers.WorkerCompletionNotice notice)
     {
-        var summary = notice.Ok ? "完成" : "失败";
+        var summary = notice.Ok ? "Completed" : "Failed";
         AddAction($"worker {notice.WorkerId}（{notice.Duty}）{summary}" +
-                  (notice.WrittenFiles.Count > 0 ? $" · 写入 {notice.WrittenFiles.Count} 文件" : "") +
+                  (notice.WrittenFiles.Count > 0 ? $" · {notice.WrittenFiles.Count} files written" : "") +
                   (string.IsNullOrWhiteSpace(notice.AssistantText) ? "" : "\n" + Truncate(notice.AssistantText, 1200)),
             "worker", $"worker {notice.WorkerId}（{notice.Duty}）{summary}");
         RefreshWorkers();

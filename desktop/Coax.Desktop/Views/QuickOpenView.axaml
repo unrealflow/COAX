@@ -46,7 +46,7 @@
   <Border Classes="quickCard" Width="640" MaxHeight="500">
     <DockPanel>
       <TextBox DockPanel.Dock="Top" x:Name="SearchBox" AutomationProperties.AutomationId="QuickOpenSearch" Classes="quickInput"
-               Text="{Binding Query}" PlaceholderText="按文件名搜索（Ctrl+P）" />
+               Text="{Binding Query}" PlaceholderText="Search by file name (Ctrl+P)" />
       <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusText}" FontSize="{DynamicResource CoaxFsThoughtMeta}"
                  Foreground="{DynamicResource CoaxMuted}" Margin="2,7,0,0" />
       <Panel Margin="0,8,0,0">
@@ -67,7 +67,7 @@
                 </StackPanel>
                 <Border Grid.Column="2" IsVisible="{Binding Recent}" Background="{DynamicResource CoaxFg07}"
                         CornerRadius="{StaticResource CoaxRadiusPill}" Padding="6,1" VerticalAlignment="Center">
-                  <TextBlock Text="最近" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxLink}" />
+                  <TextBlock Text="Recent" FontSize="{DynamicResource CoaxFsBadge}" Foreground="{DynamicResource CoaxLink}" />
                 </Border>
               </Grid>
             </DataTemplate>

@@ -8,27 +8,27 @@
   <DockPanel>
     <!-- 顶栏 -->
     <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,4">
-      <TextBlock Grid.Column="0" Classes="paneTitle" Text="终端" VerticalAlignment="Center" />
+      <TextBlock Grid.Column="0" Classes="paneTitle" Text="Terminal" VerticalAlignment="Center" />
       <TextBlock Grid.Column="1" Classes="terminalStatus" Text="{Binding StatusText}"
                  Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
       <TextBlock Grid.Column="2" Classes="fieldDesc" VerticalAlignment="Center" Margin="10,0,8,0"
-                 Text="拖选复制 · Ctrl+C 中断/复制 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+L 清屏 · Ctrl+Shift+F 搜索" />
+                 Text="Drag to copy · Ctrl+C to interrupt or copy · Ctrl+Shift+C/V to copy and paste · Ctrl+L to clear · Ctrl+Shift+F to search" />
       <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
-        <Button Classes="iconBtn" ToolTip.Tip="最近命令（OSC 133 历史；点击写入不执行）" Click="OnShowRecentCommands">
+        <Button Classes="iconBtn" ToolTip.Tip="Recent commands (OSC 133 history; click to insert without running)" Click="OnShowRecentCommands">
           <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="在输出中搜索（Ctrl+Shift+F）" Click="OnToggleSearch">
+        <Button Classes="iconBtn" ToolTip.Tip="Search output (Ctrl+Shift+F)" Click="OnToggleSearch">
           <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="复制选中（无选中时复制全部输出）"
+        <Button Classes="iconBtn" ToolTip.Tip="Copy selection (copies all output when nothing is selected)"
                 Click="OnCopySelection">
           <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="清屏（Ctrl+L）"
+        <Button Classes="iconBtn" ToolTip.Tip="Clear screen (Ctrl+L)"
                 Command="{Binding ClearCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconEraser}" />
         </Button>
-        <Button Classes="iconBtn" ToolTip.Tip="重启终端进程"
+        <Button Classes="iconBtn" ToolTip.Tip="Restart terminal process"
                 Command="{Binding RestartCommand}">
           <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
         </Button>
@@ -41,22 +41,22 @@
           ColumnDefinitions="*,Auto,Auto,Auto,Auto"
           ColumnSpacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,6" IsVisible="False">
       <TextBox Grid.Row="0" Grid.Column="0" x:Name="TermSearchBox" Classes="ftFilter"
-               Text="{Binding SearchText, Mode=TwoWay}" PlaceholderText="在终端输出中搜索（含回滚历史）"
+               Text="{Binding SearchText, Mode=TwoWay}" PlaceholderText="Search terminal output (includes scrollback)"
                KeyDown="OnSearchKeyDown" />
       <TextBlock Grid.Row="0" Grid.Column="1" Classes="fieldDesc" VerticalAlignment="Center"
-                 Text="{Binding MatchCount, StringFormat='命中 {0} 行'}" />
-      <Button Grid.Row="0" Grid.Column="2" Classes="miniBtn" Content="上一个" Click="OnSearchPrev" />
-      <Button Grid.Row="0" Grid.Column="3" Classes="miniBtn" Content="下一个" Click="OnSearchNext" />
-      <Button Grid.Row="0" Grid.Column="4" Classes="iconBtn" ToolTip.Tip="关闭搜索" Click="OnToggleSearch">
+                 Text="{Binding MatchCount, StringFormat='{}{0} matching lines'}" />
+      <Button Grid.Row="0" Grid.Column="2" Classes="miniBtn" Content="Previous" Click="OnSearchPrev" />
+      <Button Grid.Row="0" Grid.Column="3" Classes="miniBtn" Content="Next" Click="OnSearchNext" />
+      <Button Grid.Row="0" Grid.Column="4" Classes="iconBtn" ToolTip.Tip="Close search" Click="OnToggleSearch">
         <ctl:CoaxIcon Data="{StaticResource IconX}" />
       </Button>
       <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="5" Orientation="Horizontal"
                   Spacing="{StaticResource CoaxSpaceMd}" Margin="0,4,0,0">
-        <CheckBox Classes="popCheck" Content="Aa" ToolTip.Tip="区分大小写"
+        <CheckBox Classes="popCheck" Content="Aa" ToolTip.Tip="Match case"
                   IsChecked="{Binding SearchCaseSensitive, Mode=TwoWay}" />
-        <CheckBox Classes="popCheck" Content="整词" ToolTip.Tip="只匹配完整单词"
+        <CheckBox Classes="popCheck" Content="Whole word" ToolTip.Tip="Match whole words only"
                   IsChecked="{Binding SearchWholeWord, Mode=TwoWay}" />
-        <CheckBox Classes="popCheck" Content=".*" ToolTip.Tip="正则表达式"
+        <CheckBox Classes="popCheck" Content=".*" ToolTip.Tip="Regular expression"
                   IsChecked="{Binding SearchRegex, Mode=TwoWay}" />
         <TextBlock Classes="fieldDesc" VerticalAlignment="Center" Text="{Binding SearchSummary}" />
       </StackPanel>
@@ -70,8 +70,8 @@
       <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
         <TextBlock x:Name="TermPasteText" Grid.Column="0" Classes="fieldDesc"
                    VerticalAlignment="Center" TextWrapping="Wrap" />
-        <Button Grid.Column="1" Classes="miniBtn" Content="粘贴" Click="OnPasteConfirm" />
-        <Button Grid.Column="2" Classes="miniBtn" Content="取消" Click="OnPasteCancel" />
+        <Button Grid.Column="1" Classes="miniBtn" Content="Paste" Click="OnPasteConfirm" />
+        <Button Grid.Column="2" Classes="miniBtn" Content="Cancel" Click="OnPasteCancel" />
       </Grid>
     </Border>
 
@@ -83,9 +83,9 @@
       <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
         <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" Text="{Binding FailedCommandSummary}" />
-        <Button Grid.Column="1" x:Name="TermQuickFixExplain" Classes="miniBtn" Content="解释" Click="OnQuickFixExplain" />
-        <Button Grid.Column="2" x:Name="TermQuickFixFix" Classes="miniBtn" Content="修复" Click="OnQuickFixFix" />
-        <Button Grid.Column="3" x:Name="TermQuickFixClose" Classes="iconBtn" ToolTip.Tip="关闭失败提示" Click="OnQuickFixDismiss">
+        <Button Grid.Column="1" x:Name="TermQuickFixExplain" Classes="miniBtn" Content="Explain" Click="OnQuickFixExplain" />
+        <Button Grid.Column="2" x:Name="TermQuickFixFix" Classes="miniBtn" Content="Fix" Click="OnQuickFixFix" />
+        <Button Grid.Column="3" x:Name="TermQuickFixClose" Classes="iconBtn" ToolTip.Tip="Dismiss failure" Click="OnQuickFixDismiss">
           <ctl:CoaxIcon Data="{StaticResource IconX}" />
         </Button>
       </Grid>
@@ -95,21 +95,21 @@
     <Border Classes="terminalBody" x:Name="TermBody" PointerPressed="OnTermBodyPressed">
       <Panel>
         <!-- 空态：与文件树「文件树未加载」同一句式与灰阶（fieldDesc、居中）。 -->
-        <TextBlock Classes="fieldDesc" Text="终端未启动" IsVisible="{Binding !HasOutput}"
+        <TextBlock Classes="fieldDesc" Text="Terminal not started" IsVisible="{Binding !HasOutput}"
                    HorizontalAlignment="Center" VerticalAlignment="Center" />
         <ScrollViewer x:Name="TermScroller" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Padding="4">
           <ScrollViewer.ContextMenu>
             <ContextMenu>
-              <MenuItem Header="复制" InputGesture="Ctrl+Shift+C" Click="OnCopySelection" />
-              <MenuItem Header="复制为 HTML" Click="OnCopyHtml" />
-              <MenuItem Header="粘贴" InputGesture="Ctrl+V" Click="OnPasteMenu" />
-              <MenuItem Header="全选" Click="OnSelectAllMenu" />
+              <MenuItem Header="Copy" InputGesture="Ctrl+Shift+C" Click="OnCopySelection" />
+              <MenuItem Header="Copy as HTML" Click="OnCopyHtml" />
+              <MenuItem Header="Paste" InputGesture="Ctrl+V" Click="OnPasteMenu" />
+              <MenuItem Header="Select All" Click="OnSelectAllMenu" />
               <Separator />
-              <MenuItem Header="查找…" InputGesture="Ctrl+Shift+F" Click="OnToggleSearch" />
-              <MenuItem Header="清屏" InputGesture="Ctrl+L" Command="{Binding ClearCommand}" />
-              <MenuItem Header="重启终端" Command="{Binding RestartCommand}" />
-              <MenuItem Header="结束进程" InputGesture="Ctrl+Shift+K" Command="{Binding KillCommand}" />
+              <MenuItem Header="Find…" InputGesture="Ctrl+Shift+F" Click="OnToggleSearch" />
+              <MenuItem Header="Clear Screen" InputGesture="Ctrl+L" Command="{Binding ClearCommand}" />
+              <MenuItem Header="Restart Terminal" Command="{Binding RestartCommand}" />
+              <MenuItem Header="Kill Process" InputGesture="Ctrl+Shift+K" Command="{Binding KillCommand}" />
             </ContextMenu>
           </ScrollViewer.ContextMenu>
           <ItemsControl x:Name="TermItems" ItemsSource="{Binding Lines}">

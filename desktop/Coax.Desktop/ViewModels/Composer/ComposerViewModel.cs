@@ -245,7 +245,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     public bool CanSend => !string.IsNullOrWhiteSpace(InputText) || PendingImages.Count > 0;
 
     /// <summary>发送键提示：busy 时语义变为「排队」（dsh 排队消息 / ChatACP dequeueSend 行为）。</summary>
-    public string SendTip => _host.IsBusy ? "排队（当前回合结束后自动发送）" : "发送（Enter；Shift+Enter 换行）";
+    public string SendTip => _host.IsBusy ? "Queued (sends automatically after this turn)" : "Send (Enter; Shift+Enter for a new line)";
 
     /// <summary>草稿是否非空（nx `:has(.composer-input:not(:placeholder-shown))`）：发送键据此描 accent 环。</summary>
     public bool HasDraft => !string.IsNullOrWhiteSpace(InputText);
@@ -324,8 +324,8 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>推理强度下拉的提示：Super 走 Anthropic thinking budget，ACP 会话走 configOption。</summary>
     public string EffortTip => _host.IsSuperSurface
-        ? "推理强度（Super agent · Anthropic thinking budget，下一轮生效）"
-        : "推理强度（ACP session/set_config_option: reasoning_effort）";
+        ? "Reasoning effort (Super agent · Anthropic thinking budget, applies to the next turn)"
+        : "Reasoning effort (ACP session/set_config_option: reasoning_effort)";
 
     /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
     public bool HasComposerFoldedConfig => ComposerFoldModel || ComposerFoldEffort;
@@ -393,12 +393,12 @@ public sealed partial class ComposerViewModel : ObservableObject
                 if (!ReferenceEquals(runtime, _host.ActiveSession)) return;
                 _host.SetModelText(modelName);
                 SyncModelMeta();
-                _host.ShowToast($"模型已切换为 {modelName}");
+                _host.ShowToast($"Model switched to {modelName}");
             });
         }
         catch (Exception ex)
         {
-            _host.Post(() => _host.ShowToast("模型切换失败：" + ex.Message));
+            _host.Post(() => _host.ShowToast("Model switch failed: " + ex.Message));
         }
     }
 
@@ -583,17 +583,17 @@ public sealed partial class ComposerViewModel : ObservableObject
             try
             {
                 if (!SuperagentPolicy.SaveEffort(superEffortId))
-                    _host.ShowToast("Super agent 推理强度配置未写盘：agents.json 写入失败");
+                    _host.ShowToast("Super agent reasoning effort not saved: failed to write agents.json");
             }
             catch (Exception ex)
             {
-                _host.ShowToast("Super agent 推理强度保存失败：" + ex.Message);
+                _host.ShowToast("Failed to save Super agent reasoning effort: " + ex.Message);
                 SyncModelMeta();
                 return;
             }
             _effortId = superEffortId;
             if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superEffortId;
-            _host.ShowToast($"Super agent 推理强度已切换为 {label}（下一轮生效）");
+            _host.ShowToast($"Super agent reasoning effort set to {label} (applies to the next turn)");
             return;
         }
         var runtime = _host.ActiveSession;
@@ -612,14 +612,14 @@ public sealed partial class ComposerViewModel : ObservableObject
             {
                 if (!ReferenceEquals(runtime, _host.ActiveSession)) return;
                 _effortId = effortId;
-                _host.ShowToast($"推理强度已切换为 {label}");
+                _host.ShowToast($"Reasoning effort set to {label}");
             });
         }
         catch (Exception ex)
         {
             _host.Post(() =>
             {
-                _host.ShowToast("推理强度切换失败：" + ex.Message);
+                _host.ShowToast("Reasoning effort switch failed: " + ex.Message);
                 if (ReferenceEquals(runtime, _host.ActiveSession)) SyncModelMeta();
             });
         }
@@ -635,7 +635,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (FilePicker is null)
         {
-            _host.ShowToast("当前环境没有文件选择器");
+            _host.ShowToast("No file picker available in this environment");
             return;
         }
         try
@@ -645,7 +645,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _host.ShowToast("选择附件失败：" + ex.Message);
+            _host.ShowToast("Failed to choose an attachment: " + ex.Message);
         }
     }
 
@@ -666,7 +666,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     public bool HasPendingImages => PendingImages.Count > 0;
 
-    public string ImageCountText => PendingImages.Count == 0 ? "" : $"{PendingImages.Count} 张图片";
+    public string ImageCountText => PendingImages.Count == 0 ? "" : $"{(PendingImages.Count == 1 ? "1 image" : PendingImages.Count + " images")}";
 
     /// <summary>命令行/取证口：直接把图片加进待发送队列（不等读盘完成，队列在后台线程补齐）。</summary>
     public void AddImageAttachment(string path) => _ = AddImageAttachmentAsync(path);
@@ -683,11 +683,11 @@ public sealed partial class ComposerViewModel : ObservableObject
         try
         {
             var mime = ImageMimeOf(path);
-            if (mime is null) { _host.AddLog($"不支持的图片格式：{path}", "attach"); return; }
+            if (mime is null) { _host.AddLog($"Unsupported image type: {path}", "attach"); return; }
             var info = new FileInfo(path);
-            if (!info.Exists) { _host.AddLog($"图片不存在：{path}", "attach"); return; }
-            if (info.Length > MaxImageBytes) { _host.AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return; }
-            if (target.Count >= MaxImages) { _host.AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
+            if (!info.Exists) { _host.AddLog($"Image not found: {path}", "attach"); return; }
+            if (info.Length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return; }
+            if (target.Count >= MaxImages) { _host.AddLog($"Up to {MaxImages} images", "attach"); return; }
             var (bytes, base64, scaledWidth, scaledHeight, scaled) = await Task.Run(() =>
             {
                 var raw = File.ReadAllBytes(path);
@@ -706,7 +706,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             }).ConfigureAwait(true);
             // 并发边界：多个附加请求都能在 await 前通过上面的计数检查，回到 UI 线程后
             // 必须按目标队列再判一次，否则并发附加（连续粘贴/拖入 9 张）会突破上限。
-            if (target.Count >= MaxImages) { _host.AddLog($"最多 {MaxImages} 张图片", "attach"); return; }
+            if (target.Count >= MaxImages) { _host.AddLog($"Up to {MaxImages} images", "attach"); return; }
             var attachment = new ImageAttachment(path, mime, base64, bytes.LongLength)
             {
                 PixelWidth = scaledWidth,
@@ -723,7 +723,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _host.AddLog("附加图片失败：" + ex.Message, "attach");
+            _host.AddLog("Failed to attach image: " + ex.Message, "attach");
         }
     }
 
@@ -734,10 +734,10 @@ public sealed partial class ComposerViewModel : ObservableObject
     internal ImageAttachment? BuildImageAttachment(string path)
     {
         var mime = ImageMimeOf(path);
-        if (mime is null) { _host.AddLog($"不支持的图片格式：{path}", "attach"); return null; }
+        if (mime is null) { _host.AddLog($"Unsupported image type: {path}", "attach"); return null; }
         var info = new FileInfo(path);
-        if (!info.Exists) { _host.AddLog($"图片不存在：{path}", "attach"); return null; }
-        if (info.Length > MaxImageBytes) { _host.AddLog($"图片超过 10 MB，未附加：{path}", "attach"); return null; }
+        if (!info.Exists) { _host.AddLog($"Image not found: {path}", "attach"); return null; }
+        if (info.Length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return null; }
         var raw = File.ReadAllBytes(path);
         var base64 = Convert.ToBase64String(raw);
         var width = 0;
@@ -771,7 +771,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (FilePicker is null)
         {
-            _host.ShowToast("当前环境没有文件选择器");
+            _host.ShowToast("No file picker available in this environment");
             return;
         }
         try
@@ -781,7 +781,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _host.ShowToast("选择图片失败：" + ex.Message);
+            _host.ShowToast("Failed to choose an image: " + ex.Message);
         }
     }
 
@@ -869,7 +869,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     public void RefreshQueued()
     {
         QueuedVisible = QueuedMessages.Count > 0;
-        QueuedCountText = $"排队中（回合结束后自动逐条发送）· {QueuedMessages.Count} 条";
+        QueuedCountText = $"Queued (sent one by one after this turn) · {QueuedMessages.Count}";
     }
 
     public void RemoveQueued(QueuedMessage message)

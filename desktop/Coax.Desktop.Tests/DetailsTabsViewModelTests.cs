@@ -88,8 +88,8 @@ public sealed class DetailsTabsViewModelTests
 
         Assert.Equal(["0", "1", "5", "term-1", "term-2", "3", "4"], details.DetailsTabs.Select(t => t.Key));
         Assert.True(details.DetailsTabs[0].IsActive);
-        Assert.Equal("工作台", details.DetailsTabs[0].Title);
-        Assert.Equal("源代码管理", details.DetailsTabs[2].Title);
+        Assert.Equal("Workbench", details.DetailsTabs[0].Title);
+        Assert.Equal("Source Control", details.DetailsTabs[2].Title);
     }
 
     [Fact]

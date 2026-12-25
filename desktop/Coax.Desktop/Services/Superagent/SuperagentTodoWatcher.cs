@@ -26,7 +26,7 @@ public sealed record SuperagentTodoNotice(
         Workspace + "|" + TodoId + "|" + Status.ToString().ToLowerInvariant() + "|" +
         UpdatedAt.ToUniversalTime().ToString("O");
 
-    public string StatusText => Status == TodoStatus.Failed ? "失败" : "阻塞";
+    public string StatusText => Status == TodoStatus.Failed ? "Failed" : "Blocked";
 
     public string Message =>
         $"TODO 需要你处理：{Label} · {ShortId} {Title}（{StatusText}）" +

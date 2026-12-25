@@ -277,7 +277,7 @@ public partial class MainWindow : Window
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "选择附件",
+            Title = "Choose attachment",
             AllowMultiple = false,
         });
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
@@ -287,7 +287,7 @@ public partial class MainWindow : Window
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "选择工作区目录",
+            Title = "Choose workspace folder",
             AllowMultiple = false,
         });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
@@ -297,7 +297,7 @@ public partial class MainWindow : Window
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "选择主题包（.zip）",
+            Title = "Choose theme pack (.zip)",
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -311,7 +311,7 @@ public partial class MainWindow : Window
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "选择主题包目录（含 theme.json）",
+            Title = "Choose theme pack folder (with theme.json)",
             AllowMultiple = false,
         });
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;

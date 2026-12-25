@@ -250,14 +250,14 @@ public sealed partial class AgentRunTurnRow : ObservableObject
         RangeText = IsRunning
             ? $"{Clock(snapshot.StartedAt)} → …"
             : $"{Clock(snapshot.StartedAt)} → {Clock(end)}";
-        DurationText = IsRunning ? $"进行中 {Duration(snapshot.Elapsed)}" : Duration(snapshot.Elapsed);
+        DurationText = IsRunning ? $"Running {Duration(snapshot.Elapsed)}" : Duration(snapshot.Elapsed);
         StateText = snapshot.State switch
         {
-            AgentRunTurnState.Running => snapshot.StopRequested ? "正在停止" : "运行中",
-            AgentRunTurnState.Ok => "已退出",
-            AgentRunTurnState.Aborted => "已中止",
-            AgentRunTurnState.TimedOut => "已超时",
-            _ => "失败",
+            AgentRunTurnState.Running => snapshot.StopRequested ? "Stopping" : "Running",
+            AgentRunTurnState.Ok => "Exited",
+            AgentRunTurnState.Aborted => "Aborted",
+            AgentRunTurnState.TimedOut => "Timed out",
+            _ => "Failed",
         };
         if (snapshot.ExitCode is { } code) StateText = $"{StateText} {code}";
 
@@ -302,7 +302,7 @@ public sealed partial class AgentRunTurnRow : ObservableObject
     private static string Drawer(AgentRunTurnSnapshot snapshot)
     {
         if (!string.IsNullOrEmpty(snapshot.DrawerText)) return snapshot.DrawerText;
-        if (string.IsNullOrEmpty(snapshot.OutputTail)) return "（暂无输出）";
+        if (string.IsNullOrEmpty(snapshot.OutputTail)) return "(no output)";
         // 宿主没给清洗好的文本时，这里只做最小去 ANSI + 取尾部 200 行，与条带时期同口径。
         var plain = AnsiStripper.Strip(snapshot.OutputTail).Replace("\r\n", "\n").TrimEnd('\n');
         var lines = plain.Split('\n');
@@ -378,7 +378,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
     public ObservableCollection<AgentRunTurnRow> Turns { get; } = new();
 
     [ObservableProperty]
-    private string _headerTitle = "Agent 运行记录";
+    private string _headerTitle = "Agent Runs";
 
     /// <summary>「12 条 · 运行 1 · 自动续跑」。</summary>
     [ObservableProperty]
@@ -400,7 +400,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
     private bool _hasUsage;
 
     [ObservableProperty]
-    private string _sessionStatusText = "就绪";
+    private string _sessionStatusText = "Ready";
 
     [ObservableProperty]
     private bool _isSessionRunning;
@@ -409,10 +409,10 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
     private bool _isSessionError;
 
     [ObservableProperty]
-    private string _emptyTitle = "还没有运行记录";
+    private string _emptyTitle = "No runs yet";
 
     [ObservableProperty]
-    private string _emptyHint = "agent 让宿主代跑的终端命令会按轮次列在这里；你自己开的终端在「终端」页签。";
+    private string _emptyHint = "Terminal commands the agent runs through the host are listed here by turn; your own terminals are in the Terminal tab.";
 
     /// <summary>当前选中的轮次（宿主可用来恢复上次位置）。</summary>
     [ObservableProperty]
@@ -476,13 +476,13 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
         if (snapshot is null)
         {
             Turns.Clear();
-            HeaderTitle = "Agent 运行记录";
+            HeaderTitle = "Agent Runs";
             HeaderSummary = "";
             SessionLine = "";
             TimingText = "";
             UsageText = "";
             HasUsage = false;
-            SessionStatusText = "就绪";
+            SessionStatusText = "Ready";
             IsSessionRunning = false;
             IsSessionError = false;
             OnPropertyChanged(nameof(HasTurns));
@@ -507,20 +507,20 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
             if (last is null || end > last) last = end;
         }
 
-        HeaderTitle = string.IsNullOrWhiteSpace(snapshot.Title) ? "Agent 运行记录" : snapshot.Title.Trim();
+        HeaderTitle = string.IsNullOrWhiteSpace(snapshot.Title) ? "Agent Runs" : snapshot.Title.Trim();
         HeaderSummary = turns.Count == 0
-            ? "暂无运行记录"
-            : $"{turns.Count} 条 · 运行 {running}" + (snapshot.AutoContinues ? " · 自动续跑" : "");
+            ? "No runs yet"
+            : $"{turns.Count} runs · {running} running" + (snapshot.AutoContinues ? " · auto-continue" : "");
 
-        var agent = string.IsNullOrWhiteSpace(snapshot.AgentName) ? "未连接 agent" : snapshot.AgentName.Trim();
+        var agent = string.IsNullOrWhiteSpace(snapshot.AgentName) ? "No agent connected" : snapshot.AgentName.Trim();
         var model = snapshot.ModelName?.Trim();
-        var turnText = snapshot.TurnSeq > 0 ? $"第 {snapshot.TurnSeq} 轮" : "新会话";
+        var turnText = snapshot.TurnSeq > 0 ? $"Turn {snapshot.TurnSeq}" : "New session";
         SessionLine = string.IsNullOrEmpty(model) || model.Equals(agent, StringComparison.OrdinalIgnoreCase)
             ? $"{agent} · {turnText}"
             : $"{agent} · {model} · {turnText}";
 
         SessionStatusText = string.IsNullOrWhiteSpace(snapshot.StatusText)
-            ? (snapshot.Busy ? "运行中" : "就绪")
+            ? (snapshot.Busy ? "Running" : "Ready")
             : snapshot.StatusText.Trim();
         IsSessionRunning = snapshot.Busy
             || string.Equals(snapshot.StatusState, "running", StringComparison.OrdinalIgnoreCase);
@@ -529,7 +529,7 @@ public sealed partial class AgentRunPageViewModel : ObservableObject, IPaneFreez
         TimingText = first is null || last is null || turns.Count == 0
             ? ""
             : $"{first.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)} → " +
-              $"{last.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)} · 共 {Span(total)}";
+              $"{last.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)} · total {Span(total)}";
 
         UsageText = snapshot.UsageText?.Trim() ?? "";
         HasUsage = UsageText.Length > 0;

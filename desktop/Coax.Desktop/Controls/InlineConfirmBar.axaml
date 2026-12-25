@@ -14,7 +14,7 @@
     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
       <TextBlock Grid.Column="0" Classes="fieldDesc" Text="{Binding #Root.Message}"
                  TextWrapping="Wrap" VerticalAlignment="Center" />
-      <Button Grid.Column="1" Classes="optionBtn" Content="取消"
+      <Button Grid.Column="1" Classes="optionBtn" Content="Cancel"
               Command="{Binding #Root.CancelCommand}" />
       <Button Grid.Column="2" Classes="optionBtn reject" Content="{Binding #Root.ConfirmText}"
               Command="{Binding #Root.ConfirmCommand}" />

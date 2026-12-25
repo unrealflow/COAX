@@ -43,7 +43,7 @@ public sealed class SharedConfig
 
     /// <summary>失败原因的可读文本：调用方不需要解析日志即可展示。</summary>
     public string SaveFailureText =>
-        LastSaveError ?? (IsCorrupt ? "配置文件损坏，拒绝覆盖" : "配置未写盘");
+        LastSaveError ?? (IsCorrupt ? "Config file is corrupt; refusing to overwrite" : "Config not saved");
 
     public static string Home => ThemePackService.ChatAcpHome;
 
@@ -472,8 +472,8 @@ public sealed class SharedConfig
         if (IsCorrupt)
         {
             LastSaveError = QuarantinedPath is not null
-                ? "配置文件损坏，已隔离到 " + QuarantinedPath
-                : "配置文件损坏且隔离失败，未写盘";
+                ? "Config file is corrupt; quarantined to " + QuarantinedPath
+                : "Config file is corrupt and quarantine failed; not saved";
             Trace.WriteLine($"SharedConfig: 拒绝写回损坏配置 {FilePath}（{LastSaveError}）");
             return false;
         }
@@ -487,7 +487,7 @@ public sealed class SharedConfig
             var disk = ReadDiskRootForMerge(FilePath, out var readError);
             if (disk is null)
             {
-                LastSaveError = readError ?? "磁盘配置不可读，未写盘";
+                LastSaveError = readError ?? "The on-disk config is unreadable; not saved";
                 return false;
             }
 
@@ -511,13 +511,13 @@ public sealed class SharedConfig
         }
         catch (TimeoutException ex)
         {
-            LastSaveError = "获取配置写锁超时，未写盘";
+            LastSaveError = "Timed out acquiring the config write lock; not saved";
             Trace.WriteLine($"SharedConfig: 写回失败（锁超时）{FilePath}：{ex.Message}");
             return false;
         }
         catch (Exception ex)
         {
-            LastSaveError = "写入失败：" + ex.Message;
+            LastSaveError = "Write failed: " + ex.Message;
             Trace.WriteLine($"SharedConfig: 写回失败 {FilePath}：{ex.Message}");
             return false;
         }
@@ -539,7 +539,7 @@ public sealed class SharedConfig
         }
         catch (Exception ex)
         {
-            error = "读取磁盘配置失败，未写盘：" + ex.Message;
+            error = "Failed to read the on-disk config; not saved: " + ex.Message;
             Trace.WriteLine($"SharedConfig: 写前读取磁盘失败 {path}：{ex.Message}");
             return null;
         }
@@ -547,7 +547,7 @@ public sealed class SharedConfig
         var quarantined = AtomicFile.TryQuarantine(path);
         if (quarantined is null)
         {
-            error = "磁盘配置损坏且隔离失败，未写盘";
+            error = "The on-disk config is corrupt and quarantine failed; not saved";
             Trace.WriteLine($"SharedConfig: 磁盘配置损坏且隔离失败 {path}");
             return null;
         }

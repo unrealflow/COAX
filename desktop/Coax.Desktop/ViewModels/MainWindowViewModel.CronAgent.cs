@@ -48,9 +48,9 @@ public partial class MainWindowViewModel
         // 必须回到发起作业的那条会话，而不是「当前」会话：用户可能已经切走了。
         var runtime = state.Sessions.FirstOrDefault(s =>
             string.Equals(s.SessionId, request.SessionId, StringComparison.Ordinal));
-        if (runtime is null) return CronAgentResult.Skipped("原会话已关闭");
-        if (runtime.Reclaimed) return CronAgentResult.Skipped("原会话已回收");
-        if (runtime.Busy) return CronAgentResult.Skipped("session busy（原会话正在跑回合）");
+        if (runtime is null) return CronAgentResult.Skipped("Original session closed");
+        if (runtime.Reclaimed) return CronAgentResult.Skipped("Original session reclaimed");
+        if (runtime.Busy) return CronAgentResult.Skipped("session busy (the original session is running a turn)");
 
         AddLog($"校验作业 {request.JobId} 失败，回传原会话自动修复 1 轮", "automation");
         // 发送前记下当前快照任务：SendHostAsync 早退（连接不可用等）不会排新快照，
@@ -67,7 +67,7 @@ public partial class MainWindowViewModel
 
         var text = TurnAnswerSegment.Of(runtime.Rows, turn.Text ?? "");
         if (turn.Cancelled) return new CronAgentResult(false, text, turn.Error ?? "agent timeout", true);
-        if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "回合失败", false);
+        if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "Turn failed", false);
         return new CronAgentResult(true, text, null, false);
     }
 
@@ -99,8 +99,8 @@ public partial class MainWindowViewModel
             await CreateSessionAsync(null, workspace: state).ConfigureAwait(true);
             runtime = state.ActiveSession;
         }
-        if (runtime is null) return CronAgentResult.Skipped("会话未就绪（agent 启动失败）");
-        if (runtime.Busy) return CronAgentResult.Skipped("session busy（该会话正在跑回合）");
+        if (runtime is null) return CronAgentResult.Skipped("Session not ready (agent failed to start)");
+        if (runtime.Busy) return CronAgentResult.Skipped("session busy (that session is running a turn)");
 
         var label = "cron: " + request.JobId;
         AddLog($"cron {request.JobId} 交给 agent 分析日志（超时 {request.TimeoutMs / 1000}s）", "automation");
@@ -110,7 +110,7 @@ public partial class MainWindowViewModel
         // 卡片正文取回答段（最后一个工具之后的正文），整回合过程叙述不进飞书。
         var text = TurnAnswerSegment.Of(runtime.Rows, turn.Text ?? "");
         if (turn.Cancelled) return new CronAgentResult(false, text, turn.Error ?? "agent timeout", true);
-        if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "回合失败", false);
+        if (!turn.Ok) return new CronAgentResult(false, text, turn.Error ?? "Turn failed", false);
         return new CronAgentResult(true, text, null, false);
     }
 

@@ -506,7 +506,7 @@ public partial class MainWindow : Window
         // 偏好是打开、窗口却放不下时给提示；用户主动关掉的不提示。
         var suppressed = resolved.DetailsSuppressed;
         SetLayoutHint(suppressed,
-            suppressed ? "宽度不足，右栏已收起（加宽窗口或按 Ctrl+Alt+B 再展开）" : "");
+            suppressed ? "Not enough width; the details pane is collapsed (widen the window or press Ctrl+Alt+B to expand)" : "");
         ApplyDetailsGroupColumns();
     }
 
@@ -692,7 +692,7 @@ public partial class MainWindow : Window
 
         var win = new Window
         {
-            Title = "Coax · 右栏",
+            Title = "Coax · Details",
             Width = Math.Max(360, _effectiveDetailsWidth > 0 ? _effectiveDetailsWidth : DetailsDefault),
             Height = Math.Max(420, ClientSize.Height - 90),
             DataContext = _vm,
@@ -735,16 +735,16 @@ public partial class MainWindow : Window
         var flyout = new MenuFlyout();
         if (row.IsTerminal && row.TerminalId is { Length: > 0 })
         {
-            var rename = new MenuItem { Header = "重命名…" };
+            var rename = new MenuItem { Header = "Rename…" };
             rename.Click += (_, _) => ShowRenameTabFlyout(control, row);
             flyout.Items.Add(rename);
             flyout.Items.Add(new Separator());
         }
-        var create = new MenuItem { Header = "新建终端" };
+        var create = new MenuItem { Header = "New terminal" };
         var profiles = _vm.TerminalProfileChoices;
         if (profiles.Count == 0)
         {
-            var plain = new MenuItem { Header = "默认 shell" };
+            var plain = new MenuItem { Header = "Default shell" };
             plain.Click += (_, _) => _vm.NewTerminalTabCommand.Execute(null);
             create.Items.Add(plain);
         }
@@ -754,7 +754,7 @@ public partial class MainWindow : Window
             {
                 var item = new MenuItem
                 {
-                    Header = profile.IsDefault ? profile.Name + "（默认）" : profile.Name,
+                    Header = profile.IsDefault ? profile.Name + " (default)" : profile.Name,
                 };
                 var id = profile.Id;
                 item.Click += (_, _) => _vm.NewTerminalTabWithProfileCommand.Execute(id);
@@ -763,22 +763,22 @@ public partial class MainWindow : Window
         }
         flyout.Items.Add(create);
         if (_vm.HasClosedTerminal)
-            flyout.Items.Add(new MenuItem { Header = "重新打开已关闭的终端", Command = _vm.ReopenClosedTerminalCommand });
+            flyout.Items.Add(new MenuItem { Header = "Reopen closed terminals", Command = _vm.ReopenClosedTerminalCommand });
         flyout.Items.Add(new Separator());
         flyout.Items.Add(_vm.Hibernating
-            ? new MenuItem { Header = "唤醒（恢复草稿）", Command = _vm.WakeFromHibernationCommand }
-            : new MenuItem { Header = "休眠（收内存）", Command = _vm.HibernateCommand });
+            ? new MenuItem { Header = "Wake (restore draft)", Command = _vm.WakeFromHibernationCommand }
+            : new MenuItem { Header = "Hibernate (free memory)", Command = _vm.HibernateCommand });
         // D1：把页签拆到副组（右栏内左右分屏）；工作台 / 检查器固定在主组。
         if (row.Kind is not DetailsTabKind.Workbench and not DetailsTabKind.Inspector)
         {
-            var split = new MenuItem { Header = "拆到右组", Command = _vm.SplitDetailsTabCommand, CommandParameter = row.Key };
+            var split = new MenuItem { Header = "Split to the right group", Command = _vm.SplitDetailsTabCommand, CommandParameter = row.Key };
             flyout.Items.Add(split);
             if (_vm.Details.GroupSplit)
-                flyout.Items.Add(new MenuItem { Header = "副组并回主组", Command = _vm.MergeDetailsGroupsCommand });
+                flyout.Items.Add(new MenuItem { Header = "Merge the secondary group back", Command = _vm.MergeDetailsGroupsCommand });
             flyout.Items.Add(new Separator());
         }
-        var others = new MenuItem { Header = "关闭其他页签", Command = _vm.CloseOtherDetailsTabsCommand, CommandParameter = row.Key };
-        var all = new MenuItem { Header = "全部关闭", Command = _vm.CloseAllDetailsTabsCommand };
+        var others = new MenuItem { Header = "Close other tabs", Command = _vm.CloseOtherDetailsTabsCommand, CommandParameter = row.Key };
+        var all = new MenuItem { Header = "Close all", Command = _vm.CloseAllDetailsTabsCommand };
         flyout.Items.Add(others);
         flyout.Items.Add(all);
         flyout.ShowAt(control);
@@ -788,9 +788,9 @@ public partial class MainWindow : Window
     /// <summary>页签内联重命名：一个小浮层 + Enter / 取消，不新开对话框（R1）。</summary>
     private void ShowRenameTabFlyout(Control anchor, DetailsTabRow row)
     {
-        var box = new TextBox { Text = row.Title, Width = 220, PlaceholderText = "页签名称" };
-        var ok = new Button { Content = "重命名", Classes = { "miniBtn" } };
-        var cancel = new Button { Content = "取消", Classes = { "miniBtn" } };
+        var box = new TextBox { Text = row.Title, Width = 220, PlaceholderText = "Tab name" };
+        var ok = new Button { Content = "Rename", Classes = { "miniBtn" } };
+        var cancel = new Button { Content = "Cancel", Classes = { "miniBtn" } };
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -801,15 +801,15 @@ public partial class MainWindow : Window
         buttons.Children.Add(ok);
         var panel = new StackPanel { Spacing = 6 };
         var flyout = new Flyout { Content = panel };
-        panel.Children.Add(new TextBlock { Text = "终端页签名称", Classes = { "fieldDesc" } });
+        panel.Children.Add(new TextBlock { Text = "Terminal tab name", Classes = { "fieldDesc" } });
         panel.Children.Add(box);
         panel.Children.Add(buttons);
-        panel.Children.Add(new TextBlock { Text = "颜色（点选即生效）", Classes = { "fieldDesc" } });
+        panel.Children.Add(new TextBlock { Text = "Color (applies on click)", Classes = { "fieldDesc" } });
         var swatches = new WrapPanel { Orientation = Orientation.Horizontal };
         foreach (var (hex, name) in new[]
                  {
-                     ("", "默认"), ("#e06c75", "红"), ("#e5c07b", "黄"), ("#98c379", "绿"),
-                     ("#56b6c2", "青"), ("#61afef", "蓝"), ("#c678dd", "紫"), ("#abb2bf", "灰"),
+                     ("", "Default"), ("#e06c75", "Red"), ("#e5c07b", "Yellow"), ("#98c379", "Green"),
+                     ("#56b6c2", "Cyan"), ("#61afef", "Blue"), ("#c678dd", "Purple"), ("#abb2bf", "Gray"),
                  })
         {
             var swatch = new Button
@@ -830,12 +830,12 @@ public partial class MainWindow : Window
         }
         panel.Children.Add(swatches);
 
-        panel.Children.Add(new TextBlock { Text = "图标", Classes = { "fieldDesc" } });
+        panel.Children.Add(new TextBlock { Text = "Icon", Classes = { "fieldDesc" } });
         var iconRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         foreach (var (key, label) in new[]
                  {
-                     ("", "默认"), ("IconCode", "代码"), ("IconCommand", "命令"),
-                     ("IconBot", "机器人"), ("IconZap", "闪电"), ("IconFolder", "目录"),
+                     ("", "Default"), ("IconCode", "Code"), ("IconCommand", "Command"),
+                     ("IconBot", "Bot"), ("IconZap", "Zap"), ("IconFolder", "Folder"),
                  })
         {
             var iconButton = new Button { Content = label, Classes = { "miniBtn" } };
@@ -883,7 +883,7 @@ public partial class MainWindow : Window
         {
             var item = new MenuItem
             {
-                Header = profile.IsDefault ? profile.Name + "（默认）" : profile.Name,
+                Header = profile.IsDefault ? profile.Name + " (default)" : profile.Name,
             };
             ToolTip.SetTip(item, profile.Path);
             var id = profile.Id;
@@ -892,19 +892,19 @@ public partial class MainWindow : Window
         }
         if (flyout.Items.Count == 0)
         {
-            var plain = new MenuItem { Header = "默认 shell" };
+            var plain = new MenuItem { Header = "Default shell" };
             plain.Click += (_, _) => _vm.NewTerminalTabCommand.Execute(null);
             flyout.Items.Add(plain);
         }
         if (_vm.HasClosedTerminal)
         {
             flyout.Items.Add(new Separator());
-            flyout.Items.Add(new MenuItem { Header = "重新打开已关闭的终端", Command = _vm.ReopenClosedTerminalCommand });
+            flyout.Items.Add(new MenuItem { Header = "Reopen closed terminals", Command = _vm.ReopenClosedTerminalCommand });
         }
         flyout.Items.Add(new Separator());
         flyout.Items.Add(_vm.Hibernating
-            ? new MenuItem { Header = "唤醒（恢复草稿）", Command = _vm.WakeFromHibernationCommand }
-            : new MenuItem { Header = "休眠（收内存）", Command = _vm.HibernateCommand });
+            ? new MenuItem { Header = "Wake (restore draft)", Command = _vm.WakeFromHibernationCommand }
+            : new MenuItem { Header = "Hibernate (free memory)", Command = _vm.HibernateCommand });
         flyout.ShowAt(anchor);
     }
 
@@ -1073,7 +1073,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _vm?.NoteUi("图片预览失败：" + ex.Message);
+            _vm?.NoteUi("Image preview failed: " + ex.Message);
         }
     }
 

@@ -73,7 +73,7 @@ public sealed class TodoStoreTests : IDisposable
             Assert.True(store.AddTodo("t" + i, "b", null, null, i, TodoOrigin.Manual, out _, out var addError), addError);
         }
         store.AddTodo("overflow", "b", null, null, 9, TodoOrigin.Manual, out _, out var error);
-        Assert.Contains("上限", error);
+        Assert.Contains("Pending item limit reached", error);
     }
 
     [Fact]

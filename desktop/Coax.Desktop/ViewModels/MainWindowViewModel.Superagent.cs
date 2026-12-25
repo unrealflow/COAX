@@ -72,11 +72,11 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
 
     /// <summary>输入框占位文案：Super 表面缺模型时给出设置口径（配置位置在输入框 ToolTip）。</summary>
     public string ComposerPlaceholderText => SuperagentInputBlocked
-        ? "Super agent 还没选模型：打开「设置」选一个可用模型"
-        : "给 Grok 发消息…（Enter 发送，Shift+Enter 换行；/ 命令，@ 提及文件）";
+        ? "The Super agent has no model yet: open Settings and pick one"
+        : "Message Grok… (Enter to send, Shift+Enter for a new line; / commands, @ mentions files)";
 
     /// <summary>X-05：模型配置位置收进 ToolTip，不占空态 / 占位文案。</summary>
-    public string ComposerInputTip => "模型配置位置：~/.chatacp/agents.json 的 superagent.model";
+    public string ComposerInputTip => "Model config: superagent.model in ~/.chatacp/agents.json";
 
     /// <summary>Super 表面的未读数（入口标记用；跨工作区可见性由它承担）。</summary>
     public int SuperagentUnread => _superRuntime?.Unread ?? 0;
@@ -127,8 +127,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superSession.TurnEnded += OnSuperTurnEnded;
         _superSession.PersistFailed += OnSuperPersistFailed;
         runtime.StatusText = _superSession.Available
-            ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · 全局会话")
-            : "Super agent · 模型未配置";
+            ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · global session")
+            : "Super agent · model not configured";
         OnPropertyChanged(nameof(SuperagentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
@@ -281,8 +281,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             EffortId = SuperagentReasoningEfforts.NormalizeId(SuperagentPolicy.Read().EffortId),
             ModelName = selected?.DisplayName ?? "",
             ContextWindowTokens = selected?.ContextWindow,
-            StatusPill = "就绪",
-            StatusText = models.Count == 0 ? "模型未配置" : "全局会话",
+            StatusPill = "Ready",
+            StatusText = models.Count == 0 ? "Model not configured" : "Global session",
             StatusState = "ready",
         };
     }
@@ -364,7 +364,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         }
         if (!await session.StartNewConversationAsync().ConfigureAwait(true))
         {
-            ShowToast("Super agent 的当前回合还没停下，稍后再新建会话");
+            ShowToast("The Super agent turn is still running; try a new session later");
             return;
         }
         // 投影到中栏 / 输入栏：行已清空、草稿已清，输入框可立即发首条消息。
@@ -378,13 +378,13 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         if (_superSession is not { } session) return false;
         if (!session.Available)
         {
-            ShowToast("Super agent 模型未配置：检查 ~/.grok/config.toml 或 .dsh/settings.yaml 的模型与 key");
+            ShowToast("Super agent model is not configured: check the model and key in ~/.grok/config.toml or .dsh/settings.yaml");
             return false;
         }
         if (Composer.HasPendingImages)
         {
             Composer.ClearPendingImages();
-            ShowToast("Super 会话暂不支持图片：已忽略待发图片");
+            ShowToast("Super sessions do not support images yet; pending images were ignored");
         }
         InputText = "";
         if (_superRuntime is { } runtime) runtime.DraftText = "";
@@ -421,7 +421,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             string.Equals(m.Key, displayName, StringComparison.Ordinal));
         if (model is null)
         {
-            ShowToast("Super agent 模型目录里没有该模型");
+            ShowToast("The Super agent model catalog does not contain that model");
             return;
         }
 
@@ -432,7 +432,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             runtime.ModelName = model.DisplayName;
             runtime.ContextWindowTokens = model.ContextWindow;
             runtime.StatusText = _superSession is { Available: false }
-                ? "Super agent · 模型未配置"
+                ? "Super agent · model not configured"
                 : "Super agent · " + model.DisplayName;
             if (ReferenceEquals(ChatSurface, runtime))
             {
@@ -445,8 +445,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         OnPropertyChanged(nameof(ComposerPlaceholderText));
         SendCommand.NotifyCanExecuteChanged();
         ShowToast(saved
-            ? $"Super agent 模型已切换为 {model.DisplayName}（下一轮生效）"
-            : $"Super agent 模型已切换为 {model.DisplayName}（配置未写盘，重启后可能恢复原值）");
+            ? $"Super agent model switched to {model.DisplayName} (applies to the next turn)"
+            : $"Super agent model switched to {model.DisplayName} (config not saved; the old value may return after restart)");
     }
 
     // ───────────────────────────── ISuperagentToolHost ─────────────────────────────
@@ -573,8 +573,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         TrackDispatchedSession(state, runtime, title);
         if (_superRuntime is { } super && !super.Replaying)
             super.Rows.Add(new SystemRow(claimedTodo is not null
-                ? $"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}，执行 TODO {claimedTodo.ShortId}）"
-                : $"已创建：{WorkspaceName} · {created.Title}（{created.LocalId}）"));
+                ? $"Created: {WorkspaceName} · {created.Title} ({created.LocalId}, runs TODO {claimedTodo.ShortId})"
+                : $"Created: {WorkspaceName} · {created.Title} ({created.LocalId})"));
         return new SuperagentSessionDispatch(created, null, null);
     }
 
@@ -715,7 +715,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         if (!store.AddTodo(title, body, acceptance, checks, orderValue, TodoOrigin.Agent,
                 out var created, out var error) || created is null)
         {
-            var code = error?.Contains("上限") == true ? "TODO_LIMIT" : "TODO_WRITE_FAILED";
+            var code = error?.Contains("limit", StringComparison.OrdinalIgnoreCase) == true ? "TODO_LIMIT" : "TODO_WRITE_FAILED";
             return new(null, code, error ?? "写入失败");
         }
         return new(new SuperagentTodoCreatedInfo(
@@ -780,7 +780,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     private static string TruncateTitle(string prompt)
     {
         var line = prompt.Replace('\r', ' ').Split('\n', 2)[0].Trim();
-        if (line.Length == 0) return "Super 派发的会话";
+        if (line.Length == 0) return "Session dispatched by Super";
         return line.Length <= SuperSessionTitleChars ? line : line[..SuperSessionTitleChars] + "…";
     }
 }

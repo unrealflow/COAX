@@ -27,7 +27,7 @@ public sealed partial class WorkerRow : ObservableObject
         Status = item.Status;
         CanWrite = item.CanWrite;
         PidText = item.Pid?.ToString() ?? "-";
-        ModelText = string.IsNullOrWhiteSpace(item.ModelId) ? "默认" : item.ModelId;
+        ModelText = string.IsNullOrWhiteSpace(item.ModelId) ? "Default" : item.ModelId;
         Cwd = item.Cwd ?? "";
         LastActiveAt = item.LastActiveAt ?? 0;
         SessionCount = item.SessionCount;
@@ -81,17 +81,17 @@ public sealed partial class WorkerRow : ObservableObject
 
     public bool HasWrites => WriteCount > 0;
 
-    public string WritesHeader => $"已写 {WriteCount} 个文件";
+    public string WritesHeader => $"Wrote {WriteCount} files";
 
     /// <summary>徽标悬停：前 12 个路径，避免提示过长。</summary>
     public string WritesTip => string.Join(Environment.NewLine, WrittenFiles.Take(12))
-        + (WriteCount > 12 ? Environment.NewLine + $"…另有 {WriteCount - 12} 个" : "");
+        + (WriteCount > 12 ? Environment.NewLine + $"…and {WriteCount - 12} more" : "");
 
     /// <summary>列表选中态（`.nav-item.worker-row.selected`）。</summary>
     [ObservableProperty]
     private bool _isSelected;
 
-    public string MetaText => $"{Duty} · {Status}{(Busy ? " · 忙" : "")}";
+    public string MetaText => $"{Duty} · {Status}{(Busy ? " · busy" : "")}";
 
     /// <summary>
     /// merged duty（designer+reviewer）固定 Primary 通知，nx 的 notify-select 里 Next 置灰。
@@ -107,12 +107,12 @@ public sealed partial class WorkerRow : ObservableObject
         Id,
         Status,
         $"model {ModelText}",
-        $"{SessionCount} 会话",
+        $"{SessionCount} sessions",
         Cwd.Length > 0 ? $"cwd {Cwd}" : "",
     }.Where(part => part.Length > 0));
 
     /// <summary>这行 worker 能不能写文件（composer 的 `.rw-badge` 用「可写 / 只读」）。</summary>
-    public string WriteText => CanWrite ? "可写" : "只读";
+    public string WriteText => CanWrite ? "Writable" : "Read-only";
 
     /// <summary>nx `Li(status,busy,perm)` 之外的通知归类：`next` / `primary` / `none`。</summary>
     private string NotifyKind => NotifyMode.Length > 0 ? NotifyMode : NotifyEnabled ? "primary" : "none";
@@ -124,9 +124,9 @@ public sealed partial class WorkerRow : ObservableObject
 
     /// <summary>nx 的 badge title：`Next 链式通知` / `Primary 通知` + 可选的 ` · 已注册完成回调`。</summary>
     public string NotifyTooltip => NotifyPending && !NotifyEnabled
-        ? "已注册完成回调"
-        : (NotifyKind == "next" ? "Next 链式通知" : "主会话通知")
-          + (NotifyPending ? " · 已注册完成回调" : "");
+        ? "Completion callback registered"
+        : (NotifyKind == "next" ? "Next (chained) notification" : "Primary session notification")
+          + (NotifyPending ? " · Completion callback registered" : "");
 
     /// <summary>duty 色键（nx：designer=charts-blue、developer=ok、reviewer/subagent=purple、designer+reviewer=warn）。</summary>
     public string DutyKey => Duty switch
@@ -200,10 +200,10 @@ public sealed partial class WorkerRow : ObservableObject
     {
         if (epochMs <= 0) return "";
         var delta = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - epochMs;
-        if (delta < 60_000) return "刚刚";
-        if (delta < 3_600_000) return $"{delta / 60_000} 分钟前";
-        if (delta < 86_400_000) return $"{delta / 3_600_000} 小 前";
-        if (delta < 7 * 86_400_000L) return $"{delta / 86_400_000} 天前";
+        if (delta < 60_000) return "just now";
+        if (delta < 3_600_000) return $"{delta / 60_000} min ago";
+        if (delta < 86_400_000) return $"{delta / 3_600_000} h ago";
+        if (delta < 7 * 86_400_000L) return $"{delta / 86_400_000} d ago";
         return DateTimeOffset.FromUnixTimeMilliseconds(epochMs).ToLocalTime()
             .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
@@ -246,14 +246,14 @@ public sealed partial class DutyPillRow(WorkerDutyInfo duty) : ObservableObject
     private bool _isSelected;
 
     /// <summary>nx：`${summary}${id==="developer" ? " · 全局最多 1 个" : " · 同职责默认复用"}`。</summary>
-    public string Hint => Summary + (Id == "developer" ? " · 全局最多 1 个" : " · 同职责默认复用");
+    public string Hint => Summary + (Id == "developer" ? " · at most 1 globally" : " · reused by default for the same duty");
 
     private static string ShortLabel(WorkerDutyInfo d) => d.Id switch
     {
-        "designer" => "设计",
-        "developer" => "开发",
-        "reviewer" => "审查",
-        "designer+reviewer" => "设+审",
+        "designer" => "Design",
+        "developer" => "Develop",
+        "reviewer" => "Review",
+        "designer+reviewer" => "D+R",
         _ => d.LabelZh.Length > 0 ? d.LabelZh : d.Id,
     };
 }
@@ -283,7 +283,7 @@ public sealed partial class WorkflowRow : ObservableObject
 
     public string ReportPath { get; }
 
-    public string MetaText => $"{Storage} · 运行={RunStatus}";
+    public string MetaText => $"{Storage} · run={RunStatus}";
 
     public bool HasError => !string.IsNullOrEmpty(LastError);
 
@@ -381,12 +381,12 @@ public sealed partial class SpectatorRow : ObservableObject
 
     public string StatusText => Status switch
     {
-        "in_progress" => "运行中",
-        "completed" => "完成",
-        "failed" => "失败",
-        "cancelled" or "canceled" => "已取消",
-        "superseded" => "已接管",
-        _ => Status.Length > 0 ? Status : "未知",
+        "in_progress" => "Running",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        "cancelled" or "canceled" => "Cancelled",
+        "superseded" => "Superseded",
+        _ => Status.Length > 0 ? Status : "Unknown",
     };
 
     public bool Running => Status == "in_progress";
@@ -399,7 +399,7 @@ public sealed partial class SpectatorRow : ObservableObject
     [ObservableProperty]
     private bool _isSelected;
 
-    public string MetaText => $"{StatusText} · {Messages.Count} 条";
+    public string MetaText => $"{StatusText} · {Messages.Count} messages";
 
-    public string DetailText => $"Subagent · {StatusText} · {Messages.Count} 条消息（只读）";
+    public string DetailText => $"Subagent · {StatusText} · {Messages.Count} messages (read-only)";
 }

@@ -53,7 +53,7 @@ public sealed class SourceControlF1Tests
             await vm.ForcePushCommand.ExecuteAsync(null);
 
             Assert.False(vm.PromptOpen);
-            Assert.Contains("没有上游跟踪分支", vm.GitOutput);
+            Assert.Contains("No upstream branch", vm.GitOutput);
         }
         finally { Cleanup(dir); }
     }
@@ -74,7 +74,7 @@ public sealed class SourceControlF1Tests
             var prompt = Assert.Single(prompts);
             Assert.Contains("提交说明", prompt);
             Assert.Contains("a.txt", prompt);
-            Assert.Contains("放进输入框", vm.GitOutput);
+            Assert.Contains("placed in the composer", vm.GitOutput);
         }
         finally { Cleanup(dir); }
     }
@@ -92,7 +92,7 @@ public sealed class SourceControlF1Tests
             await vm.DraftCommitMessageCommand.ExecuteAsync(null);
 
             Assert.Empty(prompts);
-            Assert.Contains("没有可用的变更", vm.GitOutput);
+            Assert.Contains("Nothing to describe", vm.GitOutput);
         }
         finally { Cleanup(dir); }
     }

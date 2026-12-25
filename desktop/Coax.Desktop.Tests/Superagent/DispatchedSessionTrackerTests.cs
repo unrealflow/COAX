@@ -22,7 +22,7 @@ public sealed class DispatchedSessionTrackerTests
         harness.Tracker.NoteTurnEnded("D:/ws", "session-1", "sess-1", "修登录",
             DispatchedTurnStatus.Completed, "已改好");
         Assert.Equal(DispatchedReportPhase.Waiting, harness.Tracker.PhaseOf("D:/ws", "session-1"));
-        Assert.Contains("等待回报", harness.Tracker.TipOf("D:/ws", "session-1"));
+        Assert.Contains("Awaiting report", harness.Tracker.TipOf("D:/ws", "session-1"));
 
         harness.Now = Start.AddSeconds(6);
         harness.FireTimers();
@@ -31,7 +31,7 @@ public sealed class DispatchedSessionTrackerTests
         Assert.Equal(DispatchedTurnStatus.Completed, due.Status);
         Assert.Equal("已改好", due.LastAssistant);
         Assert.Equal(DispatchedReportPhase.Reported, harness.Tracker.PhaseOf("D:/ws", "session-1"));
-        Assert.Contains("已回报", harness.Tracker.TipOf("D:/ws", "session-1"));
+        Assert.Contains("Reported", harness.Tracker.TipOf("D:/ws", "session-1"));
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public sealed class DispatchedSessionTrackerTests
         // 回合结束后 1 s 用户在 Coax 内点了一下 / 滚了一下。
         harness.Input.OverrideLastInput(Start.AddSeconds(1));
         Assert.Equal(DispatchedReportPhase.Cancelled, harness.Tracker.PhaseOf("D:/ws", "session-1"));
-        Assert.Contains("已取消回报", harness.Tracker.TipOf("D:/ws", "session-1"));
+        Assert.Contains("Report cancelled", harness.Tracker.TipOf("D:/ws", "session-1"));
 
         harness.Now = Start.AddSeconds(6);
         harness.FireTimers();

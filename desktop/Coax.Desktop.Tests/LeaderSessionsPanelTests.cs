@@ -77,7 +77,7 @@ public sealed class LeaderSessionsPanelTests
         var segment = Assert.Single(item.Segments);
         Assert.Equal("IconRadioTower", segment.IconKey);
         Assert.False(segment.HasText);
-        Assert.Equal("Grok Leader 会话", item.ToolTip);
+        Assert.Equal("Grok Leader Sessions", item.ToolTip);
 
         item.TogglePanel();
         Assert.True(item.IsPanelOpen);
@@ -88,9 +88,9 @@ public sealed class LeaderSessionsPanelTests
         Assert.Equal(@"D:\SDK\COAX", first.Cwd);
         Assert.Equal("working", first.Activity);
         Assert.Equal("01a29c9f", first.ShortId);
-        Assert.Equal("(未命名会话)", item.Sessions[1].Title);
+        Assert.Equal("(Untitled session)", item.Sessions[1].Title);
         Assert.Equal("—", item.Sessions[1].Activity);
-        Assert.Equal("2 个启用", item.CountText);
+        Assert.Equal("2 enabled", item.CountText);
         Assert.True(item.HasSessions);
         Assert.False(item.IsEmpty);
 
@@ -106,7 +106,7 @@ public sealed class LeaderSessionsPanelTests
             _ => Task.FromResult("closed"), available: true);
         item.TogglePanel();
         Assert.True(item.HasError);
-        Assert.Equal("无法连接 Grok Leader", item.ErrorText);
+        Assert.Equal("Cannot connect to Grok Leader", item.ErrorText);
         Assert.False(item.IsEmpty);
         Assert.Empty(item.Sessions);
 
@@ -116,7 +116,7 @@ public sealed class LeaderSessionsPanelTests
         Assert.False(item.HasError);
         Assert.Empty(item.Sessions);
         Assert.True(item.IsEmpty);
-        Assert.Equal("0 个启用", item.CountText);
+        Assert.Equal("0 enabled", item.CountText);
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class LeaderSessionsPanelTests
         Assert.Equal("sid-1", localSids[0]);
         Assert.Equal(2, listCalls);
         Assert.Empty(item.Sessions);
-        Assert.Contains("已关闭", item.StatusMessage);
+        Assert.Contains("Closed", item.StatusMessage);
         Assert.Contains("待关会话", item.StatusMessage);
         Assert.False(item.IsClosing);
     }
@@ -175,7 +175,7 @@ public sealed class LeaderSessionsPanelTests
 
         Assert.False(localCalled);
         Assert.Single(item.Sessions);
-        Assert.Contains("关闭失败", item.StatusMessage);
+        Assert.Contains("Close failed", item.StatusMessage);
         Assert.Contains("timeout", item.StatusMessage);
     }
 
@@ -204,9 +204,9 @@ public sealed class LeaderSessionsPanelTests
         Assert.Contains("PointerPressed=\"OnLeaderPanelScrimPressed\"", main);
         Assert.Contains("Command=\"{Binding RefreshCommand}\"", main);
         Assert.Contains("LeaderSessions.CloseSessionCommand", main);
-        Assert.Contains("正在读取 Grok Leader…", main);
-        Assert.Contains("没有启用的会话", main);
-        Assert.Contains("Content=\"关闭\"", main);
+        Assert.Contains("Reading Grok Leader…", main);
+        Assert.Contains("No active sessions", main);
+        Assert.Contains("Content=\"Close\"", main);
 
         var vm = Read("desktop", "Coax.Desktop", "ViewModels", "MainWindowViewModel.LeaderSessions.cs");
         Assert.Contains("!Program.UseMockAgent && Program.UseLeader", vm);

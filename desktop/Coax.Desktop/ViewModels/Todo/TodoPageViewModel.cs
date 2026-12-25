@@ -182,7 +182,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     public bool HasLoadError => LoadErrorText.Length > 0;
 
     [ObservableProperty]
-    private string _phaseText = "自动驾驶：未启动";
+    private string _phaseText = "Autopilot: not started";
 
     [ObservableProperty]
     private string _phaseHint = "";
@@ -194,7 +194,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private string _idleText = "";
 
     [ObservableProperty]
-    private string _autopilotToggleText = "自动驾驶已关闭";
+    private string _autopilotToggleText = "Autopilot off";
 
     [ObservableProperty]
     private bool _autopilotEnabled;
@@ -214,15 +214,15 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     public bool IsFiltered => WorkspaceFilterIndex > 0 || StatusFilterIndex > 0;
 
     [ObservableProperty]
-    private string _emptyTitle = "队列为空";
+    private string _emptyTitle = "Queue is empty";
 
     [ObservableProperty]
-    private string _emptyHint = "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管。";
+    private string _emptyHint = "Add a TODO; autopilot takes over after 30 minutes idle.";
 
     // ── 筛选（纯前端可见性；读取始终覆盖全部工作区） ──
 
     /// <summary>工作区筛选项：前两项固定（全部 / 仅当前），其后是各工作区 label（与工作区清单一致）。</summary>
-    public ObservableCollection<string> WorkspaceFilters { get; } = ["全部工作区", "仅当前工作区"];
+    public ObservableCollection<string> WorkspaceFilters { get; } = ["All Workspaces", "Current Workspace Only"];
 
     /// <summary>具体工作区筛选项对应的规范化路径，下标 = <see cref="WorkspaceFilterIndex"/> - 2。</summary>
     private readonly List<string> _workspaceFilterPaths = [];
@@ -234,7 +234,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private bool _rebuildingFilters;
 
     public ObservableCollection<string> StatusFilters { get; } =
-        ["全部状态", "待做", "进行中", "需你处理", "已完成"];
+        ["All Statuses", "Pending", "Running", "Needs You", "Done"];
 
     [ObservableProperty]
     private int _statusFilterIndex;
@@ -250,13 +250,13 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     /// <summary>筛前条目总数（判断空态是「本来就没有」还是「被筛掉」）。</summary>
     private int _totalUnfiltered;
 
-    public string DoneHeader => $"已完成 ({Done.Count})";
+    public string DoneHeader => $"Done ({Done.Count})";
 
-    public string NeedsYouHeader => $"需你处理 ({NeedsYou.Count})";
+    public string NeedsYouHeader => $"Needs You ({NeedsYou.Count})";
 
-    public string RunningHeader => $"进行中 ({Running.Count})";
+    public string RunningHeader => $"Running ({Running.Count})";
 
-    public string PendingHeader => $"待做 ({Pending.Count})";
+    public string PendingHeader => $"Pending ({Pending.Count})";
 
     partial void OnShowDoneChanged(bool value) => Refresh();
 
@@ -277,7 +277,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
         var errors = new List<string>();
         if (providerError is { Length: > 0 })
-            errors.Add("工作区清单读取失败：" + providerError);
+            errors.Add("Failed to read workspace list: " + providerError);
 
         var autopilot = _autopilot();
         var all = new List<TodoRowViewModel>();
@@ -338,10 +338,10 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             }
         }
         var hiddenByFilter = _totalUnfiltered > 0 && ordered.Count == 0;
-        EmptyTitle = hiddenByFilter ? "没有匹配的 TODO" : "队列为空";
+        EmptyTitle = hiddenByFilter ? "No matching TODOs" : "Queue is empty";
         EmptyHint = hiddenByFilter
-            ? "当前工作区 / 状态筛选下没有条目；切回「全部状态」或「全部工作区」可看到其它条目。"
-            : "新建一条 TODO；无人操作 30 分钟后自动驾驶会接管。";
+            ? "No items under the current workspace or status filter. Switch back to All Statuses or All Workspaces to see the rest."
+            : "Add a TODO; autopilot takes over after 30 minutes idle.";
         OnPropertyChanged(nameof(HasNeedsYou));
         OnPropertyChanged(nameof(HasRunning));
         OnPropertyChanged(nameof(HasPending));
@@ -371,7 +371,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             {
                 var list = provider();
                 if (list.Count > 0) return list;
-                providerError = "窗口未返回任何工作区";
+                providerError = "Host returned no workspaces";
             }
             catch (Exception ex)
             {
@@ -406,7 +406,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             : null;
 
         _workspaceFilterPaths.Clear();
-        var labels = new List<string>(2 + sources.Count) { "全部工作区", "仅当前工作区" };
+        var labels = new List<string>(2 + sources.Count) { "All Workspaces", "Current Workspace Only" };
         foreach (var source in sources)
         {
             _workspaceFilterPaths.Add(source.Path);
@@ -467,8 +467,8 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private static string BuildStats(IReadOnlyList<TodoRowViewModel> rows, int workspaceCount, int failedCount)
     {
         var text = TodoQueueStats.Of(rows.Select(row => row.Item)).Summary;
-        if (workspaceCount > 1) text += $" · {workspaceCount} 个工作区";
-        if (failedCount > 0) text += $" · {failedCount} 个读取失败";
+        if (workspaceCount > 1) text += $" · {workspaceCount} workspaces";
+        if (failedCount > 0) text += $" · {failedCount} failed to load";
         return text;
     }
 
@@ -476,38 +476,38 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         var settings = TodoPolicy.Read();
         AutopilotEnabled = settings.Enabled;
-        AutopilotToggleText = settings.Enabled ? "自动驾驶已开启" : "自动驾驶已关闭（配置 todoAutopilot.enabled）";
+        AutopilotToggleText = settings.Enabled ? "Autopilot on" : "Autopilot off (todoAutopilot.enabled)";
         var autopilot = _autopilot();
         if (autopilot is null)
         {
-            PhaseText = settings.Enabled ? "自动驾驶：本工作区运行时未建立" : "自动驾驶：已关闭";
-            PhaseHint = "起一个 agent 或打开本页后，工作区运行时会承载调度器。";
+            PhaseText = settings.Enabled ? "Autopilot: workspace runtime not started" : "Autopilot: off";
+            PhaseHint = "Start an agent or open this page to host the scheduler in the workspace runtime.";
             IdleText = "";
             return;
         }
         var snapshot = autopilot.Snapshot();
-        PhaseText = "自动驾驶：" + DescribePhase(snapshot.Phase);
+        PhaseText = "Autopilot: " + DescribePhase(snapshot.Phase);
         PhaseHint = snapshot.Reason;
         var idle = TimeSpan.FromSeconds(Math.Max(0, snapshot.IdleSeconds));
-        IdleText = $"当前空闲 {(int)idle.TotalMinutes} 分钟 · 阈值 {settings.IdleMinutes} 分钟";
+        IdleText = $"Idle {(int)idle.TotalMinutes} min · threshold {settings.IdleMinutes} min";
         if (snapshot.NextCheckAtUtc is { } next)
         {
             var wait = next - DateTimeOffset.UtcNow;
-            if (wait > TimeSpan.Zero) IdleText += $" · 下一拍 {(int)Math.Ceiling(wait.TotalSeconds)} s";
+            if (wait > TimeSpan.Zero) IdleText += $" · next tick in {(int)Math.Ceiling(wait.TotalSeconds)} s";
         }
-        if (snapshot.LastError is { Length: > 0 } error) PhaseHint += " · 最近错误：" + error;
+        if (snapshot.LastError is { Length: > 0 } error) PhaseHint += " · Last error: " + error;
     }
 
     private static string DescribePhase(TodoAutopilotPhase phase) => phase switch
     {
-        TodoAutopilotPhase.Disabled => "已关闭",
-        TodoAutopilotPhase.WaitingForIdle => "等待接管",
-        TodoAutopilotPhase.WaitingForWorkspace => "让位（等待工作区空闲）",
-        TodoAutopilotPhase.Running => "执行中",
-        TodoAutopilotPhase.FinishingThenYield => "执行中 · 本项完成后暂停",
-        TodoAutopilotPhase.Paused => "已暂停（人工）",
-        TodoAutopilotPhase.Idle => "空闲（队列为空）",
-        TodoAutopilotPhase.FollowOtherInstance => "另一实例在调度",
+        TodoAutopilotPhase.Disabled => "Off",
+        TodoAutopilotPhase.WaitingForIdle => "Waiting to take over",
+        TodoAutopilotPhase.WaitingForWorkspace => "Yielding (workspace busy)",
+        TodoAutopilotPhase.Running => "Running",
+        TodoAutopilotPhase.FinishingThenYield => "Running · pauses after this item",
+        TodoAutopilotPhase.Paused => "Paused (manual)",
+        TodoAutopilotPhase.Idle => "Idle (empty queue)",
+        TodoAutopilotPhase.FollowOtherInstance => "Another instance is scheduling",
         _ => phase.ToString(),
     };
 
@@ -518,11 +518,11 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (_autopilot() is not { } autopilot)
         {
-            StatusText = "本工作区运行时未建立：先起一个 agent";
+            StatusText = "Workspace runtime not started: start an agent first";
             return;
         }
         autopilot.TakeoverNow();
-        StatusText = "已请求立即接管（仍遵守互斥与回合上限）";
+        StatusText = "Takeover requested (still subject to mutual exclusion and turn limit)";
         RefreshHeader();
     }
 
@@ -531,7 +531,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (_autopilot() is not { } autopilot) return;
         autopilot.Pause();
-        StatusText = "已暂停：当前回合跑完后停止";
+        StatusText = "Paused: stops after the current turn";
         RefreshHeader();
     }
 
@@ -540,7 +540,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (_autopilot() is not { } autopilot) return;
         autopilot.Resume();
-        StatusText = "已恢复：等待下一次接管";
+        StatusText = "Resumed: waiting for the next takeover";
         RefreshHeader();
     }
 
@@ -549,7 +549,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (_autopilot() is not { } autopilot) return;
         autopilot.Interrupt();
-        StatusText = "已中断在途回合";
+        StatusText = "Interrupted the in-flight turn";
         RefreshHeader();
     }
 
@@ -571,16 +571,16 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             return;
         }
         StatusText = created is null
-            ? "重试失败：条目不存在"
-            : $"已重建 {row.ShortId} → {created.ShortId}（新条目，回合数归零）";
+            ? "Retry failed: item not found"
+            : $"Recreated {row.ShortId} → {created.ShortId} (new item, turn count reset)";
     }
 
     [RelayCommand]
     private async Task CancelTodoAsync(TodoRowViewModel? row)
     {
         if (row is null) return;
-        var error = await WriteAsync(StoreOf(row), store => store.Cancel(row.Id, "user") ? null : "取消失败");
-        StatusText = error ?? $"已取消 {row.ShortId}";
+        var error = await WriteAsync(StoreOf(row), store => store.Cancel(row.Id, "user") ? null : "Cancel failed");
+        StatusText = error ?? $"Cancelled {row.ShortId}";
     }
 
     /// <summary>X-06：待确认删除的 TODO 行（两步删除：先挂确认条，确认后才写盘）。</summary>
@@ -593,7 +593,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public string PendingDeleteTodoText => PendingDeleteTodo is null
         ? ""
-        : $"确认删除 TODO《{PendingDeleteTodo.Title}》？该条目及其回合记录会从本工作区的 TODO 列表移除，不可恢复。";
+        : $"Delete TODO \"{PendingDeleteTodo.Title}\"? The item and its turn records are removed from this workspace's TODO list. This cannot be undone.";
 
     /// <summary>第一步：把行挂到确认条上（不写盘）。</summary>
     [RelayCommand]
@@ -614,7 +614,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (row is null) return;
         PendingDeleteTodo = null;
         var error = await WriteAsync(StoreOf(row), store => { store.DeleteTodo(row.Id, out var e); return e; });
-        StatusText = error ?? $"已删除 {row.ShortId}";
+        StatusText = error ?? $"Deleted {row.ShortId}";
     }
 
     [RelayCommand]
@@ -643,12 +643,12 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         var error = await WriteAsync(store, s =>
         {
             if (!s.UpdateTodo(moved.Id, item => item.Order = moved.Order, out var first))
-                return first ?? "顺序写入失败";
+                return first ?? "Failed to write order";
             if (!s.UpdateTodo(neighbour.Id, item => item.Order = neighbour.Order, out var second))
-                return second ?? "顺序写入失败";
+                return second ?? "Failed to write order";
             return null;
         });
-        StatusText = error ?? "顺序已更新";
+        StatusText = error ?? "Order updated";
     }
 
     [RelayCommand]
@@ -668,24 +668,24 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (row is null) return;
         if (row.Status == TodoStatus.Running)
         {
-            StatusText = $"{row.ShortId} 正在执行";
+            StatusText = $"{row.ShortId} is running";
             return;
         }
         if (row.Status == TodoStatus.Done)
         {
-            StatusText = $"{row.ShortId} 已完成；先点「重试」再启动";
+            StatusText = $"{row.ShortId} is done; retry it before starting";
             return;
         }
         var autopilot = _autopilotFor is { } resolve ? resolve(row.WorkspacePath) : _autopilot();
         if (autopilot is null)
         {
             StatusText = row.IsCurrentWorkspace
-                ? "本工作区运行时未建立：先起一个 agent"
-                : $"工作区「{row.WorkspaceLabel}」尚未打开：先切换到该工作区";
+                ? "Workspace runtime not started: start an agent first"
+                : $"Workspace \"{row.WorkspaceLabel}\" is not open: switch to it first";
             return;
         }
         var error = await autopilot.StartTodoAsync(row.Id);
-        StatusText = error ?? $"已请求启动 {row.ShortId}（跳过空闲阈值）";
+        StatusText = error ?? $"Start requested for {row.ShortId} (idle threshold skipped)";
         if (error is null) RefreshHeader();
     }
 
@@ -722,10 +722,10 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     [ObservableProperty]
     private string _draftError = "";
 
-    public string DrawerTitle => EditingId.Length > 0 ? "编辑 TODO" : "新建 TODO";
+    public string DrawerTitle => EditingId.Length > 0 ? "Edit TODO" : "New TODO";
 
     public string ChecksHint =>
-        "每行一条，例如：command: dotnet test --filter Login => 0\nfile: src/Auth/LoginView.axaml contains TODO";
+        "One per line, for example:\ncommand: dotnet test --filter Login => 0\nfile: src/Auth/LoginView.axaml contains TODO";
 
     [RelayCommand]
     private void NewTodo()
@@ -772,10 +772,10 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         var title = DraftTitle.Trim();
         var body = DraftBody.Trim();
-        if (title.Length == 0 && body.Length == 0) { DraftError = "标题与原文至少填一项"; return; }
+        if (title.Length == 0 && body.Length == 0) { DraftError = "Title or body is required"; return; }
         if (!TryParseChecks(DraftChecks, out var checks, out var checkError))
         {
-            DraftError = checkError ?? "检查项格式不对";
+            DraftError = checkError ?? "Invalid check format";
             return;
         }
         var acceptance = string.IsNullOrWhiteSpace(DraftAcceptance) ? null : DraftAcceptance.Trim();
@@ -794,7 +794,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 item.Checks = [.. checks.Select(c => c.Clone())];
                 item.Handoff = handoff;
                 item.Order = order;
-            }, out var e) ? null : e ?? "保存失败");
+            }, out var e) ? null : e ?? "Save failed");
         }
         else
         {
@@ -802,7 +802,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             error = await WriteAsync(_store, store =>
             {
                 if (!store.AddTodo(title, body, acceptance, checks, order, TodoOrigin.Manual,
-                        out _, out var e)) return e ?? "写入失败";
+                        out _, out var e)) return e ?? "Write failed";
                 return null;
             });
         }
@@ -811,7 +811,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             DraftError = error;
             return;
         }
-        StatusText = EditingId.Length > 0 ? "已保存" : "已加入队列";
+        StatusText = EditingId.Length > 0 ? "Saved" : "Added to queue";
         DrawerOpen = false;
         Refresh();
     }
@@ -850,7 +850,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         }
         if (titles.Count == 0)
         {
-            ImportError = "没有识别到 Markdown 复选框行（- [ ] 内容）";
+            ImportError = "No Markdown checkbox lines found (- [ ] text)";
             return;
         }
         var order = NextOrder();
@@ -869,7 +869,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             return;
         }
         ImportOpen = false;
-        StatusText = $"已导入 {titles.Count} 条";
+        StatusText = $"Imported {titles.Count}";
         Refresh();
     }
 
@@ -930,12 +930,12 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         var current = TodoPolicy.Read();
         if (!int.TryParse(SettingsIdleMinutes.Trim(), out var idle) || idle is < 1 or > 240)
         {
-            SettingsError = "空闲阈值应为 1–240 分钟";
+            SettingsError = "Idle threshold must be 1–240 minutes";
             return;
         }
         if (!int.TryParse(SettingsMaxTurns.Trim(), out var turns) || turns is < 1 or > 20)
         {
-            SettingsError = "回合上限应为 1–20";
+            SettingsError = "Turn limit must be 1–20";
             return;
         }
         try
@@ -952,18 +952,18 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 QuietHours = TodoPolicy.NormalizeQuietHours(SettingsQuietHours),
             }))
             {
-                SettingsError = "配置未写盘：agents.json 写入失败（文件损坏已隔离或写锁超时）";
+                SettingsError = "Config not saved: agents.json write failed (corrupt file quarantined or write lock timed out)";
                 return;
             }
         }
         catch (Exception ex)
         {
-            SettingsError = "写入失败：" + ex.Message;
+            SettingsError = "Write failed: " + ex.Message;
             return;
         }
         if (SettingsEnabled) _ = Task.Run(() => _autopilot()?.Start());
         SettingsOpen = false;
-        StatusText = SettingsEnabled ? "设置已保存，自动驾驶已开启" : "设置已保存，自动驾驶已关闭";
+        StatusText = SettingsEnabled ? "Settings saved; autopilot on" : "Settings saved; autopilot off";
         RefreshHeader();
     }
 
@@ -1012,7 +1012,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 }
                 if (rest.Length == 0)
                 {
-                    error = "command 检查项缺少命令";
+                    error = "command check is missing a command";
                     return false;
                 }
                 checks.Add(new TodoCheck { Kind = TodoCheckKind.Command, Command = rest, ExpectExit = expect });
@@ -1026,14 +1026,14 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 var at = rest.IndexOf(separator, StringComparison.OrdinalIgnoreCase);
                 if (at < 0)
                 {
-                    error = "file 检查项应写成：file: <路径> contains|absent <文本>";
+                    error = "file check must be: file: <path> contains|absent <text>";
                     return false;
                 }
                 var path = rest[..at].Trim();
                 var pattern = rest[(at + separator.Length)..].Trim();
                 if (path.Length == 0 || pattern.Length == 0)
                 {
-                    error = "file 检查项的路径与文本都要填";
+                    error = "file check needs both a path and text";
                     return false;
                 }
                 checks.Add(new TodoCheck
@@ -1045,7 +1045,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 });
                 continue;
             }
-            error = "无法识别的检查项：" + line;
+            error = "Unrecognized check: " + line;
             return false;
         }
         return true;

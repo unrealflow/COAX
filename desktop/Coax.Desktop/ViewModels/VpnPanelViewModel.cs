@@ -134,19 +134,19 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
 
     public bool HasError => !string.IsNullOrEmpty(Status.Error);
 
-    public string EnabledText => Status.Enabled ? "是" : "否";
+    public string EnabledText => Status.Enabled ? "Yes" : "No";
 
     public string PidText => Status.Pid?.ToString() ?? "—";
 
     public string ErrorText => string.IsNullOrEmpty(Status.Error) ? "—" : DescribeError(Status.Error!);
 
-    public string SubscriptionUrlText => string.IsNullOrWhiteSpace(_subscriptionUrl) ? "（未配置）" : _subscriptionUrl!;
+    public string SubscriptionUrlText => string.IsNullOrWhiteSpace(_subscriptionUrl) ? "(not configured)" : _subscriptionUrl!;
 
     public string SubscriptionUpdatedAtText =>
-        string.IsNullOrWhiteSpace(Status.SubscriptionUpdatedAt) ? "订阅：从未更新" : $"订阅：{Status.SubscriptionUpdatedAt}";
+        string.IsNullOrWhiteSpace(Status.SubscriptionUpdatedAt) ? "Subscription: never updated" : $"Subscription: {Status.SubscriptionUpdatedAt}";
 
     /// <summary>日志区文本（单文本框绑定，避免长列表反复重建导致滚动跳动）。</summary>
-    public string LogText => Log.Count == 0 ? "（暂无日志）" : string.Join(Environment.NewLine, Log);
+    public string LogText => Log.Count == 0 ? "(no logs)" : string.Join(Environment.NewLine, Log);
 
     [RelayCommand]
     private async Task RefreshAsync()
@@ -215,11 +215,11 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
             var sha = (CoreSha256 ?? "").Trim();
             if (sha.Length == 0) cfg.Remove("vpn", "coreSha256");
             else cfg.Set(JsonValue.Create(sha), "vpn", "coreSha256");
-            CorePolicyStatus = cfg.Save() ? "已保存" : "保存失败：" + cfg.SaveFailureText;
+            CorePolicyStatus = cfg.Save() ? "Saved" : "Save failed: " + cfg.SaveFailureText;
         }
         catch (Exception ex)
         {
-            CorePolicyStatus = "保存失败：" + ex.Message;
+            CorePolicyStatus = "Save failed: " + ex.Message;
         }
     }
 
@@ -298,13 +298,13 @@ public sealed partial class VpnPanelViewModel : ObservableObject, IPaneFreezable
     internal static string DescribeError(string code) => code switch
     {
         "core-host-not-allowed" =>
-            "core-host-not-allowed：核心下载主机不在 vpn.coreAllowedHosts 白名单内；请在下方「核心主机白名单」填写后点「保存核心策略」",
+            "core-host-not-allowed: the core download host is not in the vpn.coreAllowedHosts allowlist; add it under Core Host Allowlist below and click Save Core Policy",
         "core-hash-missing" =>
-            "core-hash-missing：未配置有效的 vpn.coreSha256（64 位十六进制）；请在下方填写后点「保存核心策略」",
-        "core-url-invalid" => "core-url-invalid：核心下载地址必须为 https URL",
-        "core-hash-mismatch" => "core-hash-mismatch：下载文件的 SHA-256 与 vpn.coreSha256 不一致，已拒绝落盘",
-        "core-download-invalid" => "core-download-invalid：核心文件大小异常（小于 1 MB），已拒绝落盘",
-        "core-download-failed" => "core-download-failed：核心下载失败（若 mihomo 正在运行请先停止再更新内核），详见日志",
+            "core-hash-missing: no valid vpn.coreSha256 configured (64 hex chars); fill it in below and click Save Core Policy",
+        "core-url-invalid" => "core-url-invalid: the core download URL must be an https URL",
+        "core-hash-mismatch" => "core-hash-mismatch: SHA-256 of the downloaded file does not match vpn.coreSha256; not written to disk",
+        "core-download-invalid" => "core-download-invalid: unexpected core file size (under 1 MB); not written to disk",
+        "core-download-failed" => "core-download-failed: core download failed (stop mihomo before updating the core); see logs",
         _ => code,
     };
 }

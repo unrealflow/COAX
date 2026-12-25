@@ -48,7 +48,7 @@ public partial class MainWindowViewModel
             origin = ownerState.ActiveSession;
             if (origin is null)
             {
-                ShowToast("agent 启动失败，消息未发送");
+                ShowToast("Agent failed to start; the message was not sent");
                 return;
             }
         }
@@ -116,7 +116,7 @@ public partial class MainWindowViewModel
         var origin = InputText?.Trim() ?? "";
         if (origin.Length == 0)
         {
-            ShowToast("先输入要编排的任务");
+            ShowToast("Enter the task to orchestrate first");
             return;
         }
         // workers.orchestrator 策略（ChatACP getOrchestratorConfig）：每次编排重读，
@@ -124,7 +124,7 @@ public partial class MainWindowViewModel
         var policy = OrchestratorPolicy.Read(_agentsConfig);
         if (!policy.Enabled)
         {
-            ShowToast("任务编排未启用（workers.orchestrator.enabled=false），已转普通发送");
+            ShowToast("Orchestration is off (workers.orchestrator.enabled=false); sent as a normal message");
             AddLog("编排未启用（workers.orchestrator.enabled=false），转普通发送", "orchestrator");
             await SendTextAsync(origin).ConfigureAwait(true);
             return;
@@ -136,14 +136,14 @@ public partial class MainWindowViewModel
             await CreateSessionAsync(null, workspace: orchestrationWorkspace).ConfigureAwait(true);
             if (orchestrationWorkspace.ActiveSession is null)
             {
-                ShowToast("agent 启动失败，编排未开始");
+                ShowToast("Agent failed to start; orchestration did not begin");
                 return;
             }
         }
         var session = orchestrationWorkspace.ActiveSession;
         if (session.Busy)
         {
-            ShowToast("当前会话正在运行，编排需要空闲会话");
+            ShowToast("This session is busy; orchestration needs an idle session");
             return;
         }
 
@@ -153,7 +153,7 @@ public partial class MainWindowViewModel
         ClearOrchestratorGoal(state);
 
         // 规划期也属于这次 run：卡片已可见，Stop / 普通发送必须能取消在途的规划回合。
-        CancelOrchestratorPlanning(state, "被新的编排取代");
+        CancelOrchestratorPlanning(state, "Replaced by a new orchestration");
         var runId = ++state.OrchestratorRunSeq;
         var planning = new OrchestratorPlanning { RunId = runId };
         state.OrchestratorPlanning = planning;
@@ -184,10 +184,10 @@ public partial class MainWindowViewModel
         }
 
         // Stop 旧编排并换新面板快照：同一工作区只保留一份活动状态（不再是会话流里的气泡）。
-        state.Orchestrator?.Stop("被新的编排取代");
+        state.Orchestrator?.Stop("Replaced by a new orchestration");
         // 停止键绑定到卡片所属工作区：切到别的工作区后，面板上的停止键仍停在原编排（审计 D-12）。
         var card = new OrchestratorPanelViewModel { StopRequested = () => StopOrchestration(state) };
-        card.Apply("编排 · 规划中", "正在生成计划…", "planning", "", null);
+        card.Apply("Orchestration · Planning", "Generating a plan…", "planning", "", null);
         state.OrchestratorCard = card;
         InputText = "";
         NotifyOrchestratorPanel();
@@ -319,7 +319,7 @@ public partial class MainWindowViewModel
         }
 
         FinishPlanning();
-        card.Apply("编排 · 启动", "计划已通过校验，正在启动主任务与次要任务", "running", plan.Goal, null);
+        card.Apply("Orchestration · Starting", "Plan validated; starting the primary and secondary tasks", "running", plan.Goal, null);
         NotifyOrchestratorPanel();
         orchestrator.Start(plan, origin, sessionContext);
         StartTrace.Mark("orchestrator.start");
@@ -334,7 +334,7 @@ public partial class MainWindowViewModel
         var state = _state;
         if (state.OrchestratorPlanning is not null)
         {
-            CancelOrchestratorPlanning(state, "用户接管：普通发送");
+            CancelOrchestratorPlanning(state, "User took over: normal send");
             return;
         }
         if (state.Orchestrator is { Active: true } orchestrator)
@@ -344,7 +344,7 @@ public partial class MainWindowViewModel
                 AddLog("编排已采纳本条用户补充（验收目标不变）", "orchestrator");
                 return;
             }
-            orchestrator.Stop("用户接管：普通发送");
+            orchestrator.Stop("User took over: normal send");
             // 只停编排自己的 Goal：用户消息上的目标是独立的验收基准，普通发送不接管它。
             if (state.ReviewLoop is { Goal: { MessageId: null } } loop) loop.Stop("TAKEN_OVER");
             AddLog("编排已被新的用户发送接管", "orchestrator");
@@ -363,12 +363,12 @@ public partial class MainWindowViewModel
         if (state.ReviewLoop is { Goal: { MessageId: null } } loop) loop.Stop("STOPPED");
         if (state.OrchestratorPlanning is not null)
         {
-            CancelOrchestratorPlanning(state, "用户取消");
+            CancelOrchestratorPlanning(state, "User cancelled");
             return;
         }
         var orchestrator = state.Orchestrator;
         if (orchestrator is not { Active: true }) return;
-        orchestrator.Stop("用户取消");
+        orchestrator.Stop("User cancelled");
         AddLog("编排已取消", "orchestrator");
     }
 
@@ -382,7 +382,7 @@ public partial class MainWindowViewModel
         state.OrchestratorPlanning = null;
         state.OrchestratorRunSeq++;
         try { planning.Cts.Cancel(); } catch (Exception) { /* already disposed */ }
-        state.OrchestratorCard?.Apply("编排 · 已取消", reason, "cancelled", "", null);
+        state.OrchestratorCard?.Apply("Orchestration · Cancelled", reason, "cancelled", "", null);
         NotifyOrchestratorPanel();
         AddLog("编排规划已取消：" + reason, "orchestrator");
         ScrollRequested?.Invoke();
@@ -390,7 +390,7 @@ public partial class MainWindowViewModel
 
     private void RejectOrchestration(OrchestratorPanelViewModel card, string error, string origin)
     {
-        card.Apply("编排 · 计划被拒", error, "rejected", "", null);
+        card.Apply("Orchestration · Plan rejected", error, "rejected", "", null);
         NotifyOrchestratorPanel();
         AddLog("编排计划被拒：" + error, "orchestrator");
         // 恢复 Composer 原文：计划没执行，用户可以直接改需求重试。
@@ -468,7 +468,7 @@ public partial class MainWindowViewModel
             var turn = await session.Controller!
                 .SendHostAsync("[orchestrator · 主任务] 主会话正在执行…", text, hideOutput: false, ct)
                 .ConfigureAwait(true);
-            if (turn.Cancelled) return new OrchestratorPrimaryOutcome(false, turn.Text, "已取消", true);
+            if (turn.Cancelled) return new OrchestratorPrimaryOutcome(false, turn.Text, "Cancelled", true);
             if (!turn.Ok) return new OrchestratorPrimaryOutcome(false, turn.Text, turn.Error, false);
             // 只写文件、不回文本的回合不算失败。
             return new OrchestratorPrimaryOutcome(true, turn.Text, null, false);
@@ -480,12 +480,12 @@ public partial class MainWindowViewModel
     {
         var runtime = state.Runtime;
         if (runtime is null)
-            return new OrchestratorWorkflowOutcome(false, "error", null, "工作区运行时未启动");
+            return new OrchestratorWorkflowOutcome(false, "error", null, "Workspace runtime is not running");
         var run = await runtime.Workflows.RunScriptAsync(script, name, runTimeoutMs, ct, progress)
             .ConfigureAwait(false);
         if (run["error"] is not null)
             return new OrchestratorWorkflowOutcome(false, "error", null,
-                run["message"]?.GetValue<string>() ?? "workflow 启动失败");
+                run["message"]?.GetValue<string>() ?? "workflow failed to start");
         return OrchestratorWorkflowOutcome.FromRun(run);
     }
 
@@ -493,10 +493,10 @@ public partial class MainWindowViewModel
         string materialPath, CancellationToken ct)
     {
         var runtime = state.Runtime;
-        if (runtime is null) return new OrchestratorReviewOutcome(false, null, "工作区运行时未启动");
-        if (!runtime.Workers.Enabled) return new OrchestratorReviewOutcome(false, null, "workers 未启用");
+        if (runtime is null) return new OrchestratorReviewOutcome(false, null, "Workspace runtime is not running");
+        if (!runtime.Workers.Enabled) return new OrchestratorReviewOutcome(false, null, "workers are disabled");
         if (!runtime.Workers.RoleAvailable(OrchestratorRoles.Reviewer))
-            return new OrchestratorReviewOutcome(false, null, "没有可用的 reviewer worker");
+            return new OrchestratorReviewOutcome(false, null, "No reviewer worker available");
         string? workerId = null;
         var leased = false;
         // 用户细调要能打断复核回合：本次派发自己的 CTS（linked，Stop 仍然有效）。
@@ -533,7 +533,7 @@ public partial class MainWindowViewModel
                 .SendAsync(workerId, prompt, WorkerNotifyMode.None, token).ConfigureAwait(false);
             if (sent["ok"]?.GetValue<bool>() != true)
                 return new OrchestratorReviewOutcome(false, null,
-                    sent["error"]?.GetValue<string>() ?? "reviewer 回合失败");
+                    sent["error"]?.GetValue<string>() ?? "Reviewer turn failed");
             var reply = sent["assistantText"]?.GetValue<string>() ?? "";
             if (ReviewLoopService.ParseVerdict(reply) is null)
             {
@@ -552,7 +552,7 @@ public partial class MainWindowViewModel
         }
         catch (OperationCanceledException)
         {
-            return new OrchestratorReviewOutcome(false, null, "复核已取消", true);
+            return new OrchestratorReviewOutcome(false, null, "Review cancelled", true);
         }
         catch (Exception ex)
         {
@@ -614,7 +614,7 @@ public partial class MainWindowViewModel
             // 只有清单为空时才把 Goal 当首条（Simple fallback）。审计 D-13。
             if (session.PlanEntries.Count == 0)
                 session.PlanEntries.Add(new PlanEntryViewModel(goal, "in_progress", "high"));
-            session.PlanSummary = "编排 Goal · 按复核意见修复";
+            session.PlanSummary = "Orchestration goal · fixing review findings";
             if (ReferenceEquals(state, _state) && ReferenceEquals(session, _activeSession))
             {
                 PlanEntries = session.PlanEntries;
@@ -792,7 +792,7 @@ public partial class MainWindowViewModel
     public void OnSessionCapReached(bool showToast) => Post(() =>
     {
         AddLog($"进程额度已满（{ProcessBudget.Shared.Describe()}），未启动新会话", "agent");
-        if (showToast) ShowToast("会话进程额度已满，请先关闭或等待空闲会话");
+        if (showToast) ShowToast("Session process budget is full; close a session or wait for an idle one");
     });
 
     public Task<bool> EnforceSessionCapAsync(bool needSlot) => EnforceSessionCapAsync(idleOverride: null, needSlot: needSlot);
@@ -821,8 +821,8 @@ public partial class MainWindowViewModel
     public void OnSessionStarting(WorkspaceState workspace, SessionRuntime runtime,
         SystemRow? replayNotice) => Post(() =>
     {
-        runtime.StatusPill = "启动中";
-        runtime.StatusText = runtime.LoadingSessionId.Length == 0 ? "启动 agent…" : "装载历史会话…";
+        runtime.StatusPill = "Starting";
+        runtime.StatusText = runtime.LoadingSessionId.Length == 0 ? "Starting agent…" : "Loading session history…";
         runtime.StatusState = "running";
         if (replayNotice is not null) runtime.Rows.Add(replayNotice);
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
@@ -878,14 +878,14 @@ public partial class MainWindowViewModel
             runtime.ModelName = runtime.Session!.Models.FirstOrDefault()?.Name ?? "?";
             // 强度写回会话自己的字段：回收恢复按 LaunchProfile / EffortId 重建，不跟随页头当前值。
             runtime.EffortId ??= runtime.LaunchProfile?.ReasoningEffort;
-            runtime.StatusPill = "就绪";
+            runtime.StatusPill = "Ready";
             runtime.StatusState = "ready";
             var backend = runtime.Session.LeaderAddress is null
                 ? $"pid {runtime.Session.ProcessId}"
-                : "共享 leader";
+                : "shared leader";
             runtime.StatusText = loadFallback is null
-                ? $"就绪 · agent {version} · {runtime.Session.Models.Count} 个模型 · {backend}"
-                : $"就绪（历史载入失败，已新建会话：{loadFallback}） · agent {version} · {backend}";
+                ? $"Ready · agent {version} · {runtime.Session.Models.Count} models · {backend}"
+                : $"Ready (history load failed; new session: {loadFallback}) · agent {version} · {backend}";
             // 回放的 session/update 在 load 响应之前就已全部到达读线程（这里在 UI 线程），
             // 先一次排空再收尾：既让 FinishReplay 看到完整行集，也不让队列里的更新晚于收尾应用。
             StartTrace.Mark($"replay.drain.begin pending={runtime.PendingUpdates.PendingCount} " +
@@ -905,7 +905,7 @@ public partial class MainWindowViewModel
                     $"历史会话 {loadSessionId} 载入失败（{loadFallback}），已改为新建会话。"));
                 AddLog($"session/load 回退 session/new：{loadFallback}", "agent");
                 // 失败可见化：主区错误行之外再弹一次 toast（只对当前会话提示，后台工作区的失败不串到前台）。
-                if (ReferenceEquals(runtime, _activeSession)) ShowToast("历史会话载入失败，已改为新会话");
+                if (ReferenceEquals(runtime, _activeSession)) ShowToast("Failed to load session history; started a new session");
             }
             else if (loadSessionId is not null)
             {
@@ -925,8 +925,8 @@ public partial class MainWindowViewModel
                 foreach (var m in runtime.Session.InitializeResult?.AuthMethods ?? [])
                     AuthMethods.Add(new AuthMethodRow(m.Id, m.Name, m.Description));
                 AuthStatus = AuthMethods.Count == 0
-                    ? "该 agent 未声明 authMethods（无需登录）"
-                    : "选择一种方式登录（ACP authenticate）";
+                    ? "This agent declares no authMethods (no sign-in needed)"
+                    : "Choose a sign-in method (ACP authenticate)";
                 ApplyRuntimeStatus(runtime);
             }
             // 分母兜底：建会话时输入栏先于模型元数据投影（那时分母为 null），而 session/info
@@ -963,8 +963,8 @@ public partial class MainWindowViewModel
         runtime.FailLoad();
         runtime.Replaying = false;
         if (replayNotice is not null) runtime.Rows.Remove(replayNotice);
-        runtime.StatusPill = "错误";
-        runtime.StatusText = "启动失败：" + ex.Message;
+        runtime.StatusPill = "Error";
+        runtime.StatusText = "Start failed: " + ex.Message;
         runtime.StatusState = "error";
         runtime.Rows.Add(new ErrorRow(ex.ToString()));
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
@@ -1024,8 +1024,8 @@ public partial class MainWindowViewModel
         {
             if (!runtime.PendingImages.Contains(image)) runtime.PendingImages.Add(image);
         }
-        var detail = $"附图合计 {totalBytes / (1024.0 * 1024.0):0.0} MiB 超过上限 " +
-                     $"{limitBytes / (1024.0 * 1024.0):0} MiB，本次未发送（图片已放回草稿）";
+        var detail = $"Attachments total {totalBytes / (1024.0 * 1024.0):0.0} MiB, over the limit " +
+                     $"of {limitBytes / (1024.0 * 1024.0):0} MiB; not sent (images returned to the draft)";
         if (ReferenceEquals(runtime, _activeSession))
         {
             OnPropertyChanged(nameof(HasPendingImages));
@@ -1061,8 +1061,8 @@ public partial class MainWindowViewModel
                 // 草稿按会话清：这条会话的文字已经发出去了，别的会话的草稿不动。
                 runtime.DraftText = "";
             }
-            runtime.StatusPill = "工作中";
-            runtime.StatusText = "工作中";
+            runtime.StatusPill = "Working";
+            runtime.StatusText = "Working";
             runtime.StatusState = "running";
             var active = ReferenceEquals(runtime, _activeSession);
             if (recordInput && active) InputText = "";
@@ -1115,7 +1115,7 @@ public partial class MainWindowViewModel
         runtime.TurnBaseline = baseline;
         if (!baseline.Recorded)
         {
-            if (baseline.Note is { Length: > 0 } note && note is not ("回合快照已暂停" or "非 Git 工作区"))
+            if (baseline.Note is { Length: > 0 } note && note is not ("Turn snapshots paused" or "Not a Git workspace"))
                 Post(() => AddLog($"回合基线跳过：{note}", "turn"));
             return;
         }
@@ -1134,8 +1134,8 @@ public partial class MainWindowViewModel
     public void OnTurnCompleted(SessionRuntime runtime, GrokPromptResult result) => Post(() =>
     {
         // 回合槽由 SessionController 在链尾释放（含 auto-continue 链），这里不再改 Busy。
-        runtime.StatusPill = "就绪";
-        runtime.StatusText = $"回合结束 ({result.StopReason}) · {result.Usage?.TotalTokens ?? 0} tokens";
+        runtime.StatusPill = "Ready";
+        runtime.StatusText = $"Turn finished ({result.StopReason}) · {result.Usage?.TotalTokens ?? 0} tokens";
         runtime.StatusState = "ready";
         // 回合结束的权威值：prompt 结果对象根上的 _meta（ChatACP parsePromptMeta）。
         var usage = ContextBudget.FromPromptResult(result.Raw);
@@ -1172,8 +1172,8 @@ public partial class MainWindowViewModel
         CloseSegmentCore(runtime);
         runtime.Rows.Add(new ErrorRow(ex.Message));
         runtime.StatusState = "error";
-        runtime.StatusPill = "错误";
-        runtime.StatusText = "回合失败：" + ex.Message;
+        runtime.StatusPill = "Error";
+        runtime.StatusText = "Turn failed: " + ex.Message;
         if (ReferenceEquals(runtime, _activeSession)) ApplyRuntimeStatus(runtime);
         RefreshSessionTabs();
         NotifyAttention(runtime, "error");
@@ -1251,10 +1251,10 @@ public partial class MainWindowViewModel
             {
                 // 暂停 / 非 Git / 无改动属于正常跳过，只在意外失败时写日志。
                 if (result.Note is { Length: > 0 } note
-                    && note is not ("本轮无改动" or "回合快照已暂停" or "非 Git 工作区" or "下一回合已开始"))
+                    && note is not ("No changes this turn" or "Turn snapshots paused" or "Not a Git workspace" or "Next turn already started"))
                     Post(() => AddLog($"回合快照跳过：{note}", "turn"));
-                if (result.Note == "非 Git 工作区" && changes is not null)
-                    Post(() => changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
+                if (result.Note == "Not a Git workspace" && changes is not null)
+                    Post(() => changes.MarkShadowUnavailable("Undo is not available outside Git workspaces"));
                 return;
             }
 

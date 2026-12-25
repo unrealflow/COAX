@@ -124,7 +124,7 @@
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceMd}" VerticalAlignment="Center">
         <TextBlock Classes="title" Text="VPN / mihomo" />
-        <TextBlock Classes="label" Text="{Binding Status.ExternalController, StringFormat='外部控制端口 {0}'}" />
+        <TextBlock Classes="label" Text="{Binding Status.ExternalController, StringFormat='External controller {0}'}" />
       </StackPanel>
       <Border Grid.Column="1" Classes="badge"
               Classes.running="{Binding IsRunning}" Classes.error="{Binding HasError}">
@@ -135,54 +135,54 @@
     <!-- ══════════ 配置（只读） ══════════ -->
     <Border Grid.Row="1" Classes="card" Margin="0,10,0,0">
       <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-        <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="启用" ToolTip.Tip="enabled" />
+        <TextBlock Grid.Row="0" Grid.Column="0" Classes="label" Text="Enable" ToolTip.Tip="enabled" />
         <TextBlock Grid.Row="0" Grid.Column="1" Classes="value" Text="{Binding EnabledText}" />
 
-        <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="订阅地址" ToolTip.Tip="subscriptionUrl" />
+        <TextBlock Grid.Row="1" Grid.Column="0" Classes="label" Text="Subscription URL" ToolTip.Tip="subscriptionUrl" />
         <TextBlock Grid.Row="1" Grid.Column="1" Classes="value" Text="{Binding SubscriptionUrlText}"
                    ToolTip.Tip="{Binding SubscriptionUrlText}" />
 
-        <TextBlock Grid.Row="2" Grid.Column="0" Classes="label" Text="混合端口" ToolTip.Tip="mixedPort" />
+        <TextBlock Grid.Row="2" Grid.Column="0" Classes="label" Text="Mixed port" ToolTip.Tip="mixedPort" />
         <TextBlock Grid.Row="2" Grid.Column="1" Classes="value" Text="{Binding Status.MixedPort}" />
 
-        <TextBlock Grid.Row="3" Grid.Column="0" Classes="label" Text="外部控制端口" ToolTip.Tip="externalController" />
+        <TextBlock Grid.Row="3" Grid.Column="0" Classes="label" Text="External controller" ToolTip.Tip="externalController" />
         <TextBlock Grid.Row="3" Grid.Column="1" Classes="value" Text="{Binding Status.ExternalController}" />
 
-        <TextBlock Grid.Row="4" Grid.Column="0" Classes="label" Text="模式" ToolTip.Tip="mode" />
+        <TextBlock Grid.Row="4" Grid.Column="0" Classes="label" Text="Mode" ToolTip.Tip="mode" />
         <TextBlock Grid.Row="4" Grid.Column="1" Classes="value" Text="{Binding Status.Mode}" />
 
-        <TextBlock Grid.Row="5" Grid.Column="0" Classes="label" Text="进程号" ToolTip.Tip="pid" />
+        <TextBlock Grid.Row="5" Grid.Column="0" Classes="label" Text="PID" ToolTip.Tip="pid" />
         <TextBlock Grid.Row="5" Grid.Column="1" Classes="value" Text="{Binding PidText}" />
 
-        <TextBlock Grid.Row="6" Grid.Column="0" Classes="label" Text="最近错误" ToolTip.Tip="error" />
+        <TextBlock Grid.Row="6" Grid.Column="0" Classes="label" Text="Last error" ToolTip.Tip="error" />
         <TextBlock Grid.Row="6" Grid.Column="1" Classes="value" Text="{Binding ErrorText}" />
       </Grid>
     </Border>
 
     <!-- ══════════ 操作行 ══════════ -->
     <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
-      <Button Classes="act primary" AutomationProperties.AutomationId="VpnStart" Content="启动" Margin="0,0,6,6" Command="{Binding StartCommand}" />
-      <Button Classes="act" AutomationProperties.AutomationId="VpnStop" Content="停止" Margin="0,0,6,6" Command="{Binding StopCommand}" />
-      <Button Classes="act" AutomationProperties.AutomationId="VpnUpdateSubscription" Content="更新订阅" Margin="0,0,6,6" Command="{Binding UpdateSubscriptionCommand}" />
-      <Button Classes="act" AutomationProperties.AutomationId="VpnDownloadCore" Content="下载核心" Margin="0,0,6,6" Command="{Binding DownloadCoreCommand}" />
-      <Button Classes="act" AutomationProperties.AutomationId="VpnRefresh" Content="刷新" Margin="0,0,6,6" Command="{Binding RefreshCommand}" />
+      <Button Classes="act primary" AutomationProperties.AutomationId="VpnStart" Content="Start" Margin="0,0,6,6" Command="{Binding StartCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnStop" Content="Stop" Margin="0,0,6,6" Command="{Binding StopCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnUpdateSubscription" Content="Update Subscription" Margin="0,0,6,6" Command="{Binding UpdateSubscriptionCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnDownloadCore" Content="Download Core" Margin="0,0,6,6" Command="{Binding DownloadCoreCommand}" />
+      <Button Classes="act" AutomationProperties.AutomationId="VpnRefresh" Content="Refresh" Margin="0,0,6,6" Command="{Binding RefreshCommand}" />
     </WrapPanel>
 
     <!-- ══════════ 核心下载策略（B1-C / P2-9：地址 + 白名单 + SHA-256 写回 agents.json） ══════════ -->
     <StackPanel Grid.Row="3" Spacing="4" Margin="0,2,0,0">
       <TextBox Classes="url" AutomationProperties.AutomationId="VpnSubscriptionUrl"
                Text="{Binding CoreUrl}"
-               PlaceholderText="核心下载地址（mihomo.exe，https://…；主机须在 vpn.coreAllowedHosts 内，且需配置 vpn.coreSha256）" />
+               PlaceholderText="Core download URL (mihomo.exe, https://…; the host must be in vpn.coreAllowedHosts and vpn.coreSha256 must be set)" />
       <Grid ColumnDefinitions="*,2*" ColumnSpacing="6">
         <TextBox Grid.Column="0" Classes="url" AutomationProperties.AutomationId="VpnCoreAllowedHosts"
                  Text="{Binding CoreAllowedHostsText}"
-                 PlaceholderText="vpn.coreAllowedHosts（逗号分隔）" />
+                 PlaceholderText="vpn.coreAllowedHosts (comma-separated)" />
         <TextBox Grid.Column="1" Classes="url" AutomationProperties.AutomationId="VpnCoreSha256"
                  Text="{Binding CoreSha256}"
-                 PlaceholderText="vpn.coreSha256（64 位十六进制）" />
+                 PlaceholderText="vpn.coreSha256 (64 hex characters)" />
       </Grid>
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-        <Button Grid.Column="0" Classes="act" AutomationProperties.AutomationId="VpnSaveCorePolicy" Content="保存核心策略" Command="{Binding SaveCorePolicyCommand}" />
+        <Button Grid.Column="0" Classes="act" AutomationProperties.AutomationId="VpnSaveCorePolicy" Content="Save Core Policy" Command="{Binding SaveCorePolicyCommand}" />
         <TextBlock Grid.Column="1" Classes="label" VerticalAlignment="Center"
                    Text="{Binding CorePolicyStatus}" TextTrimming="CharacterEllipsis" />
       </Grid>
@@ -192,8 +192,8 @@
     <Border Grid.Row="4" Classes="card" Margin="0,10,0,0">
       <Grid RowDefinitions="Auto,*">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Classes="label" Text="代理组（选中即切换当前节点）" />
-          <TextBlock Grid.Column="1" Classes="label" Text="{Binding Groups.Count, StringFormat='{}{0} 组'}" />
+          <TextBlock Grid.Column="0" Classes="label" Text="Proxy groups (selecting one switches the current node)" />
+          <TextBlock Grid.Column="1" Classes="label" Text="{Binding Groups.Count, StringFormat='{}{0} groups'}" />
         </Grid>
         <Panel Grid.Row="1" Margin="0,6,0,0">
           <ScrollViewer MinHeight="90" VerticalScrollBarVisibility="Auto">
@@ -216,7 +216,7 @@
           <!-- 空集提示：没有代理组时这块不再留一片空底（与 `.wf-log` 的空态同一语气）。 -->
           <TextBlock Classes="label" IsVisible="{Binding !Groups.Count}"
                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                     Text="（没有代理组 · 启动核心后点「刷新」）" />
+                     Text="(No proxy groups · start the core, then click Refresh)" />
         </Panel>
       </Grid>
     </Border>
@@ -225,7 +225,7 @@
     <Border Grid.Row="5" Classes="card" Margin="0,10,0,0">
       <Grid RowDefinitions="Auto,*">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Classes="label" Text="最近日志" />
+          <TextBlock Grid.Column="0" Classes="label" Text="Recent log" />
           <TextBlock Grid.Column="1" Classes="label" FontSize="{DynamicResource CoaxFsBadge}" Text="{Binding SubscriptionUpdatedAtText}" />
         </Grid>
         <ScrollViewer Grid.Row="1" Margin="0,6,0,0" Height="130" VerticalScrollBarVisibility="Auto">

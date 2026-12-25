@@ -140,7 +140,7 @@ public sealed class TodoItem
         {
             if (!string.IsNullOrWhiteSpace(Title)) return Title.Trim();
             var line = Body.Split('\n', 2)[0].Trim();
-            if (line.Length == 0) return "(未命名 TODO)";
+            if (line.Length == 0) return "(Untitled TODO)";
             return line.Length <= 48 ? line : line[..48] + "…";
         }
     }
@@ -189,7 +189,7 @@ public sealed record TodoQueueStats(
 {
     public int Total => Pending + Running + Paused + Done + Blocked + Failed + Cancelled;
 
-    public string Summary => $"{Pending} 待做 · {Running + Paused} 进行 · {Done} 完成 · {Blocked + Failed} 阻塞";
+    public string Summary => $"{Pending} pending · {Running + Paused} active · {Done} done · {Blocked + Failed} blocked";
 
     public static TodoQueueStats Of(IEnumerable<TodoItem> items)
     {
@@ -219,7 +219,7 @@ public sealed record TodoEventRecord(DateTimeOffset At, string Kind, string? Tod
 public sealed record TodoWorkspaceSource(string Path, string Label, TodoStore Store)
 {
     /// <summary>归属展示用：标签为空时按「未知」显示，不猜路径名。</summary>
-    public string SafeLabel => string.IsNullOrWhiteSpace(Label) ? "未知" : Label;
+    public string SafeLabel => string.IsNullOrWhiteSpace(Label) ? "Unknown" : Label;
 }
 
 /// <summary>证据校验的单条结果。</summary>

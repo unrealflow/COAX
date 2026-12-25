@@ -39,7 +39,7 @@ public sealed partial class ShellTheme : ObservableObject
     private string _themeTitle = "Coax";
 
     [ObservableProperty]
-    private string _themeSubtitle = "Grok Build 桌面版";
+    private string _themeSubtitle = "Grok Build Desktop";
 
     [ObservableProperty]
     private string? _wallpaperPath;

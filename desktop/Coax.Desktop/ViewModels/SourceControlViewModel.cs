@@ -59,8 +59,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     private const string StagedGroupKey = "staged";
     private const string UnstagedGroupKey = "unstaged";
-    private const string StagedGroupTitle = "暂存的更改";
-    private const string UnstagedGroupTitle = "更改";
+    private const string StagedGroupTitle = "Staged Changes";
+    private const string UnstagedGroupTitle = "Changes";
 
     /// <summary>Group expand state; kept across refreshes.</summary>
     private bool _stagedGroupOpen = true;
@@ -131,7 +131,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private bool _loading;
 
     [ObservableProperty]
-    private string _summary = "没有变更";
+    private string _summary = "No changes";
 
     [ObservableProperty]
     private string _branch = "";
@@ -166,10 +166,10 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     public bool ShowTree => HasChanges && IsTreeView;
 
-    public string ViewToggleTip => IsTreeView ? "切换为列表（View as List）" : "切换为树（View as Tree）";
+    public string ViewToggleTip => IsTreeView ? "View as List" : "View as Tree";
 
     /// <summary>「查看与排序」菜单里的形态项：当前是树就显示「以列表形式查看」。</summary>
-    public string ViewAsListHeader => IsTreeView ? "以列表形式查看" : "以树形式查看";
+    public string ViewAsListHeader => IsTreeView ? "View as List" : "View as Tree";
 
     public bool SortByName => SortMode == "name";
 
@@ -189,7 +189,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private string _promptHint = "";
 
     [ObservableProperty]
-    private string _promptTextLabel = "名称";
+    private string _promptTextLabel = "Name";
 
     [ObservableProperty]
     private string _promptText = "";
@@ -217,7 +217,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private string? _promptSelection;
 
     [ObservableProperty]
-    private string _promptAcceptText = "确定";
+    private string _promptAcceptText = "OK";
 
     public ObservableCollection<string> PromptOptions { get; } = [];
 
@@ -311,7 +311,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         var generation = ++_generation;
         Loading = true;
-        if (Changes.Count == 0) Summary = "正在读取…";
+        if (Changes.Count == 0) Summary = "Loading…";
         var root = _root;
         var snapshot = await Task.Run(() => SourceControlService.ReadSnapshot(root));
         if (generation != _generation) return;
@@ -352,20 +352,20 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         Branch = snapshot.Branch;
         // 非 Git 工作区但台账里有改动的：列表照常显示，提示行说明 Git 操作不可用。
         Error = !snapshot.IsRepo && Changes.Count > 0
-            ? "非 Git 工作区：仅列出工具观测到的改动，Git 操作不可用"
+            ? "Not a Git workspace: listing tool-observed changes only; Git actions unavailable"
             : snapshot.Error ?? "";
         ApplySort();
         Summary = !snapshot.IsRepo
             ? Changes.Count == 0
-                ? "源代码管理不可用"
-                : $"{Changes.Count} 个变更"
+                ? "Source control unavailable"
+                : $"{Changes.Count} changes"
             : Changes.Count == 0
-                ? "没有变更"
+                ? "No changes"
                 : snapshot.Truncated
-                    ? $"{Changes.Count}+ 个变更（仅显示前 {SourceControlService.MaxEntries} 条）"
+                    ? $"{Changes.Count}+ changes (first {SourceControlService.MaxEntries} shown)"
                     : observed > 0
-                        ? $"{Changes.Count} 个变更（{observed} 个 Git 未覆盖）"
-                        : $"{Changes.Count} 个变更";
+                        ? $"{Changes.Count} changes ({observed} not covered by Git)"
+                        : $"{Changes.Count} changes";
         RebuildRows();
         ChangesRebuilt?.Invoke(Changes);
         OnPropertyChanged(nameof(HasChanges));
@@ -436,22 +436,22 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                 if (snapshot.Changes.Any(c =>
                         string.Equals(c.RelativePath.Replace('\\', '/'), relative, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                category = "忽略";
+                category = "Ignored";
             }
             else
             {
-                category = inside ? "非 Git" : "外部";
+                category = inside ? "Non-Git" : "External";
             }
 
             var folder = inside
                 ? Path.GetDirectoryName(relative)?.Replace('\\', '/') ?? ""
                 : Path.GetDirectoryName(full) ?? "";
-            entry.ScmFolder = category == "外部"
-                ? "外部 · " + folder
+            entry.ScmFolder = category == "External"
+                ? "External · " + folder
                 : folder.Length == 0 ? $"{category} · ./" : $"{category} · {folder}/";
             entry.ScmTreePath = inside
                 ? category + "/" + relative
-                : "外部/" + entry.FileName;
+                : "External/" + entry.FileName;
             Changes.Add(entry);
             added++;
         }
@@ -485,7 +485,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         if (entry.GitPath.Length == 0)
         {
             _diffLoading.Remove(entry);
-            entry.MarkDiffUnavailable("工具结果条目没有可生成的 Git diff");
+            entry.MarkDiffUnavailable("Tool result entry has no Git diff to generate");
             DiffUpdated?.Invoke(entry);
             return;
         }
@@ -495,7 +495,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var result = await Task.Run(() => SourceControlService.LoadDiff(root, change, staged));
         _diffLoading.Remove(entry);
         if (result.Payload is { } payload) entry.Apply(payload);
-        else entry.MarkDiffUnavailable(result.Note ?? "无法生成 diff");
+        else entry.MarkDiffUnavailable(result.Note ?? "Unable to generate diff");
         DiffUpdated?.Invoke(entry);
     }
 
@@ -598,7 +598,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private void SetOutput(string text)
     {
         var lines = text.Split('\n');
-        if (lines.Length > 2000) text = string.Join('\n', lines[..2000]) + "\n…（输出过长，已截断）";
+        if (lines.Length > 2000) text = string.Join('\n', lines[..2000]) + "\n…(output truncated)";
         GitOutput = text.TrimEnd();
         GitOutputVisible = true;
     }
@@ -630,14 +630,16 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var behind = await CountRangeAsync("HEAD..@{u}").ConfigureAwait(true);
         if (ahead < 0 || behind < 0)
         {
-            SetOutput("当前分支没有上游跟踪分支：先设置 upstream 再强制推送。");
+            SetOutput("No upstream branch for this branch: set upstream before force-pushing.");
             return;
         }
         var hint = behind > 0
-            ? $"上游已有 {behind} 个提交不在本地：--force-with-lease 会用本地领先的 {ahead} 个提交覆盖远端，" +
-              $"丢弃远端这 {behind} 个提交。只在确认它们已被本地提交替换时使用。"
-            : $"用本地分支覆盖远端（--force-with-lease）；本地领先 {ahead} 个提交，远端没有新提交。";
-        ShowConfirm("强制推送（force-with-lease）", hint,
+            ? $"Upstream has {behind} commits not in this branch: --force-with-lease overwrites the remote with the " +
+              $"{ahead} local commits ahead and drops those {behind} remote commits. " +
+              "Use only when they are already replaced locally."
+            : $"Overwrite the remote with the local branch (--force-with-lease); " +
+              $"{ahead} commits ahead, no new remote commits.";
+        ShowConfirm("Force Push (force-with-lease)", hint,
             () => RunAndRefresh(["push", "--force-with-lease"], 180000));
     }
 
@@ -663,8 +665,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private void Clone() =>
-        ShowPrompt("克隆仓库", "克隆到的新目录；克隆完成后可以用「打开工作区」切过去。",
-            textLabel: "仓库地址（URL）", secondLabel: "目标目录",
+        ShowPrompt("Clone Repository", "New directory to clone into; switch to it with Open Workspace afterwards.",
+            textLabel: "Repository URL", secondLabel: "Target Directory",
             accept: async (url, dir) =>
             {
                 if (url.Length == 0 || dir.Length == 0) return;
@@ -672,20 +674,20 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                     ? dir
                     : Path.Combine(Path.GetDirectoryName(_root) ?? _root, dir);
                 var result = await GitAsync(["clone", url, target], 300000);
-                if (result.Ok) SetOutput(result.Text + "\n克隆完成：" + target);
+                if (result.Ok) SetOutput(result.Text + "\nClone complete: " + target);
             },
             hasSecond: true);
 
     [RelayCommand]
     private Task Checkout() => ShowOptionsPrompt(
-        "签出到", "选择要签出的分支。",
+        "Checkout To", "Pick the branch to check out.",
         () => SourceControlService.AllBranches(_root),
         branch => RunAndRefresh(["checkout", branch]));
 
     [RelayCommand]
     private void AddCoAuthor() =>
-        ShowPrompt("添加共同作者", "会追加到提交说明末尾：",
-            textLabel: "姓名", secondLabel: "邮箱",
+        ShowPrompt("Add Co-author", "Appended to the end of the commit message:",
+            textLabel: "Name", secondLabel: "Email",
             accept: (name, email) =>
             {
                 if (name.Length == 0 || email.Length == 0) return Task.CompletedTask;
@@ -713,7 +715,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                 SourceControlService.RunResult(_root, ["diff", "--stat"], 8000)).ConfigureAwait(true);
             if (!stat.Ok || stat.Stdout.Trim().Length == 0)
             {
-                SetOutput("没有可用的变更：先暂存或修改文件再让 AI 起草提交说明。");
+                SetOutput("Nothing to describe: stage or modify files before asking AI to draft a commit message.");
                 return;
             }
         }
@@ -740,7 +742,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             "变更统计（diff --stat）：\n" + CapBlock(stat.Stdout.Trim(), 60) + "\n\n" +
             "diff 预览（截断）：\n" + patchText;
         AiDraftRequested?.Invoke(prompt);
-        SetOutput("已把「起草提交说明」的请求放进输入框：发送后由 agent 生成。");
+        SetOutput("Draft request placed in the composer: send it to let the agent generate the message.");
     }
 
     /// <summary>提示用的代码块截断：按行保留，末尾标注总行数。</summary>
@@ -775,7 +777,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var message = CommitMessage.Trim();
         if (message.Length == 0)
         {
-            SetOutput("提交说明为空：先写一行说明再提交。");
+            SetOutput("Commit message is empty: write a summary first.");
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
@@ -796,7 +798,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var message = CommitMessage.Trim();
         if (message.Length == 0)
         {
-            SetOutput("提交说明为空：先写一行说明再提交。");
+            SetOutput("Commit message is empty: write a summary first.");
             return;
         }
         var add = await GitAsync(["add", "-A"]);
@@ -823,7 +825,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var message = CommitMessage.Trim();
         if (message.Length == 0)
         {
-            SetOutput("提交说明为空：先写一行说明再提交。");
+            SetOutput("Commit message is empty: write a summary first.");
             return;
         }
         var result = await RunAndRefresh(["commit", "-m", message]);
@@ -858,7 +860,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private void UndoLastCommit() =>
-        ShowConfirm("撤销上次提交", "把 HEAD 退回上一个提交，改动保留在暂存区（git reset --soft HEAD~1）。",
+        ShowConfirm("Undo Last Commit", "Move HEAD back one commit, keeping changes staged (git reset --soft HEAD~1).",
             () => RunAndRefresh(["reset", "--soft", "HEAD~1"]));
 
     [RelayCommand]
@@ -869,7 +871,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private void DiscardAll() =>
-        ShowConfirm("丢弃所有更改", "已跟踪文件恢复到 HEAD，未跟踪文件会被删除。这一步不可撤销。",
+        ShowConfirm("Discard All Changes", "Tracked files return to HEAD; untracked files are deleted. This cannot be undone.",
             async () =>
             {
                 // 先清 index：已暂存的新文件在 checkout 里恢复不了，重置后会落到未跟踪再被 clean 掉。
@@ -882,12 +884,12 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private void CreateBranch() =>
-        ShowPrompt("创建分支", "从当前 HEAD 新建并切过去（git checkout -b）。", accept: (name, _) =>
+        ShowPrompt("Create Branch", "Create from HEAD and switch to it (git checkout -b).", accept: (name, _) =>
             name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["checkout", "-b", name]));
 
     [RelayCommand]
     private void RenameBranch() =>
-        ShowPrompt("重命名分支", "当前分支的新名字（git branch -m）。", accept: (name, _) =>
+        ShowPrompt("Rename Branch", "New name for the current branch (git branch -m).", accept: (name, _) =>
             name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["branch", "-m", name]));
 
     [RelayCommand]
@@ -895,7 +897,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         var current = Branch;
         return ShowOptionsPrompt(
-            "删除分支", "只删除已合并的分支（git branch -d）。",
+            "Delete Branch", "Deletes merged branches only (git branch -d).",
             () => SourceControlService.LocalBranches(_root)
                 .Where(b => !string.Equals(b, current, StringComparison.OrdinalIgnoreCase))
                 .ToArray(),
@@ -907,7 +909,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         var current = Branch;
         return ShowOptionsPrompt(
-            "合并分支", "把选中的分支合并到当前分支（git merge）。",
+            "Merge Branch", "Merge the selected branch into the current one (git merge).",
             () => SourceControlService.AllBranches(_root)
                 .Where(b => !string.Equals(b, current, StringComparison.OrdinalIgnoreCase))
                 .ToArray(),
@@ -916,8 +918,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private void AddRemote() =>
-        ShowPrompt("添加远程", "例如 origin + https://example.com/repo.git。",
-            textLabel: "名称", secondLabel: "地址（URL）",
+        ShowPrompt("Add Remote", "For example origin + https://example.com/repo.git.",
+            textLabel: "Name", secondLabel: "URL",
             accept: (name, url) => name.Length == 0 || url.Length == 0
                 ? Task.CompletedTask
                 : RunAndRefresh(["remote", "add", name, url]),
@@ -925,7 +927,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private Task RemoveRemote() => ShowOptionsPrompt(
-        "移除远程", "只删本地配置，不删除远端仓库。",
+        "Remove Remote", "Removes local configuration only; the remote repository is untouched.",
         () => SourceControlService.Remotes(_root),
         remote => RunAndRefresh(["remote", "remove", remote]));
 
@@ -940,27 +942,27 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     [RelayCommand]
     private Task DropStash() => ShowOptionsPrompt(
-        "删除贮藏", "从贮藏栈里删除选中项（git stash drop）。",
+        "Drop Stash", "Delete the selected entry from the stash stack (git stash drop).",
         () => SourceControlService.StashEntries(_root),
         stash =>
         {
-            ShowConfirm("删除贮藏", $"删除 {stash}，这一步不可撤销。",
+            ShowConfirm("Drop Stash", $"Delete {stash}? This cannot be undone.",
                 () => RunAndRefresh(["stash", "drop", stash]));
             return Task.CompletedTask;
         });
 
     [RelayCommand]
     private void CreateTag() =>
-        ShowPrompt("创建标签", "在当前提交上打一个轻量标签（git tag）。", accept: (name, _) =>
+        ShowPrompt("Create Tag", "Tag the current commit (git tag).", accept: (name, _) =>
             name.Length == 0 ? Task.CompletedTask : RunAndRefresh(["tag", name]));
 
     [RelayCommand]
     private Task DeleteTag() => ShowOptionsPrompt(
-        "删除标签", "只删本地标签（git tag -d）。",
+        "Delete Tag", "Deletes local tags only (git tag -d).",
         () => SourceControlService.Tags(_root),
         tag =>
         {
-            ShowConfirm("删除标签", $"删除本地标签 {tag}。", () => RunAndRefresh(["tag", "-d", tag]));
+            ShowConfirm("Delete Tag", $"Delete local tag {tag}.", () => RunAndRefresh(["tag", "-d", tag]));
             return Task.CompletedTask;
         });
 
@@ -974,7 +976,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private bool _commitGraphVisible;
 
     [ObservableProperty]
-    private string _commitGraphTitle = "提交图";
+    private string _commitGraphTitle = "Commit Graph";
 
     public bool HasCommitGraph => CommitGraphRows.Count > 0;
 
@@ -992,7 +994,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var index = 0;
         foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
             CommitGraphRows.Add(new CommitGraphRow(index++, line));
-        CommitGraphTitle = $"{title}（{CommitGraphRows.Count} 行，虚拟化）";
+        CommitGraphTitle = $"{title} ({CommitGraphRows.Count} lines, virtualized)";
         CommitGraphVisible = true;
         OnPropertyChanged(nameof(HasCommitGraph));
         StartTrace.Mark($"scm.commitgraph rows={CommitGraphRows.Count}");
@@ -1002,7 +1004,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private async Task ShowCommitGraph()
     {
         var result = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
-        if (result.Ok) FillCommitGraph(result.Text, "提交图");
+        if (result.Ok) FillCommitGraph(result.Text, "Commit Graph");
     }
 
     [RelayCommand]
@@ -1023,7 +1025,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var upstream = await GitAsync(["rev-parse", "--abbrev-ref", "@{u}"]);
         if (!upstream.Ok)
         {
-            SetOutput("当前分支没有上游跟踪分支：先 `git push -u` 再查看 PR 详情。");
+            SetOutput("No upstream branch for this branch: `git push -u` first, then check PR details.");
             return;
         }
         var ahead = await CountRangeAsync("@{u}..HEAD").ConfigureAwait(true);
@@ -1031,22 +1033,22 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var log = await GitAsync(["log", "--oneline", "--decorate", "@{u}..HEAD"]);
         var stat = await GitAsync(["diff", "--stat", "@{u}...HEAD"]);
         var body = new System.Text.StringBuilder();
-        body.AppendLine($"分支：{branch.Text.Trim()} → {upstream.Text.Trim()}");
-        body.AppendLine($"待合入：{Math.Max(0, ahead)} 个提交；远端新增：{Math.Max(0, behind)} 个提交");
+        body.AppendLine($"Branch: {branch.Text.Trim()} → {upstream.Text.Trim()}");
+        body.AppendLine($"To merge: {Math.Max(0, ahead)} commits; new upstream: {Math.Max(0, behind)} commits");
         body.AppendLine();
-        body.AppendLine("提交：");
-        body.AppendLine(log.Ok && log.Text.Trim().Length > 0 ? log.Text.TrimEnd() : "（没有待合入提交）");
+        body.AppendLine("Commits:");
+        body.AppendLine(log.Ok && log.Text.Trim().Length > 0 ? log.Text.TrimEnd() : "(no commits to merge)");
         body.AppendLine();
-        body.AppendLine("改动统计：");
-        body.AppendLine(stat.Ok && stat.Text.Trim().Length > 0 ? stat.Text.TrimEnd() : "（没有文件改动）");
+        body.AppendLine("Diffstat:");
+        body.AppendLine(stat.Ok && stat.Text.Trim().Length > 0 ? stat.Text.TrimEnd() : "(no file changes)");
         SetOutput(body.ToString());
     }
 
     /// <summary>F1: per-repo recipes are the repository's git aliases (`.git/config` [alias]).</summary>
     [RelayCommand]
     private Task RunRecipe() => ShowOptionsPrompt(
-        "运行仓库配方",
-        "仓库级配方取自 git alias（`git config alias.*`），选中后执行并刷新。",
+        "Run Repository Recipe",
+        "Repository recipes come from git aliases (`git config alias.*`); the selected one runs and refreshes.",
         () => SourceControlService.RunResult(_root, ["config", "--get-regexp", "^alias\\."], 5000)
             .Stdout.Split('\n')
             .Select(line => line.Trim())
@@ -1077,7 +1079,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         if (entry is null || entry.GitPath.Length == 0) return;
         var code = entry.GitCode;
-        ShowConfirm("丢弃更改", $"恢复 {entry.FileName} 到 HEAD；未跟踪文件会被删除。",
+        ShowConfirm("Discard Changes", $"Restore {entry.FileName} to HEAD; untracked files are deleted.",
             async () =>
             {
                 if (entry.IsStaged)
@@ -1104,7 +1106,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         string title,
         string hint,
         Func<string, string, Task> accept,
-        string textLabel = "名称",
+        string textLabel = "Name",
         string secondLabel = "",
         bool hasSecond = false,
         IReadOnlyList<string>? options = null)
@@ -1117,7 +1119,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         PromptText = "";
         PromptSecondText = "";
         PromptHasText = options is null;
-        PromptAcceptText = "确定";
+        PromptAcceptText = "OK";
         _promptGen++;
         PromptLoading = false;
         PromptOptions.Clear();
@@ -1129,7 +1131,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         PromptSelection = PromptOptions.FirstOrDefault();
         if (!PromptHasText && !PromptHasOptions)
         {
-            PromptHint = hint + "\n（没有可选项）";
+            PromptHint = hint + "\n(no options)";
         }
         _promptAccept = accept;
         PromptOpen = true;
@@ -1144,7 +1146,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         ShowPrompt(title, hint, (option, _) => accept(option), options: Array.Empty<string>());
         var generation = _promptGen;
         PromptLoading = true;
-        PromptHint = hint + "\n正在读取候选…";
+        PromptHint = hint + "\nLoading candidates…";
 
         string[] options;
         try
@@ -1154,7 +1156,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         catch (Exception ex)
         {
             options = [];
-            if (generation == _promptGen) PromptHint = hint + "\n读取失败：" + ex.Message;
+            if (generation == _promptGen) PromptHint = hint + "\nLoad failed: " + ex.Message;
         }
 
         if (generation != _promptGen || !PromptOpen) return;
@@ -1162,7 +1164,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         PromptLoading = false;
         PromptHasOptions = PromptOptions.Count > 0;
         PromptSelection = PromptOptions.FirstOrDefault();
-        PromptHint = PromptHasOptions ? hint : hint + "\n（没有可选项）";
+        PromptHint = PromptHasOptions ? hint : hint + "\n(no options)";
     }
 
     /// <summary>宿主发起的破坏性操作确认：复用本页提示浮层，避免再开一套确认 UI。</summary>
@@ -1179,7 +1181,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         PromptLoading = false;
         PromptOptions.Clear();
         PromptSelection = null;
-        PromptAcceptText = "确认执行";
+        PromptAcceptText = "Confirm";
         _promptAccept = (_, _) => accept();
         PromptOpen = true;
     }

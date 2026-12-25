@@ -85,7 +85,7 @@ public static class ThemePackService
             var json = JsonNode.Parse(File.ReadAllText(Path.Combine(packDir, "theme.json"))) as JsonObject
                        ?? throw new InvalidDataException("theme.json 不是 JSON 对象");
             var id = SafeId(Str(json, "id") ?? Path.GetFileName(packDir));
-            if (id.Length == 0) throw new InvalidDataException("主题包 id 为空");
+            if (id.Length == 0) throw new InvalidDataException("Theme pack id is empty");
 
             Directory.CreateDirectory(PacksRoot);
             var dest = Path.Combine(PacksRoot, id);

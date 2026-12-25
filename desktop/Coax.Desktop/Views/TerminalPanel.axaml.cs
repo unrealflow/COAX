@@ -407,7 +407,7 @@ public partial class TerminalPanel : UserControl
         }
         catch (Exception ex)
         {
-            _vm.StatusText = "终端初始化失败: " + ex.Message;
+            _vm.StatusText = "Terminal initialization failed: " + ex.Message;
             _attached = false;
         }
     }
@@ -533,7 +533,7 @@ public partial class TerminalPanel : UserControl
         var history = _vm.History(30);
         if (history.Count == 0)
         {
-            flyout.Items.Add(new MenuItem { Header = "（暂无命令记录）", IsEnabled = false });
+            flyout.Items.Add(new MenuItem { Header = "(No command history yet)", IsEnabled = false });
         }
         else
         {

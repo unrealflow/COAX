@@ -445,7 +445,7 @@ public sealed class WorkspaceState
     public string WorkflowStorageInput = "workspace";
     public string WorkflowPathInput = "";
     public string WorkflowInput = "";
-    public string WorkflowStatusText = "未运行";
+    public string WorkflowStatusText = "Not running";
     public string WorkerFilter = "";
     public WorkerRow? SelectedWorker;
     public WorkflowRow? SelectedWorkflow;

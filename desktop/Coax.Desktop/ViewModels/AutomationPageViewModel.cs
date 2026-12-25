@@ -33,18 +33,18 @@ public sealed class AutomationTaskRow
         Prompt = job.Prompt;
         PromptPreview = GraphemeTruncation.Truncate(job.Prompt.Replace('\n', ' ').Trim(), 110);
         Enabled = job.Enabled;
-        Schedule = job.IsTurn ? "主回合后" : AutomationPageViewModel.DescribeCron(job.Cron);
+        Schedule = job.IsTurn ? "After Turn" : AutomationPageViewModel.DescribeCron(job.Cron);
         NextText = job.NextRun is { } next ? next.ToLocalTime().ToString("MM-dd HH:mm") : "—";
-        LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm") : "从未运行";
+        LastText = job.LastRun is { } last ? last.ToLocalTime().ToString("MM-dd HH:mm") : "Never run";
         TargetText = job.Action is { } action
-            ? $"启停作业 · {action.TargetId} → {(action.Enabled ? "打开" : "关闭")}"
+            ? $"Toggle Job · {action.TargetId} → {(action.Enabled ? "On" : "Off")}"
             : AutomationService.IsAllWorkspacesTarget(job.Workspace)
-                ? (job.IsTurn ? "主回合 · 所有工作区" : "所有工作区 · cron 不派发")
-            : AutomationService.IsSuperTarget(job.Workspace) ? "Super agent 回合"
+                ? (job.IsTurn ? "Turn · All Workspaces" : "All Workspaces · cron does not dispatch")
+            : AutomationService.IsSuperTarget(job.Workspace) ? "Super Agent Turn"
             : !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
-            : "提醒";
-        MetaText = $"{Schedule} · {TargetText} · 下次 {NextText} · 上次 {LastText}";
+            : "Reminder";
+        MetaText = $"{Schedule} · {TargetText} · Next {NextText} · Last {LastText}";
         LastStatus = job.LastStatus ?? "";
         Detail = job.Detail ?? "";
     }
@@ -65,9 +65,9 @@ public sealed class AutomationTaskRow
 
     public bool Enabled { get; }
 
-    public string EnabledText => Enabled ? "已开启" : "已暂停";
+    public string EnabledText => Enabled ? "Enabled" : "Paused";
 
-    public string ToggleText => Enabled ? "暂停任务" : "开启任务";
+    public string ToggleText => Enabled ? "Pause Task" : "Enable Task";
 
     public string Schedule { get; }
 
@@ -96,7 +96,7 @@ public sealed class AutomationTaskRow
     private static string FallbackName(string prompt)
     {
         var line = prompt.Replace("\r", "").Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim();
-        if (string.IsNullOrEmpty(line)) return "未命名任务";
+        if (string.IsNullOrEmpty(line)) return "Untitled Task";
         return GraphemeTruncation.Truncate(line, 26);
     }
 }
@@ -170,7 +170,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     public ObservableCollection<AutomationTaskRow> Tasks { get; } = [];
 
-    public ObservableCollection<string> Filters { get; } = ["已开启", "已暂停", "全部"];
+    public ObservableCollection<string> Filters { get; } = ["Enabled", "Paused", "All"];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAll))]
@@ -195,12 +195,12 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     public bool IsEmpty => Tasks.Count == 0;
 
     public string EmptyTitle => SearchText.Trim().Length > 0
-        ? "没有匹配的自动化任务"
-        : FilterIndex == 1 ? "没有已暂停的自动化任务" : "没有已开启的自动化任务";
+        ? "No matching automation tasks"
+        : FilterIndex == 1 ? "No paused automation tasks" : "No enabled automation tasks";
 
-    public string EmptyHint => "让 agent 按计划自动执行：会话摘要、代码巡检、日报整理。";
+    public string EmptyHint => "Let the agent run on a schedule: session digests, code patrols, daily reports.";
 
-    public string CountText => $"{EnabledCount} 个已开启 · {PausedCount} 个已暂停";
+    public string CountText => $"{EnabledCount} enabled · {PausedCount} paused";
 
     partial void OnFilterIndexChanged(int value) => Refresh();
 
@@ -259,10 +259,10 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private static string WorkspaceName(IReadOnlyDictionary<string, string> names, string path)
     {
         if (AutomationService.IsSuperTarget(path)) return "Super Agent";
-        if (AutomationService.IsAllWorkspacesTarget(path)) return "所有工作区";
-        if (AutomationService.IsControlTarget(path)) return "全局控制";
+        if (AutomationService.IsAllWorkspacesTarget(path)) return "All Workspaces";
+        if (AutomationService.IsControlTarget(path)) return "Global Control";
         if (names.TryGetValue(path, out var name)) return name;
-        if (string.IsNullOrEmpty(path)) return "未绑定工作区";
+        if (string.IsNullOrEmpty(path)) return "No Workspace Bound";
         try { return Path.GetFileName(path.TrimEnd('\\', '/')); }
         catch { return path; }
     }
@@ -274,7 +274,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     {
         if (row is null) return;
         AutomationService.SetJobEnabled(row.Id, row.Workspace, !row.Enabled);
-        StatusText = row.Enabled ? $"已暂停「{row.Name}」" : $"已开启「{row.Name}」";
+        StatusText = row.Enabled ? $"Paused \"{row.Name}\"" : $"Enabled \"{row.Name}\"";
     }
 
     [RelayCommand]
@@ -286,21 +286,21 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var allTurn = row.Job.IsTurn && AutomationService.IsAllWorkspacesTarget(row.Workspace);
         StatusText = AutomationService.FireNow(row.Id, row.Workspace)
             ? action is not null
-                ? $"已执行「{row.Name}」：目标 {action.TargetId} → {(action.Enabled ? "打开" : "关闭")}"
+                ? $"Ran \"{row.Name}\": target {action.TargetId} → {(action.Enabled ? "On" : "Off")}"
                 : allTurn
-                    ? $"已用激活会话的最后一条回答推送「{row.Name}」"
+                    ? $"Pushed the last answer of the active session for \"{row.Name}\""
                 : superTarget
-                    ? $"已请求派发「{row.Name}」：Super agent 空闲时开回合，忙则排队"
+                    ? $"Dispatch requested for \"{row.Name}\": runs when Super agent is idle, otherwise queued"
                 : row.Job.IsTurn
-                    ? $"已触发「{row.Name}」：使用激活会话的最后一条回答（无会话时用默认正文）"
-                    : $"已触发「{row.Name}」：脚本作业已开始执行，提醒已投递"
+                    ? $"Triggered \"{row.Name}\": uses the last answer of the active session (default body when none)"
+                    : $"Triggered \"{row.Name}\": script job started, reminder delivered"
             : action is not null
-                ? $"触发失败：「{row.Name}」启停动作未执行"
+                ? $"Trigger failed: toggle action for \"{row.Name}\" did not run"
                 : allTurn
-                    ? $"触发失败：「{row.Name}」没有驻留工作区可提供会话输入"
+                    ? $"Trigger failed: \"{row.Name}\" has no resident workspace to supply session input"
                 : superTarget
-                    ? $"触发失败：「{row.Name}」未派发（Super agent 未就绪或作业已停用）"
-                    : $"触发失败：目标工作区未驻留（{row.WorkspaceName}）";
+                    ? $"Trigger failed: \"{row.Name}\" not dispatched (Super agent not ready or job disabled)"
+                    : $"Trigger failed: target workspace is not resident ({row.WorkspaceName})";
     }
 
     /// <summary>X-06：待确认删除的自动化任务（先挂确认条，确认后才删除）。</summary>
@@ -313,7 +313,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     public string PendingDeleteTaskText => PendingDeleteTask is null
         ? ""
-        : $"确认删除自动化任务「{PendingDeleteTask.Name}」？任务定义与排期会从该工作区移除，不可恢复。";
+        : $"Delete automation task \"{PendingDeleteTask.Name}\"? The definition and schedule are removed from this workspace. This cannot be undone.";
 
     [RelayCommand]
     private void RequestDelete(AutomationTaskRow? row)
@@ -332,8 +332,8 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         if (row is null) return;
         PendingDeleteTask = null;
         StatusText = AutomationService.DeleteJob(row.Id, row.Workspace)
-            ? $"已删除「{row.Name}」"
-            : $"删除失败：「{row.Name}」已不存在";
+            ? $"Deleted \"{row.Name}\""
+            : $"Delete failed: \"{row.Name}\" no longer exists";
         Refresh();
     }
 
@@ -429,7 +429,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     /// <summary>启停作业动作不暴露工作区；内部写 @control。</summary>
     public bool ShowWorkspace => !IsJobToggleJob;
 
-    public IReadOnlyList<string> ActionOptions { get; } = ["提示词 / 脚本", "启停主作业"];
+    public IReadOnlyList<string> ActionOptions { get; } = ["Prompt / Script", "Toggle Main Job"];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsJobToggleJob))]
@@ -446,7 +446,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     /// <summary>到点直接启停 Task 1，而不是发提示词。</summary>
     public bool IsJobToggleJob => DraftActionIndex == 1;
 
-    public IReadOnlyList<string> TargetEnabledOptions { get; } = ["到点打开任务", "到点关闭任务"];
+    public IReadOnlyList<string> TargetEnabledOptions { get; } = ["Enable Job on Schedule", "Disable Job on Schedule"];
 
     [ObservableProperty]
     private int _draftTargetEnabledIndex;
@@ -532,7 +532,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     // ── 触发方式与脚本目标（对齐 ChatACP trigger / task / script / input / channels）──
 
-    public IReadOnlyList<string> TriggerOptions { get; } = ["定时", "主回合后"];
+    public IReadOnlyList<string> TriggerOptions { get; } = ["Scheduled", "After Turn"];
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsTurnJob))]
@@ -552,7 +552,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ShowTurnValidation))]
     private string _draftScript = "";
 
-    public IReadOnlyList<string> InputOptions { get; } = ["不传输入", "主输出"];
+    public IReadOnlyList<string> InputOptions { get; } = ["No Input", "Primary Output"];
 
     [ObservableProperty]
     private int _draftInputIndex = 1;
@@ -564,15 +564,15 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     [ObservableProperty]
     private string _draftError = "";
 
-    public string DrawerTitle => EditingId.Length > 0 ? "编辑自动化任务" : "新建自动化任务";
+    public string DrawerTitle => EditingId.Length > 0 ? "Edit Automation Task" : "New Automation Task";
 
     public bool IsCustom => DraftRepeatIndex == 3;
 
     public bool ShowWeekday => DraftRepeatIndex == 2;
 
-    public IReadOnlyList<string> RepeatOptions { get; } = ["每小时", "每天", "每周", "自定义 cron"];
+    public IReadOnlyList<string> RepeatOptions { get; } = ["Hourly", "Daily", "Weekly", "Custom cron"];
 
-    public IReadOnlyList<string> WeekdayOptions { get; } = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    public IReadOnlyList<string> WeekdayOptions { get; } = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
     [ObservableProperty]
     private IReadOnlyList<AutomationWorkspaceOption> _workspaceChoices = [];
@@ -637,7 +637,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 string.Equals(o.Id, toggle.TargetId, StringComparison.Ordinal));
             if (option is null)
             {
-                option = new AutomationJobOption(toggle.TargetId, toggle.TargetId + "（缺失）");
+                option = new AutomationJobOption(toggle.TargetId, toggle.TargetId + " (missing)");
                 TargetJobOptions = [.. TargetJobOptions, option];
             }
             DraftTargetJob = option;
@@ -679,20 +679,20 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     private void Save()
     {
         var name = DraftName.Trim();
-        if (name.Length == 0) { DraftError = "请填写任务名称"; return; }
+        if (name.Length == 0) { DraftError = "Task name is required"; return; }
 
         // 启停主作业：只落 cron + jobToggle，不要求提示词 / 工作区 / 渠道。
         if (IsJobToggleJob)
         {
-            if (DraftTargetJob is null) { DraftError = "请选择要启停的主作业"; return; }
+            if (DraftTargetJob is null) { DraftError = "Select the main job to toggle"; return; }
             if (string.Equals(EditingId, DraftTargetJob.Id, StringComparison.Ordinal))
             {
-                DraftError = "目标作业不能是任务自身";
+                DraftError = "Target job cannot be this task";
                 return;
             }
             if (BuildCron(out var toggleError) is not { } toggleCron)
             {
-                DraftError = toggleError ?? "cron 表达式无效";
+                DraftError = toggleError ?? "Invalid cron expression";
                 return;
             }
             var targetExists = AutomationService.AllJobs.Any(j =>
@@ -700,7 +700,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 && j.IsTurn && AutomationService.IsAllWorkspacesTarget(j.Workspace));
             if (!targetExists)
             {
-                DraftError = "目标作业不存在，或不是跨工作区的主作业";
+                DraftError = "Target job does not exist or is not a cross-workspace main job";
                 return;
             }
             var toggleId = EditingId.Length > 0 ? EditingId : NewId(name);
@@ -716,7 +716,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 DraftError = ex.Message;
                 return;
             }
-            StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
+            StatusText = EditingId.Length > 0 ? $"Updated \"{name}\"" : $"Created \"{name}\"";
             _toast?.Invoke(StatusText);
             DrawerOpen = false;
             DraftError = "";
@@ -724,7 +724,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             return;
         }
 
-        if (DraftWorkspace is null) { DraftError = "请选择关联工作区"; return; }
+        if (DraftWorkspace is null) { DraftError = "Select a workspace"; return; }
 
         var task = DraftTask.Trim();
         var script = DraftScript.Trim();
@@ -732,12 +732,12 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var superTarget = AutomationService.IsSuperTarget(DraftWorkspace.Path);
         if (allWorkspaces && !IsTurnJob)
         {
-            DraftError = "「所有工作区」只支持主回合触发";
+            DraftError = "All Workspaces supports the after-turn trigger only";
             return;
         }
         if (superTarget && IsTurnJob)
         {
-            DraftError = "Super Agent 目标只支持定时触发";
+            DraftError = "Super Agent targets support the scheduled trigger only";
             return;
         }
         if (AutomationService.ValidateCrossWorkspaceScript(DraftWorkspace.Path, script) is { } scriptError)
@@ -751,14 +751,14 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         if (prompt.Length == 0)
         {
             if (turnPush) prompt = "主回合推飞书";
-            else { DraftError = "请填写任务内容"; return; }
+            else { DraftError = "Task content is required"; return; }
         }
         if (superTarget)
         {
             if (task.Length > 0 || script.Length > 0 || DraftPrecheck.Trim().Length > 0
                 || DraftRunAgent || DraftAgentPrompt.Trim().Length > 0)
             {
-                DraftError = "全局目标只接受提示词与飞书渠道：任务 / 脚本 / 前置检查 / agent 段不适用";
+                DraftError = "Global targets accept prompts and Feishu channels only; task, script, precheck, and agent sections do not apply";
                 return;
             }
         }
@@ -769,7 +769,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             var built = BuildCron(out var error);
             if (built is null)
             {
-                DraftError = error ?? "cron 表达式无效";
+                DraftError = error ?? "Invalid cron expression";
                 return;
             }
             cron = built;
@@ -777,7 +777,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
         if (task.Length > 0 && script.Length > 0)
         {
-            DraftError = "任务标签与脚本命令只能二选一";
+            DraftError = "Set either a task label or a script command, not both";
             return;
         }
 
@@ -789,7 +789,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var agentPrompt = DraftAgentPrompt.Trim();
         if (DraftRunAgent && !IsTurnJob && agentPrompt.Length == 0)
         {
-            DraftError = "开启「交给 agent 分析」时必须填写 agent 提示词（可用 {logPath}）";
+            DraftError = "Analyze with agent requires an agent prompt ({logPath} is available)";
             return;
         }
         var agentTimeoutMs = 0;
@@ -797,7 +797,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         {
             if (!double.TryParse(DraftAgentTimeoutMinutes.Trim(), out var minutes) || minutes <= 0)
             {
-                DraftError = "agent 超时请填正数分钟（留空 = 默认 10 分钟）";
+                DraftError = "Agent timeout must be a positive number of minutes (blank = 10 min default)";
                 return;
             }
             agentTimeoutMs = (int)Math.Round(minutes * 60_000);
@@ -827,7 +827,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
             DraftError = ex.Message;
             return;
         }
-        StatusText = EditingId.Length > 0 ? $"已更新「{name}」" : $"已创建「{name}」";
+        StatusText = EditingId.Length > 0 ? $"Updated \"{name}\"" : $"Created \"{name}\"";
         _toast?.Invoke(StatusText);
         DrawerOpen = false;
         DraftError = "";
@@ -854,7 +854,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         if (IsTurnJob)
         {
             list.AddRange(registered);
-            list.Add(new AutomationWorkspaceOption(AutomationService.AllWorkspacesTarget, "所有工作区"));
+            list.Add(new AutomationWorkspaceOption(AutomationService.AllWorkspacesTarget, "All Workspaces"));
         }
         else
         {
@@ -907,7 +907,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         DraftRunAgent = false;
         DraftAgentPrompt = "";
         DraftAgentTimeoutMinutes = "";
-        if (string.IsNullOrWhiteSpace(DraftName)) DraftName = "主回合推飞书";
+        if (string.IsNullOrWhiteSpace(DraftName)) DraftName = "Push Turn Answer";
         DraftPrompt = "";
         DraftError = "";
         NotifyActionFlags();
@@ -918,7 +918,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         error = null;
         if (!TryParseTime(DraftTime, out var hour, out var minute))
         {
-            error = "时间格式应为 HH:mm";
+            error = "Time must be HH:mm";
             return null;
         }
         return DraftRepeatIndex switch
@@ -934,7 +934,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
     {
         error = null;
         if (CronExpression.TryParse(cron, out _, out var parseError)) return cron.Trim();
-        error = parseError ?? "cron 表达式无效";
+        error = parseError ?? "Invalid cron expression";
         return null;
     }
 
@@ -982,21 +982,21 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         var minute = parts[0];
         var hour = parts[1];
         if (hour == "*" && minute == "*" && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
-            return "每分钟";
+            return "Every minute";
         if (hour == "*" && int.TryParse(minute, out var mm) && parts[2] == "*" && parts[3] == "*" && parts[4] == "*")
-            return $"每小时第 {mm} 分";
+            return $"Hourly at minute {mm}";
         if (int.TryParse(hour, out var h) && int.TryParse(minute, out var m) && parts[2] == "*" && parts[3] == "*")
         {
-            if (parts[4] == "*") return $"每天 {h:00}:{m:00}";
+            if (parts[4] == "*") return $"Daily {h:00}:{m:00}";
             if (int.TryParse(parts[4], out var dow) && dow is >= 0 and <= 7)
-                return $"每周{WeekdayName(dow == 7 ? 0 : dow)} {h:00}:{m:00}";
+                return $"Weekly on {WeekdayName(dow == 7 ? 0 : dow)} {h:00}:{m:00}";
         }
-        return $"自定义 · {cron}";
+        return $"Custom · {cron}";
     }
 
     private static string WeekdayName(int dow) => dow switch
     {
-        0 => "日", 1 => "一", 2 => "二", 3 => "三", 4 => "四", 5 => "五", 6 => "六", _ => "?",
+        0 => "Sun", 1 => "Mon", 2 => "Tue", 3 => "Wed", 4 => "Thu", 5 => "Fri", 6 => "Sat", _ => "?",
     };
 
     /// <summary>

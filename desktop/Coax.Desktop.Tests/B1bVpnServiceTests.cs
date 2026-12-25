@@ -194,7 +194,7 @@ public sealed class B1bVpnServiceTests : IDisposable
             vm.CoreAllowedHostsText = "cdn.example.com, example.com";
             vm.CoreSha256 = new string('a', 64);
             vm.SaveCorePolicyCommand.Execute(null);
-            Assert.Equal("已保存", vm.CorePolicyStatus);
+            Assert.Equal("Saved", vm.CorePolicyStatus);
 
             var cfg = VpnService.ReadConfigForTest();
             Assert.Equal(["cdn.example.com", "example.com"], cfg.CoreAllowedHosts);
@@ -226,8 +226,8 @@ public sealed class B1bVpnServiceTests : IDisposable
             vm.ReleaseResources();
             vm.CoreAllowedHostsText = "example.com";
             vm.SaveCorePolicyCommand.Execute(null);
-            Assert.StartsWith("保存失败：", vm.CorePolicyStatus);
-            Assert.Contains("写入失败", vm.CorePolicyStatus);
+            Assert.StartsWith("Save failed: ", vm.CorePolicyStatus);
+            Assert.Contains("Write failed", vm.CorePolicyStatus);
         }
         finally
         {
@@ -251,14 +251,14 @@ public sealed class B1bVpnServiceTests : IDisposable
 
             vm.Status = vm.Status with { Error = "core-host-not-allowed" };
             Assert.Contains("vpn.coreAllowedHosts", vm.ErrorText);
-            Assert.Contains("保存核心策略", vm.ErrorText);
+            Assert.Contains("Save Core Policy", vm.ErrorText);
 
             vm.Status = vm.Status with { Error = "core-hash-missing" };
             Assert.Contains("vpn.coreSha256", vm.ErrorText);
-            Assert.Contains("保存核心策略", vm.ErrorText);
+            Assert.Contains("Save Core Policy", vm.ErrorText);
 
             vm.Status = vm.Status with { Error = "core-download-failed" };
-            Assert.Contains("先停止", vm.ErrorText);
+            Assert.Contains("stop mihomo", vm.ErrorText);
         }
         finally
         {

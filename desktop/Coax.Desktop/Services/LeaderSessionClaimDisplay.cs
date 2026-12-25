@@ -6,7 +6,7 @@ namespace Coax.Desktop.Services;
 /// <summary>面板一行的 Claim 摘要：<see cref="Text"/> 给界面显示，<see cref="Claimed"/> 区分「有活属主」与无主。</summary>
 public sealed record LeaderSessionClaimInfo(string Text, bool Claimed)
 {
-    public static readonly LeaderSessionClaimInfo None = new("无 Claim", false);
+    public static readonly LeaderSessionClaimInfo None = new("No claim", false);
 }
 
 /// <summary>
@@ -48,22 +48,22 @@ public static class LeaderSessionClaimDisplay
         if (claim.ReleasedAt is not null || !ownerAlive)
         {
             var why = claim.ReleasedAt is not null
-                ? $"PID {owner.Pid} 已释放"
-                : $"属主进程 PID {owner.Pid} 已退出";
+                ? $"PID {owner.Pid} released"
+                : $"Owner process PID {owner.Pid} exited";
             if (claim.Takeover is { } pending && pending.ByWindowId != owner.WindowId &&
                 LeaderSessionClaimStore.IsPidAlive(pending.ByPid))
             {
                 return new LeaderSessionClaimInfo(
-                    $"接管中：{ProgramName(pending.ByPid)} · PID {pending.ByPid}（{why}）", true);
+                    $"Taking over: {ProgramName(pending.ByPid)} · PID {pending.ByPid} ({why})", true);
             }
-            return new LeaderSessionClaimInfo($"无 Claim（{why}）", false);
+            return new LeaderSessionClaimInfo($"No claim ({why})", false);
         }
 
-        var text = $"Claim：{ProgramName(owner.Pid)} · PID {owner.Pid}";
+        var text = $"Claim: {ProgramName(owner.Pid)} · PID {owner.Pid}";
         if (claim.Takeover is { } takeover && takeover.ByWindowId != owner.WindowId &&
             LeaderSessionClaimStore.IsPidAlive(takeover.ByPid))
         {
-            text += $" · 接管请求：{ProgramName(takeover.ByPid)} · PID {takeover.ByPid}";
+            text += $" · Takeover requested: {ProgramName(takeover.ByPid)} · PID {takeover.ByPid}";
         }
         return new LeaderSessionClaimInfo(text, true);
     }
@@ -71,7 +71,7 @@ public static class LeaderSessionClaimDisplay
     /// <summary>pid → 进程名（如 Coax.Desktop / Code）；查不到或已退出时退回 PID 文本。</summary>
     public static string ProgramName(int pid)
     {
-        if (pid <= 0) return "未知程序";
+        if (pid <= 0) return "Unknown program";
         try
         {
             using var process = Process.GetProcessById(pid);

@@ -11,7 +11,7 @@ namespace Coax.Desktop.Controls;
 internal static class JsonText
 {
     /// <summary>尾注以「…（」开头；只认已知截断尾注，避免把「JSON + 散文」误判成文档。</summary>
-    private const string TruncationMarker = "\u2026\uFF08";
+    private static readonly string[] TruncationMarkers = ["\u2026\uFF08", "\u2026("];
 
     /// <summary>前缀最多回退这么多层括号，避免病态输入把解析拖成二次复杂度。</summary>
     private const int MaxPrefixAttempts = 8;
@@ -28,7 +28,12 @@ internal static class JsonText
             return true;
         }
 
-        var marker = trimmed.IndexOf(TruncationMarker, StringComparison.Ordinal);
+        var marker = -1;
+        foreach (var candidate in TruncationMarkers)
+        {
+            var at = trimmed.IndexOf(candidate, StringComparison.Ordinal);
+            if (at >= 0 && (marker < 0 || at < marker)) marker = at;
+        }
         if (marker < 0) return false;
         var prefix = trimmed[..marker].TrimEnd();
         var bounds = BalancedEnds(prefix);

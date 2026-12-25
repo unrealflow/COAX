@@ -163,7 +163,7 @@ public static class StreamCap
 {
     public const int MaxChars = SessionRuntime.MaxRowChars;
 
-    public const string Marker = "\n\n…（已截断：超过单行字符上限）";
+    public const string Marker = "\n\n…(truncated: single-line limit reached)";
 
     public static void Append(System.Text.StringBuilder sink, string chunk, ref bool truncated)
     {
@@ -1527,10 +1527,10 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     }
 
     public string HeadText => IsRunning
-        ? "思考中"
+        ? "Thinking"
         : DurationSeconds is { } seconds
-            ? $"思考 {seconds:0}s"
-            : "思考过程";
+            ? $"Thinking {seconds:0}s"
+            : "Thinking";
 
     [RelayCommand]
     private void Toggle() => CycleFold();
@@ -2076,7 +2076,7 @@ public sealed partial class ToolRow : TranscriptRow
     }
 
     /// <summary>内联段超过 64K 时的提示：接在区间正文后面，不占全文。</summary>
-    public const string InlineTruncationNote = "\n\n…（内联仅显示前 64000 字符，点「查看全文」看完整输出）";
+    public const string InlineTruncationNote = "\n\n…(inline view shows the first 64,000 characters; click View full text for the complete output)";
 
     /// <summary>
     /// 把输出段正文接到全文上：段只保存区间，64K 内联不再复制一份前缀（M3）。
@@ -2098,7 +2098,7 @@ public sealed partial class ToolRow : TranscriptRow
             section.SetBodySlice(fullText, 0, inlineLength, suffix);
             return;
         }
-        var created = new ToolSection("输出", "output", "");
+        var created = new ToolSection("Output", "output", "");
         created.SetBodySlice(fullText, 0, inlineLength, suffix);
         OutputSection = created;
         Sections.Add(created);
@@ -2120,7 +2120,7 @@ public sealed partial class ToolRow : TranscriptRow
             section.UpdateBody(body);
             return;
         }
-        var created = new ToolSection("输出", "output", body);
+        var created = new ToolSection("Output", "output", body);
         OutputSection = created;
         Sections.Add(created);
     }
@@ -2345,10 +2345,10 @@ public sealed partial class ToolRow : TranscriptRow
     public bool IsUnknownStatus =>
         !string.IsNullOrEmpty(Status) && !IsRunning && !IsCompleted && !IsFailed && !IsCancelled && !IsRetired;
 
-    public string StatusText => IsRunning ? "运行中"
-        : IsFailed ? "失败"
-        : IsCancelled ? "已取消"
-        : IsCompleted ? "完成"
+    public string StatusText => IsRunning ? "Running"
+        : IsFailed ? "Failed"
+        : IsCancelled ? "Cancelled"
+        : IsCompleted ? "Completed"
         : IsRetired ? ""
         : Status;
 
@@ -2625,7 +2625,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
 
     public bool IsCompleted => !IsFailed && !IsRunning && Items.Count > 0 && Items.All(i => i.IsCompleted);
 
-    public string StatusText => IsFailed ? "失败" : IsRunning ? "运行中" : IsCompleted ? "完成" : "";
+    public string StatusText => IsFailed ? "Failed" : IsRunning ? "Running" : IsCompleted ? "Completed" : "";
 
     public void Add(ToolRow row)
     {
@@ -2790,7 +2790,7 @@ public sealed partial class ToolBatchRow : TranscriptRow
         var anyRunning = Items.Any(i => i.IsRunning);
         var running = !failed && anyRunning;
         var completed = !failed && !running && Items.Count > 0 && Items.All(i => i.IsCompleted);
-        var status = failed ? "失败" : running ? "运行中" : completed ? "完成" : "";
+        var status = failed ? "Failed" : running ? "Running" : completed ? "Completed" : "";
         var label = Label;
         var kind = KindTag;
         var read = BeadRead;
@@ -2876,8 +2876,8 @@ public sealed partial class TruncationRow : TranscriptRow
     /// 展开态用整段参与者聚合（Grok 的 <c>limit=None</c>），没有可命名工具时退回计数。
     /// </summary>
     public string Label => IsOpen
-        ? TruncationLabel(_runItems.Count > 0 ? _runItems : Items, $"{Math.Max(Participants - 1, 0)} 个工具与思考")
-        : TruncationLabel(Items, $"还有 {Math.Max(Items.Count - 1, 0)} 条未展开");
+        ? TruncationLabel(_runItems.Count > 0 ? _runItems : Items, $"{Math.Max(Participants - 1, 0)} more tools and thoughts")
+        : TruncationLabel(Items, $"{Math.Max(Items.Count - 1, 0)} more collapsed");
 
     private static string TruncationLabel(IEnumerable<TranscriptRow> items, string fallback)
     {
@@ -3241,7 +3241,7 @@ public sealed partial class ElicitationFieldViewModel : ObservableObject
 
         // choice 字段统一追加「Custom / Other」行（ChatACP `askHandler.ts:129-131` 同语义）。
         if (options.Count > 0)
-            Options.Add(new ElicitationOptionViewModel(CustomOptionId, "Custom / Other", "输入自定义答案"));
+            Options.Add(new ElicitationOptionViewModel(CustomOptionId, "Custom / Other", "Enter a custom answer"));
 
         foreach (var option in Options)
         {
@@ -3435,8 +3435,8 @@ public sealed partial class ElicitationCardRow : TranscriptRow
     public ObservableCollection<ElicitationDotViewModel> Dots { get; }
 
     public string HeaderTitle => string.Equals(Mode, "form", StringComparison.OrdinalIgnoreCase)
-        ? "表单追问"
-        : "Agent 追问";
+        ? "Form follow-up"
+        : "Agent follow-up";
 
     /// <summary>多题时才显示题号点与进度胶囊（nx 里的 <c>k</c>）。</summary>
     public bool IsMultiQuestion => Fields.Count > 1;
@@ -3450,7 +3450,7 @@ public sealed partial class ElicitationCardRow : TranscriptRow
 
     public int AnsweredCount => Fields.Count(f => f.HasAnswer);
 
-    public string ProgressText => $"第 {CurrentIndex + 1} / {Fields.Count} 题 · 已答 {AnsweredCount}";
+    public string ProgressText => $"Question {CurrentIndex + 1} / {Fields.Count} · {AnsweredCount} answered";
 
     public bool HasPrev => CurrentIndex > 0;
 
@@ -3605,7 +3605,7 @@ public sealed partial class PlanRow : TranscriptRow
 
     public bool IsExpanded { get; set; } = true;
 
-    public string Summary => $"计划 {DoneCount}/{TotalCount}";
+    public string Summary => $"Plan {DoneCount}/{TotalCount}";
 
     /// <summary>清单标题右侧的计数胶囊（nx `.plan-count`）。</summary>
     public string CountText => $"{DoneCount}/{TotalCount}";

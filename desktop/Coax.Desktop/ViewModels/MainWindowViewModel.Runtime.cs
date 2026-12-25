@@ -165,7 +165,7 @@ public partial class MainWindowViewModel
             if (!ReferenceEquals(state, _state)) return;
             Composer.InsertAtCaret(Composer.MentionPath(file).TrimEnd());
             FocusComposerAt(Composer.CaretIndex);
-            AddAction("已加入对话：" + Path.GetFileName(file), "chat", "已插入文件引用");
+            AddAction("Added to chat: " + Path.GetFileName(file), "chat", "File reference inserted");
         });
         // 右键「复制路径 / 复制相对路径」：原实现只发事件、全仓没有订阅方，
         // 菜单点了没有任何效果（真 bug）。这里落到进程级剪贴板实现上，
@@ -196,11 +196,11 @@ public partial class MainWindowViewModel
         var copied = await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true);
         if (copied)
         {
-            AddAction("已复制：" + text, "files", "已复制路径");
+            AddAction("Copied: " + text, "files", "Path copied");
             return;
         }
-        AddAction("复制路径失败：" + text, "files", "");
-        ShowToast("复制路径失败：剪贴板被其它程序占用或不可用，请重试");
+        AddAction("Failed to copy path: " + text, "files", "");
+        ShowToast("Failed to copy path: the clipboard is busy or unavailable, try again");
     }
 
     /// <summary>首次用到查看器时接线（幂等）。</summary>
@@ -222,7 +222,7 @@ public partial class MainWindowViewModel
             if (!ReferenceEquals(state, _state)) return;
             Composer.InsertAtCaret(Composer.MentionPath(path).TrimEnd());
             FocusComposerAt(Composer.CaretIndex);
-            AddAction("已加入对话：" + Path.GetFileName(path), "chat", "已插入文件引用");
+            AddAction("Added to chat: " + Path.GetFileName(path), "chat", "File reference inserted");
         });
         // 「在文件树中定位」：展开文件面板并选中目标，即使树从未加载也执行。
         state.FileViewer.RevealInTreeRequested += path => Post(() =>
@@ -292,7 +292,7 @@ public partial class MainWindowViewModel
             if (!ReferenceEquals(state, _state)) return;
             InputText = prompt;
             ComposerFocusRequested?.Invoke();
-            ShowToast("提交说明请求已填入输入框：发送后由 agent 起草");
+            ShowToast("Commit message request loaded into the input; the agent drafts it when you send");
         });
     }
 
@@ -407,8 +407,8 @@ public partial class MainWindowViewModel
         foreach (var reminder in delivery.Delivered)
         {
             reminder.Delivered = true;
-            Post(() => AddAction($"cron 提醒 {reminder.Title} → {Truncate(reminder.Prompt, 80)}",
-                "automation", $"cron {reminder.JobId} 提醒"));
+            Post(() => AddAction($"cron reminder {reminder.Title} → {Truncate(reminder.Prompt, 80)}",
+                "automation", $"cron {reminder.JobId} reminder"));
         }
         if (delivery.Fill is { } fill)
         {
@@ -416,7 +416,7 @@ public partial class MainWindowViewModel
             InputText = fill.Prompt;
         }
         else if (delivery.PreservedCount > 0)
-            Post(() => ShowToast($"该工作区有 {delivery.PreservedCount} 条 cron 提醒，草稿已保留"));
+            Post(() => ShowToast($"This workspace has {delivery.PreservedCount} cron reminders; the draft was kept"));
         // 切工作区会带走一批行与图片；在后台线程收一次，不卡当前切换。
         _ = Task.Run(MemoryGuard.TrimIfHigh);
     }

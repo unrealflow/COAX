@@ -91,7 +91,7 @@ public sealed class SidebarViewModelTests
 
         Assert.Equal([@"C:\ws-a"], host.Launched);
         Assert.Single(host.Problems);
-        Assert.Contains("目录不存在", host.Problems[0]);
+        Assert.Contains("Workspace directory not found", host.Problems[0]);
     }
 
     [Fact]

@@ -479,7 +479,7 @@ public partial class MainWindow
             });
             var waiting = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "⏳", 8000);
             var waitingTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
-            Check("SA5/waiting", waiting && waitingTip.Contains("等待回报", StringComparison.Ordinal),
+            Check("SA5/waiting", waiting && waitingTip.Contains("Awaiting report", StringComparison.Ordinal),
                 $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' tip='{waitingTip}'");
 
             // 应用内输入落在观察窗内 → 已取消。
@@ -497,7 +497,7 @@ public partial class MainWindow
                 vm.ProbeNoteDispatchedTurnEnded(localId, DispatchedTurnStatus.Completed, "第二段已完成"));
             var reported = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "✓", 15000);
             var reportedTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
-            Check("SA5/reported", reported && reportedTip.Contains("已回报", StringComparison.Ordinal),
+            Check("SA5/reported", reported && reportedTip.Contains("Reported", StringComparison.Ordinal),
                 $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' " +
                 $"tip='{reportedTip}'");
 

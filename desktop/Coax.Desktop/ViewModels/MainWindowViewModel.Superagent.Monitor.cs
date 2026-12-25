@@ -143,7 +143,7 @@ public partial class MainWindowViewModel
     private void OnSuperagentTodoNotice(SuperagentTodoNotice notice)
     {
         var runtime = EnsureSuperRuntime();
-        var row = new SuperagentNoticeRow(notice.Message, "打开 TODO 页",
+        var row = new SuperagentNoticeRow(notice.Message, "Open TODO page",
             SuperagentNoticeAction.Todo, notice.Workspace);
         row.Activated += target => _ = OpenSuperagentNoticeAsync(target);
         runtime.Rows.Add(row);
@@ -243,7 +243,7 @@ public partial class MainWindowViewModel
                       $"结束状态：{SuperagentReportWriter.StatusText(turn.Status)} · 第 {turn.TurnSeq} 轮\n" +
                       $"最后一条助手消息：{summary}\n" +
                       $"文档：{report.Path}";
-        var row = new SuperagentNoticeRow(message, "查看完整最后一回合",
+        var row = new SuperagentNoticeRow(message, "View the last turn in full",
             SuperagentNoticeAction.Report, report.Path);
         row.Activated += target => _ = OpenSuperagentNoticeAsync(target);
 
@@ -321,7 +321,7 @@ public partial class MainWindowViewModel
                 if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(row.Target)
                         .ConfigureAwait(true) is null)
                 {
-                    ShowToast("工作区已移除，无法打开 TODO 页");
+                    ShowToast("The workspace was removed; cannot open the TODO page");
                     return;
                 }
                 OpenTodoPageCommand.Execute(null);
@@ -331,7 +331,7 @@ public partial class MainWindowViewModel
                 var path = row.Target;
                 if (!File.Exists(path))
                 {
-                    ShowToast("回报文档已轮转删除：" + path);
+                    ShowToast("Report document rotated out and deleted: " + path);
                     return;
                 }
                 var workspace = WorkspaceForPath(path);

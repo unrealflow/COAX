@@ -713,7 +713,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
         if (active is not null) active.NotifyMode = notifyMode;
 
         if (slot.Session is null)
-            return Fail(workerId, "WORKER_NOT_STARTED", slot.LastError ?? "worker 未启动");
+            return Fail(workerId, "WORKER_NOT_STARTED", slot.LastError ?? "worker not started");
 
         // 焦点会话可能属于另一个会话；prompt 只投给它。
         var promptSessionId = active?.SessionId;
@@ -817,7 +817,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 }
                 notice = BuildNotice(slot, writesBefore, "cancelled");
                 notice.Ok = false;
-                notice.Text = $"[ChatACP Worker 已取消] {slot.Label} · duty={slot.Duty}";
+                notice.Text = $"[ChatACP Worker cancelled] {slot.Label} · duty={slot.Duty}";
             }
             EndSpectator(slot, "cancelled");
             Inbox.Enqueue(WorkspaceId, notice);
@@ -857,7 +857,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 notice = BuildNotice(slot, writesBefore, null);
                 notice.Ok = false;
                 notice.LastError = ex.Message;
-                notice.Text = string.Join('\n', $"[ChatACP Worker 失败] {slot.Label} · duty={slot.Duty}", ex.Message);
+                notice.Text = string.Join('\n', $"[ChatACP Worker failed] {slot.Label} · duty={slot.Duty}", ex.Message);
             }
             EndSpectator(slot, "error");
             Inbox.Enqueue(WorkspaceId, notice);
@@ -1599,9 +1599,9 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
             var sections = new List<WorkerMessageDetailSection>();
             if (record.Detail is { Length: > 0 } inputJson)
             {
-                sections.Add(new WorkerMessageDetailSection { Kind = "input", Label = "输入", Body = inputJson });
+                sections.Add(new WorkerMessageDetailSection { Kind = "input", Label = "Input", Body = inputJson });
             }
-            sections.Add(new WorkerMessageDetailSection { Kind = "output", Label = "输出", Body = output });
+            sections.Add(new WorkerMessageDetailSection { Kind = "output", Label = "Output", Body = output });
             record.DetailSections = sections;
         }
     }
@@ -1717,8 +1717,8 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
         var preset = WorkerDuty.GetPreset(slot.Duty);
         var ok = slot.Status != WorkerSlotStatus.Error;
         var text = string.Join('\n',
-            $"[ChatACP Worker 完成] {slot.Label} · duty={slot.Duty}（{preset.LabelZh}）· status={slot.Status}",
-            writes.Count > 0 ? "写入：" + string.Join(", ", writes) : "写入：无",
+            $"[ChatACP Worker completed] {slot.Label} · duty={slot.Duty} ({preset.LabelZh}) · status={slot.Status}",
+            writes.Count > 0 ? "Writes: " + string.Join(", ", writes) : "Writes: none",
             stopReason is null ? "" : $"stopReason={stopReason}",
             "",
             assistant.Length > 4000 ? assistant[^4000..] : assistant);

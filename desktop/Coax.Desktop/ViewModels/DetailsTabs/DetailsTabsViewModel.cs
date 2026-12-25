@@ -480,9 +480,9 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
         _refreshDeferred = false;
         DetailsTabRefreshes++;
         var desired = new List<DetailsTabRow>();
-        if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "工作台", "IconLayers"));
-        if (FilesTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Files, "文件", "IconFolderTree"));
-        if (SourceControlTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.SourceControl, "源代码管理", "IconGitBranch"));
+        if (WorkbenchTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Workbench, "Workbench", "IconLayers"));
+        if (FilesTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Files, "Files", "IconFolderTree"));
+        if (SourceControlTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.SourceControl, "Source Control", "IconGitBranch"));
         foreach (var t in _host.TerminalTabs)
         {
             // D1：拆到副组的终端不再出现在主组条上（PTY 与视图实例不动，只是归属变了）。
@@ -498,13 +498,13 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
                 Accent = ParseAccent(t.Color),
             });
         }
-        if (InspectorTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Inspector, "检查器", "IconActivity"));
+        if (InspectorTabOpen) desired.Add(MakeDetailsTab(DetailsTabKind.Inspector, "Inspector", "IconActivity"));
         if (AgentRunsTabOpen)
         {
             desired.Add(new DetailsTabRow
             {
                 Kind = AgentRunsTabKind,
-                Title = "Agent 运行",
+                Title = "Agent Runs",
                 IconKey = "IconZap",
                 IsBusy = _host.AgentRunningCount > 0,
             });
@@ -574,11 +574,11 @@ public sealed partial class DetailsTabsViewModel : ObservableObject, IPaneFreeza
             }
             var (title, icon) = tabRef.Kind switch
             {
-                0 => ("工作台", "IconLayers"),
-                1 => ("文件", "IconFolderTree"),
-                3 => ("检查器", "IconActivity"),
-                AgentRunsTabIndex => ("Agent 运行", "IconZap"),
-                SourceControlTabIndex => ("源代码管理", "IconGitBranch"),
+                0 => ("Workbench", "IconLayers"),
+                1 => ("Files", "IconFolderTree"),
+                3 => ("Inspector", "IconActivity"),
+                AgentRunsTabIndex => ("Agent Runs", "IconZap"),
+                SourceControlTabIndex => ("Source Control", "IconGitBranch"),
                 VpnTabIndex => ("VPN", "IconGlobe"),
                 _ => ("", ""),
             };

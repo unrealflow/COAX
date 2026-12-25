@@ -86,7 +86,7 @@ public sealed class TodoAggregationTests : IDisposable
         foreach (var row in pending)
         {
             Assert.False(string.IsNullOrWhiteSpace(row.WorkspaceLabel));
-            Assert.NotEqual("未知", row.WorkspaceLabel);
+            Assert.NotEqual("Unknown", row.WorkspaceLabel);
             Assert.Equal(WorkspaceLauncher.DisplayName(row.WorkspacePath), row.WorkspaceLabel);
         }
         Assert.True(pending
@@ -95,10 +95,10 @@ public sealed class TodoAggregationTests : IDisposable
             .First(row => row.WorkspacePath == _betaPath).IsCurrentWorkspace);
         // 归属提示带完整路径，可悬停核对。
         Assert.Contains(_betaPath, page.Pending.First(row => row.WorkspacePath == _betaPath).WorkspaceTip);
-        Assert.Contains("3 个工作区", page.StatsText);
+        Assert.Contains("3 workspaces", page.StatsText);
         Assert.Equal(new[]
         {
-            "全部工作区", "仅当前工作区", WorkspaceLauncher.DisplayName(_alphaPath),
+            "All Workspaces", "Current Workspace Only", WorkspaceLauncher.DisplayName(_alphaPath),
             WorkspaceLauncher.DisplayName(_betaPath), WorkspaceLauncher.DisplayName(_gammaPath),
         }, page.WorkspaceFilters.ToArray());
         Assert.False(page.IsFiltered);
@@ -160,7 +160,7 @@ public sealed class TodoAggregationTests : IDisposable
         page.StatusFilterIndex = 3;
         Assert.True(page.IsEmpty);
         Assert.True(page.IsFiltered);
-        Assert.Equal("没有匹配的 TODO", page.EmptyTitle);
+        Assert.Equal("No matching TODOs", page.EmptyTitle);
     }
 
     [Fact]
@@ -178,7 +178,7 @@ public sealed class TodoAggregationTests : IDisposable
         Assert.Contains(WorkspaceLauncher.DisplayName(_betaPath), page.LoadErrorText);
         // 失败工作区被隔离后条目为空，但其它工作区照常显示，且头牌可见。
         Assert.Equal(["alpha-1"], page.Pending.Select(row => row.Title).ToArray());
-        Assert.Contains("读取失败", page.StatsText);
+        Assert.Contains("failed to load", page.StatsText);
     }
 
     [Fact]

@@ -156,9 +156,9 @@ public sealed class DispatchedSessionTracker : IDisposable
         if (latest is null) return "";
         return latest.Phase switch
         {
-            DispatchedReportPhase.Waiting => "等待回报 · 剩余 " + RemainingText(latest.EndedAt, _now(), _window),
-            DispatchedReportPhase.Cancelled => "已取消回报：你在观察窗内操作了 Coax",
-            DispatchedReportPhase.Reported => "已回报：结果已写入 Super 会话",
+            DispatchedReportPhase.Waiting => "Awaiting report · " + RemainingText(latest.EndedAt, _now(), _window) + " left",
+            DispatchedReportPhase.Cancelled => "Report cancelled: you interacted with Coax during the observation window",
+            DispatchedReportPhase.Reported => "Reported: the result was written to the Super session",
             _ => "",
         };
     }

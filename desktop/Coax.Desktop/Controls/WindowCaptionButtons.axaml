@@ -10,15 +10,15 @@
   -->
   <StackPanel Orientation="Horizontal" Spacing="0">
     <Button AutomationProperties.AutomationId="CaptionMinimize" Classes="capBtn"
-            ToolTip.Tip="最小化" Click="OnMinimizeClick">
+            ToolTip.Tip="Minimize" Click="OnMinimizeClick">
       <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconMinus}" />
     </Button>
     <Button AutomationProperties.AutomationId="CaptionMaximize" Classes="capBtn"
-            ToolTip.Tip="最大化 / 还原" Click="OnMaximizeClick">
+            ToolTip.Tip="Maximize / Restore" Click="OnMaximizeClick">
       <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="1.8" Data="{StaticResource IconSquare}" />
     </Button>
     <Button AutomationProperties.AutomationId="CloseButton" Classes="capBtn capClose"
-            ToolTip.Tip="关闭窗口" Click="OnCloseClick">
+            ToolTip.Tip="Close window" Click="OnCloseClick">
       <ctl:CoaxIcon Width="14" Height="14" StrokeThickness="1.8" Data="{StaticResource IconX}" />
     </Button>
   </StackPanel>

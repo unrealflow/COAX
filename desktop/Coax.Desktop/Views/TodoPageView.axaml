@@ -29,7 +29,7 @@
     <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
       <StackPanel Grid.Column="0" Spacing="5">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Classes="pageTitle" Text="TODO 队列" />
+          <TextBlock Classes="pageTitle" Text="TODO Queue" />
           <Border Classes="statusChip" VerticalAlignment="Center">
             <TextBlock Classes="meta" Text="{Binding StatsText}" />
           </Border>
@@ -39,21 +39,21 @@
         <TextBlock Classes="meta" Text="{Binding IdleText}" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="关闭 TODO 页 (Esc)">
+        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="Close TODO page (Esc)">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconX}" />
-            <TextBlock Text="关闭" />
+            <TextBlock Text="Close" />
           </StackPanel>
         </Button>
-        <Button Classes="tool" Content="设置" Command="{Binding OpenSettingsCommand}" />
-        <Button Classes="tool" Content="导入" Command="{Binding OpenImportCommand}" />
-        <Button Classes="tool" Content="暂停" Command="{Binding PauseAutopilotCommand}" />
-        <Button Classes="tool" Content="继续" Command="{Binding ResumeAutopilotCommand}" />
-        <Button Classes="tool" Content="立即接管" Command="{Binding TakeoverNowCommand}" />
+        <Button Classes="tool" Content="Settings" Command="{Binding OpenSettingsCommand}" />
+        <Button Classes="tool" Content="Import" Command="{Binding OpenImportCommand}" />
+        <Button Classes="tool" Content="Pause" Command="{Binding PauseAutopilotCommand}" />
+        <Button Classes="tool" Content="Resume" Command="{Binding ResumeAutopilotCommand}" />
+        <Button Classes="tool" Content="Take Over Now" Command="{Binding TakeoverNowCommand}" />
         <Button Classes="tool primary" Command="{Binding NewTodoCommand}">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2" Data="{StaticResource IconPlus}" />
-            <TextBlock Text="新建 TODO" />
+            <TextBlock Text="New TODO" />
           </StackPanel>
         </Button>
       </StackPanel>
@@ -74,7 +74,7 @@
           <ComboBox Grid.Column="0" ItemsSource="{Binding WorkspaceFilters}"
                     SelectedIndex="{Binding WorkspaceFilterIndex}"
                     MinWidth="168" Height="28" FontSize="{DynamicResource CoaxFsCaption}" VerticalAlignment="Center"
-                    ToolTip.Tip="按工作区筛选；「仅当前工作区」只看正在显示的工作区" />
+                    ToolTip.Tip="Filter by workspace; 'Current workspace only' shows just the workspace on screen" />
           <ListBox Grid.Column="1" Classes="filterBox" Margin="12,0,0,0"
                    ItemsSource="{Binding StatusFilters}" SelectedIndex="{Binding StatusFilterIndex}">
             <ListBox.ItemsPanel>
@@ -92,7 +92,7 @@
                 CornerRadius="{StaticResource CoaxRadiusSm}" Padding="10,7">
           <StackPanel Spacing="3">
             <TextBlock Classes="meta" Foreground="{DynamicResource CoaxDanger}"
-                       Text="部分工作区读取失败：失败工作区的条目可能缺失，其它工作区照常显示。" />
+                       Text="Some workspaces failed to load: items from those workspaces may be missing; other workspaces still show." />
             <TextBlock Classes="blockReason" Text="{Binding LoadErrorText}" />
           </StackPanel>
         </Border>
@@ -132,29 +132,29 @@
                             <TextBlock Classes="blockReason" Text="{Binding BlockedText}" IsVisible="{Binding HasBlocked}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="启动" IsVisible="{Binding CanStart}"
-                                    ToolTip.Tip="立即启动这条 TODO（跳过空闲阈值）"
+                            <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
+                                    ToolTip.Tip="Start this TODO now (skips the idle threshold)"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
                                     CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="重试"
+                            <Button Classes="tool" Content="Retry"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
                                     CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="编辑"
+                            <Button Classes="tool" Content="Edit"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
                                     CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="更多操作：取消 / 打开会话 / 删除"
-                                    AutomationProperties.Name="更多操作">
+                                    ToolTip.Tip="More actions: cancel, open session, delete"
+                                    AutomationProperties.Name="More actions">
                               <Button.Flyout>
                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="取消" IsVisible="{Binding CanCancel}"
+                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
                                             CommandParameter="{Binding}" />
-                                  <MenuItem Header="打开会话" IsVisible="{Binding HasSession}"
+                                  <MenuItem Header="Open Session" IsVisible="{Binding HasSession}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
                                             CommandParameter="{Binding}" />
                                   <Separator />
-                                  <MenuItem Header="删除"
+                                  <MenuItem Header="Delete"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
@@ -201,19 +201,19 @@
                                        IsVisible="{Binding AcceptanceText, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="会话" IsVisible="{Binding HasSession}"
+                            <Button Classes="tool" Content="Session" IsVisible="{Binding HasSession}"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
                                     CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="中断" Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).InterruptAutopilotCommand}" />
+                            <Button Classes="tool" Content="Interrupt" Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).InterruptAutopilotCommand}" />
                             <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="更多操作：取消 / 编辑"
-                                    AutomationProperties.Name="更多操作">
+                                    ToolTip.Tip="More actions: cancel, edit"
+                                    AutomationProperties.Name="More actions">
                               <Button.Flyout>
                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="取消" IsVisible="{Binding CanCancel}"
+                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
                                             CommandParameter="{Binding}" />
-                                  <MenuItem Header="编辑"
+                                  <MenuItem Header="Edit"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
@@ -249,7 +249,7 @@
                               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
                                           HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <Border Classes="statusChip" IsVisible="{Binding HasChecks}">
-                                  <TextBlock Classes="meta" Text="验收" />
+                                  <TextBlock Classes="meta" Text="Checks" />
                                 </Border>
                                 <Border Classes="statusChip" ToolTip.Tip="{Binding WorkspaceTip}">
                                   <TextBlock Classes="meta" Text="{Binding WorkspaceLabel}" />
@@ -263,8 +263,8 @@
                             <TextBlock Classes="meta" Text="{Binding MetaText}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="启动" IsVisible="{Binding CanStart}"
-                                    ToolTip.Tip="立即启动这条 TODO（跳过空闲阈值）"
+                            <Button Classes="tool" Content="Start" IsVisible="{Binding CanStart}"
+                                    ToolTip.Tip="Start this TODO now (skips the idle threshold)"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).StartTodoCommand}"
                                     CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="↑" IsVisible="{Binding CanMove}"
@@ -273,22 +273,22 @@
                             <Button Classes="tool" Content="↓" IsVisible="{Binding CanMove}"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).MoveDownCommand}"
                                     CommandParameter="{Binding}" />
-                            <Button Classes="tool" Content="编辑"
+                            <Button Classes="tool" Content="Edit"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).EditTodoCommand}"
                                     CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="更多操作：重试 / 取消 / 删除"
-                                    AutomationProperties.Name="更多操作">
+                                    ToolTip.Tip="More actions: retry, cancel, delete"
+                                    AutomationProperties.Name="More actions">
                               <Button.Flyout>
                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="重试" IsVisible="{Binding CanRetry}"
+                                  <MenuItem Header="Retry" IsVisible="{Binding CanRetry}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
                                             CommandParameter="{Binding}" />
-                                  <MenuItem Header="取消" IsVisible="{Binding CanCancel}"
+                                  <MenuItem Header="Cancel" IsVisible="{Binding CanCancel}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).CancelTodoCommand}"
                                             CommandParameter="{Binding}" />
                                   <Separator />
-                                  <MenuItem Header="删除"
+                                  <MenuItem Header="Delete"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
@@ -333,19 +333,19 @@
                             <TextBlock Classes="meta" Text="{Binding MetaText}" />
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="tool" Content="重试"
+                            <Button Classes="tool" Content="Retry"
                                     Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RetryCommand}"
                                     CommandParameter="{Binding}" />
                             <Button Classes="tool" Content="⋯"
-                                    ToolTip.Tip="更多操作：打开会话 / 删除"
-                                    AutomationProperties.Name="更多操作">
+                                    ToolTip.Tip="More actions: open session, delete"
+                                    AutomationProperties.Name="More actions">
                               <Button.Flyout>
                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="打开会话" IsVisible="{Binding HasSession}"
+                                  <MenuItem Header="Open Session" IsVisible="{Binding HasSession}"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).OpenSessionCommand}"
                                             CommandParameter="{Binding}" />
                                   <Separator />
-                                  <MenuItem Header="删除"
+                                  <MenuItem Header="Delete"
                                             Command="{Binding $parent[UserControl].((vm:TodoPageViewModel)DataContext).RequestDeleteTodoCommand}"
                                             CommandParameter="{Binding}" />
                                 </MenuFlyout>
@@ -373,8 +373,8 @@
                        Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
             <TextBlock Classes="pageSub" HorizontalAlignment="Center" MaxWidth="420"
                        TextWrapping="Wrap" TextAlignment="Center" Text="{Binding EmptyHint}"
-                       ToolTip.Tip="配置位置：~/.chatacp/agents.json 的 todoAutopilot.enabled" />
-            <Button Classes="tool primary" Content="新建 TODO" HorizontalAlignment="Center"
+                       ToolTip.Tip="Config: todoAutopilot.enabled in ~/.chatacp/agents.json" />
+            <Button Classes="tool primary" Content="New TODO" HorizontalAlignment="Center"
                     Command="{Binding NewTodoCommand}" Margin="0,4,0,0" />
           </StackPanel>
         </Panel>
@@ -386,7 +386,7 @@
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
             <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding DrawerTitle}" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
+                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
                     Command="{Binding CloseDrawerCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -394,30 +394,30 @@
               <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Classes="blockReason" Text="{Binding DraftError}"
                          Margin="0,0,0,8"
                          IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
+              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
                       HorizontalAlignment="Left" Command="{Binding CloseDrawerCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="保存"
+              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
                       Command="{Binding SaveCommand}" />
             </Grid>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
             <StackPanel>
-              <TextBlock Classes="fieldLabel" Text="标题" Margin="0,4,0,5" />
-              <TextBox Classes="field" Text="{Binding DraftTitle}" PlaceholderText="一行摘要" />
-              <TextBlock Classes="fieldLabel" Text="原文（Markdown）" />
+              <TextBlock Classes="fieldLabel" Text="Title" Margin="0,4,0,5" />
+              <TextBox Classes="field" Text="{Binding DraftTitle}" PlaceholderText="One-line summary" />
+              <TextBlock Classes="fieldLabel" Text="Source (Markdown)" />
               <TextBox Classes="field" Text="{Binding DraftBody}" AcceptsReturn="True" MinHeight="120"
-                       TextWrapping="Wrap" VerticalContentAlignment="Top" PlaceholderText="需求 / Bug 单原文" />
-              <TextBlock Classes="fieldLabel" Text="验收条件（自由文本）" />
+                       TextWrapping="Wrap" VerticalContentAlignment="Top" PlaceholderText="Original request / bug report" />
+              <TextBlock Classes="fieldLabel" Text="Acceptance criteria (free text)" />
               <TextBox Classes="field" Text="{Binding DraftAcceptance}" AcceptsReturn="True" MinHeight="50"
                        TextWrapping="Wrap" />
-              <TextBlock Classes="fieldLabel" Text="机器检查项（宿主会真的执行）" />
+              <TextBlock Classes="fieldLabel" Text="Machine checks (the host actually runs these)" />
               <TextBox Classes="field" Text="{Binding DraftChecks}" AcceptsReturn="True" MinHeight="70"
                        TextWrapping="Wrap" PlaceholderText="{Binding ChecksHint}" />
               <TextBlock Classes="meta" Text="{Binding ChecksHint}" />
-              <TextBlock Classes="fieldLabel" Text="交接说明（给下一项）" />
+              <TextBlock Classes="fieldLabel" Text="Handoff notes (for the next item)" />
               <TextBox Classes="field" Text="{Binding DraftHandoff}" AcceptsReturn="True" MinHeight="50"
                        TextWrapping="Wrap" />
-              <TextBlock Classes="fieldLabel" Text="顺序（小在前）" />
+              <TextBlock Classes="fieldLabel" Text="Order (lower first)" />
               <TextBox Classes="field" Text="{Binding DraftOrder}" />
             </StackPanel>
           </ScrollViewer>
@@ -428,9 +428,9 @@
       <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding ImportOpen}">
         <DockPanel>
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="粘贴 Markdown 任务列表" />
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="Paste Markdown Task List" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
+                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
                     Command="{Binding CloseImportCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -438,16 +438,16 @@
               <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Classes="blockReason" Text="{Binding ImportError}"
                          Margin="0,0,0,8"
                          IsVisible="{Binding ImportError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
+              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
                       HorizontalAlignment="Left" Command="{Binding CloseImportCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="导入"
+              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Import"
                       Command="{Binding ImportCommand}" />
             </Grid>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
             <TextBox Classes="field" Text="{Binding ImportText}" AcceptsReturn="True" TextWrapping="Wrap"
                      VerticalContentAlignment="Top" MinHeight="220"
-                     PlaceholderText="- [ ] 登录页 Safari 白屏&#10;- [x] 补齐 README 部署章节" />
+                     PlaceholderText="- [ ] Login page blank in Safari&#10;- [x] Add README deployment section" />
           </ScrollViewer>
         </DockPanel>
       </Border>
@@ -456,9 +456,9 @@
       <Border Grid.Column="1" Classes="pageDrawer" IsVisible="{Binding SettingsOpen}">
         <DockPanel>
           <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,14,12,6">
-            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="自动驾驶设置" />
+            <TextBlock Grid.Column="0" Classes="drawerTitle" Text="Autopilot Settings" />
             <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                    ToolTip.Tip="关闭抽屉" AutomationProperties.Name="关闭抽屉"
+                    ToolTip.Tip="Close drawer" AutomationProperties.Name="Close drawer"
                     Command="{Binding CloseSettingsCommand}" />
           </Grid>
           <Border DockPanel.Dock="Bottom" Classes="drawerFooter">
@@ -466,31 +466,31 @@
               <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Classes="blockReason" Text="{Binding SettingsError}"
                          Margin="0,0,0,8"
                          IsVisible="{Binding SettingsError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="取消"
+              <Button Grid.Row="1" Grid.Column="0" Classes="tool" Content="Cancel"
                       HorizontalAlignment="Left" Command="{Binding CloseSettingsCommand}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="保存"
+              <Button Grid.Row="1" Grid.Column="1" Classes="tool primary" Content="Save"
                       Command="{Binding SaveSettingsCommand}" />
             </Grid>
           </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
             <StackPanel>
-              <CheckBox Content="开启自动驾驶" IsChecked="{Binding SettingsEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,4,0,0" />
-              <TextBlock Classes="fieldLabel" Text="空闲多少分钟后接管（1–240）" />
+              <CheckBox Content="Enable autopilot" IsChecked="{Binding SettingsEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,4,0,0" />
+              <TextBlock Classes="fieldLabel" Text="Take over after idle minutes (1–240)" />
               <TextBox Classes="field" Text="{Binding SettingsIdleMinutes}" />
-              <TextBlock Classes="fieldLabel" Text="单项回合上限（1–20）" />
+              <TextBlock Classes="fieldLabel" Text="Max turns per item (1–20)" />
               <TextBox Classes="field" Text="{Binding SettingsMaxTurns}" />
-              <CheckBox Content="工作区有未提交改动时仍开工" IsChecked="{Binding SettingsAllowDirtyStart}"
+              <CheckBox Content="Start even with uncommitted workspace changes" IsChecked="{Binding SettingsAllowDirtyStart}"
                         FontSize="{DynamicResource CoaxFsChrome}" Margin="0,12,0,0" />
-              <CheckBox Content="允许宿主重跑 evidence 里的命令" IsChecked="{Binding SettingsAllowHostRerun}"
+              <CheckBox Content="Allow the host to re-run commands in the evidence" IsChecked="{Binding SettingsAllowHostRerun}"
                         FontSize="{DynamicResource CoaxFsChrome}" Margin="0,6,0,0" />
-              <TextBlock Classes="fieldLabel" Text="自动会话模型（空 = 跟随默认）" />
+              <TextBlock Classes="fieldLabel" Text="Autopilot session model (empty = default)" />
               <TextBox Classes="field" Text="{Binding SettingsSessionModel}" />
-              <TextBlock Classes="fieldLabel" Text="agent 预设 id（空 = 跟随页头）" />
+              <TextBlock Classes="fieldLabel" Text="Agent preset id (empty = follow page header)" />
               <TextBox Classes="field" Text="{Binding SettingsAgentPreset}" />
-              <TextBlock Classes="fieldLabel" Text="静默时段（如 22:00-07:00，空 = 不限）" />
+              <TextBlock Classes="fieldLabel" Text="Quiet hours (e.g. 22:00-07:00, empty = none)" />
               <TextBox Classes="field" Text="{Binding SettingsQuietHours}" />
               <TextBlock Classes="meta" Margin="0,12,0,0" TextWrapping="Wrap"
-                         Text="应用关闭后自动驾驶停止；TODO 队列仍保留在工作区。" />
+                         Text="Autopilot stops when the app closes; the TODO queue stays in the workspace." />
             </StackPanel>
           </ScrollViewer>
         </DockPanel>

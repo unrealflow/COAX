@@ -68,7 +68,7 @@ public sealed partial class SidebarViewModel : ObservableObject
     public string AttentionCountText => AttentionCount > 99 ? "99+" : AttentionCount.ToString();
 
     public string AttentionSummary => AttentionCount == 0
-        ? "没有待处理的注意力事件"
+        ? "No pending attention events"
         : string.Join("\n", AttentionEntries.Take(8).Select(e =>
             $"{Path.GetFileName(e.Workspace.TrimEnd('\\', '/'))} · {e.Source} · {LabelOf(e.Kind)}"));
 
@@ -96,9 +96,9 @@ public sealed partial class SidebarViewModel : ObservableObject
 
     private static string LabelOf(AttentionKind kind) => kind switch
     {
-        AttentionKind.Done => "完成",
-        AttentionKind.Error => "失败",
-        AttentionKind.Permission => "等待确认",
+        AttentionKind.Done => "Done",
+        AttentionKind.Error => "Failed",
+        AttentionKind.Permission => "Waiting for approval",
         _ => "worker",
     };
 
@@ -146,7 +146,7 @@ public sealed partial class SidebarViewModel : ObservableObject
         // 目录被删 / 盘符不在：给可见反馈，不再静默返回。
         if (row.IsMissing)
         {
-            _host.ReportProblem($"工作区目录不存在：{row.Path}");
+            _host.ReportProblem($"Workspace directory not found: {row.Path}");
             return;
         }
         // 点当前工作区：不重开工作区，只把主面板收回 Conversation（顶层页打开时这是退出入口）。
@@ -308,7 +308,7 @@ public sealed partial class SidebarViewModel : ObservableObject
         if (row is null) return;
         if (row.IsMissing)
         {
-            _host.ReportProblem($"工作区目录不存在：{row.Path}");
+            _host.ReportProblem($"Workspace directory not found: {row.Path}");
             return;
         }
         WorkspaceLauncher.Remember(row.Path);

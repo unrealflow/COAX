@@ -109,7 +109,7 @@ public sealed class ShortcutTableTests
     public void ShortcutCatalog_Groups_Project_Every_Entry_Once()
     {
         var groups = ShortcutCatalog.Groups;
-        Assert.Equal(["全局", "会话与折叠", "输入框", "文件与查看器", "终端"], groups.Select(g => g.Title).ToArray());
+        Assert.Equal(["Global", "Session & folding", "Composer", "Files & viewer", "Terminal"], groups.Select(g => g.Title).ToArray());
         Assert.All(groups, group => Assert.NotEmpty(group.Rows));
         Assert.Equal(ShortcutTable.Entries.Count, ShortcutCatalog.Rows.Count);
         Assert.Equal(

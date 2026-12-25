@@ -169,8 +169,8 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     public string CompactionText => _host.ActiveSession?.CompactionSummary ?? "";
 
     public string CompactionTip => HasEarlier
-        ? "被折叠的历史仍可回看：点下方「显示更早」从 Grok 会话档案分页读回。"
-        : "当前窗口之前没有更多历史。";
+        ? "Folded history is still reachable: click Show earlier below to page it back from the Grok session archive."
+        : "No history before the current window.";
 
     /// <summary>「显示更早」按钮文案：给出本次步长与未显示总数（ChatACP 的 Header 文案）。</summary>
     public string LoadEarlierText
@@ -178,11 +178,11 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         get
         {
             var hidden = HiddenEarlierCount;
-            if (hidden <= 0) return "显示更早的消息";
+            if (hidden <= 0) return "Show earlier messages";
             var step = Math.Min(SessionRuntime.HistoryRevealStep, hidden);
             return hidden > step
-                ? $"显示更早的 {step} 条（共 {hidden} 条未显示）"
-                : $"显示更早的 {step} 条";
+                ? $"Show {step} earlier messages ({hidden} not shown)"
+                : $"Show {step} earlier messages";
         }
     }
 
@@ -191,7 +191,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         get
         {
             var hidden = HiddenEarlierCount;
-            return hidden > 0 ? $"还有 {hidden} 条更早的消息未显示" : "更早的历史从 Grok 会话档案分页读取";
+            return hidden > 0 ? $"{hidden} earlier messages are hidden" : "Earlier history is paged in from the Grok session archive";
         }
     }
 
@@ -1712,7 +1712,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
             var row = scratch.Rows[i];
             if (row is AssistantRow assistant) assistant.FinalizeStreaming();
             // 历史页没有后续状态更新：运行中的工具 / 思考按「历史回放」收尾，不留在转圈态。
-            if (row is ToolRow tool && tool.IsRunning) tool.Status = "历史回放";
+            if (row is ToolRow tool && tool.IsRunning) tool.Status = "From history";
             if (row is ThoughtRow thought && thought.IsRunning) thought.MarkDone();
             row.FromTranscript = true;
             rows.Add(row);

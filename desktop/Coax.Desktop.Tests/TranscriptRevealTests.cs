@@ -432,7 +432,7 @@ public sealed class TranscriptRevealTests
             Assert.Equal(texts[0], ((AssistantRow)runtime.Rows[0]).Text);
             Assert.Equal(texts[7999], ((AssistantRow)runtime.Rows[^1]).Text);
             Assert.Equal(0, stream.HiddenEarlierCount);
-            Assert.Equal("显示更早的消息", stream.LoadEarlierText);
+            Assert.Equal("Show earlier messages", stream.LoadEarlierText);
         }
         finally
         {

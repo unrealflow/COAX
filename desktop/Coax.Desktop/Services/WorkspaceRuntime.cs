@@ -175,7 +175,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             {
                 if (await TurnHistory.CheckGitWorkspaceAsync(_shutdown.Token).ConfigureAwait(false)) return;
                 if (_shutdown.IsCancellationRequested) return;
-                options.Post(() => Changes.MarkShadowUnavailable("非 Git 工作区不提供撤销"));
+                options.Post(() => Changes.MarkShadowUnavailable("Undo is not available outside Git workspaces"));
             }
             catch (OperationCanceledException)
             {

@@ -67,7 +67,7 @@ public sealed record ValidationSettings(
         }
 
         if (result is null)
-            return new ValidationResult(false, Source, $"缺少 {(Source == "task" ? "task" : "script")} 配置", "", 0);
+            return new ValidationResult(false, Source, $"Missing {(Source == "task" ? "task" : "script")} configuration", "", 0);
 
         var detail = result.Ok
             ? $"{Source}={label} · ok · exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"

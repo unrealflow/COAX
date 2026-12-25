@@ -715,7 +715,7 @@ public partial class MainWindow : Window
         var recent = WorkspaceLauncher.Recent().Where(Directory.Exists).ToArray();
         if (recent.Length == 0)
         {
-            root.Items.Add(new MenuItem { Header = "（暂无）", IsEnabled = false });
+            root.Items.Add(new MenuItem { Header = "(None)", IsEnabled = false });
             return;
         }
         foreach (var path in recent)
@@ -789,7 +789,7 @@ public partial class MainWindow : Window
     {
         if (_memoryReadoutText is not { } text) return;
         var mb = MemoryGuard.PrivateMb;
-        text.Text = mb > 0 ? $"内存占用 {mb:N0} MB" : "内存占用 —";
+        text.Text = mb > 0 ? $"Memory {mb:N0} MB" : "Memory —";
     }
 
     /// <summary>

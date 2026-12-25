@@ -111,11 +111,11 @@ public sealed class SettingsPanelTests
         foreach (var text in texts)
             foreach (var term in forbidden)
                 Assert.DoesNotContain(term, text, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("每次询问", SettingsText.ApprovalMode(true));
-        Assert.Equal("开启（拒绝过期写入）", SettingsText.WriteGuard(true));
-        Assert.Equal("开（最多连续 3 次）", SettingsText.AutoContinue(true, 3));
-        Assert.Equal("整场授权", SettingsText.ComputerUseConsent("allow"));
-        Assert.Equal("每次询问", SettingsText.ComputerUseConsent("elicit"));
+        Assert.Equal("Ask every time", SettingsText.ApprovalMode(true));
+        Assert.Equal("On (reject stale writes)", SettingsText.WriteGuard(true));
+        Assert.Equal("On (max 3 in a row)", SettingsText.AutoContinue(true, 3));
+        Assert.Equal("Authorize for the session", SettingsText.ComputerUseConsent("allow"));
+        Assert.Equal("Ask every time", SettingsText.ComputerUseConsent("elicit"));
     }
 
     [Fact]
@@ -127,7 +127,7 @@ public sealed class SettingsPanelTests
         Assert.Contains("MaxHeight=\"560\"", block);
         Assert.Contains("Width=\"{DynamicResource CoaxOverlayW640}\"", block);
         Assert.Contains("Text=\"{Binding SettingsFilter}\"", block);
-        Assert.Contains("Text=\"没有匹配的设置项\"", block);
+        Assert.Contains("Text=\"No matching settings\"", block);
         Assert.True(Regex.Matches(block, "<Border Classes=\"card\"").Count >= 6);
         Assert.DoesNotContain("Content=\"切换\"", block);
         Assert.DoesNotContain("<Button Grid.Column=\"2\" Classes=\"optionBtn\" Content=\"切换\"", block);

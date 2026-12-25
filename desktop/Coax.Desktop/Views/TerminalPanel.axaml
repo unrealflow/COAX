@@ -9,26 +9,26 @@
   <DockPanel>
     <!-- 顶栏 -->
     <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,4">
-      <TextBlock Grid.Column="0" Classes="paneTitle" Text="终端" VerticalAlignment="Center" />
+      <TextBlock Grid.Column="0" Classes="paneTitle" Text="Terminal" VerticalAlignment="Center" />
       <TextBlock Grid.Column="1" Classes="terminalStatus" Text="{Binding StatusText}"
                  Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
       <TextBlock Grid.Column="2" Classes="fieldDesc" VerticalAlignment="Center" Margin="10,0,8,0"
-                 Text="拖选复制 · Ctrl+C 中断/复制 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+Shift+F 搜索" />
+                 Text="Drag to copy · Ctrl+C to interrupt or copy · Ctrl+Shift+C/V to copy and paste · Ctrl+Shift+F to search" />
       <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}">
-        <Button Classes="iconBtn" x:Name="TermRecentButton" AutomationProperties.AutomationId="TermRecent" ToolTip.Tip="最近命令（OSC 133 历史；点击写入不执行）"
+        <Button Classes="iconBtn" x:Name="TermRecentButton" AutomationProperties.AutomationId="TermRecent" ToolTip.Tip="Recent commands (OSC 133 history; click to insert without running)"
                 Click="OnShowRecentCommands">
           <ctl:CoaxIcon Data="{StaticResource IconHistory}" />
         </Button>
-        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermSearchToggle" ToolTip.Tip="在输出中搜索（Ctrl+Shift+F）" Click="OnToggleSearch">
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermSearchToggle" ToolTip.Tip="Search output (Ctrl+Shift+F)" Click="OnToggleSearch">
           <ctl:CoaxIcon Data="{StaticResource IconSearch}" />
         </Button>
-        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermCopySelection" ToolTip.Tip="复制选中（无选中时不复制）" Click="OnCopySelection">
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermCopySelection" ToolTip.Tip="Copy selection (does nothing when nothing is selected)" Click="OnCopySelection">
           <ctl:CoaxIcon Data="{StaticResource IconCopy}" />
         </Button>
-        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermClearScreen" ToolTip.Tip="清屏（只清可见屏，保留回滚）" Click="OnClearScreen">
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermClearScreen" ToolTip.Tip="Clear screen (clears the viewport, keeps scrollback)" Click="OnClearScreen">
           <ctl:CoaxIcon Data="{StaticResource IconEraser}" />
         </Button>
-        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermRestart" ToolTip.Tip="重启终端进程" Click="OnRestartTerminal">
+        <Button Classes="iconBtn" AutomationProperties.AutomationId="TermRestart" ToolTip.Tip="Restart terminal process" Click="OnRestartTerminal">
           <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
         </Button>
       </StackPanel>
@@ -39,14 +39,14 @@
           ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto"
           ColumnSpacing="{StaticResource CoaxSpaceSm}" Margin="0,0,0,6" IsVisible="False">
       <TextBox Grid.Column="0" x:Name="TermSearchBox" AutomationProperties.AutomationId="TermSearchBox" Classes="ftFilter"
-               PlaceholderText="在终端输出中搜索（含回滚历史）"
+               PlaceholderText="Search terminal output (includes scrollback)"
                KeyDown="OnSearchKeyDown" TextChanged="OnSearchTextChanged" />
-      <CheckBox Grid.Column="1" Classes="popCheck" AutomationProperties.AutomationId="TermSearchCase" Content="Aa" ToolTip.Tip="区分大小写"
+      <CheckBox Grid.Column="1" Classes="popCheck" AutomationProperties.AutomationId="TermSearchCase" Content="Aa" ToolTip.Tip="Match case"
                 IsChecked="False" IsCheckedChanged="OnSearchOptionChanged" />
       <TextBlock Grid.Column="2" x:Name="TermSearchCount" Classes="fieldDesc" VerticalAlignment="Center" />
-      <Button Grid.Column="3" Classes="miniBtn" AutomationProperties.AutomationId="TermSearchPrev" Content="上一个" Click="OnSearchPrev" />
-      <Button Grid.Column="4" Classes="miniBtn" AutomationProperties.AutomationId="TermSearchNext" Content="下一个" Click="OnSearchNext" />
-      <Button Grid.Column="5" Classes="iconBtn" AutomationProperties.AutomationId="TermSearchClose" ToolTip.Tip="关闭搜索" Click="OnToggleSearch">
+      <Button Grid.Column="3" Classes="miniBtn" AutomationProperties.AutomationId="TermSearchPrev" Content="Previous" Click="OnSearchPrev" />
+      <Button Grid.Column="4" Classes="miniBtn" AutomationProperties.AutomationId="TermSearchNext" Content="Next" Click="OnSearchNext" />
+      <Button Grid.Column="5" Classes="iconBtn" AutomationProperties.AutomationId="TermSearchClose" ToolTip.Tip="Close search" Click="OnToggleSearch">
         <ctl:CoaxIcon Data="{StaticResource IconX}" />
       </Button>
     </Grid>
@@ -59,8 +59,8 @@
       <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
         <TextBlock x:Name="TermPasteText" Grid.Column="0" Classes="fieldDesc"
                    VerticalAlignment="Center" TextWrapping="Wrap" />
-        <Button Grid.Column="1" Classes="miniBtn" AutomationProperties.AutomationId="TermPasteConfirm" Content="粘贴" Click="OnPasteConfirm" />
-        <Button Grid.Column="2" Classes="miniBtn" AutomationProperties.AutomationId="TermPasteCancel" Content="取消" Click="OnPasteCancel" />
+        <Button Grid.Column="1" Classes="miniBtn" AutomationProperties.AutomationId="TermPasteConfirm" Content="Paste" Click="OnPasteConfirm" />
+        <Button Grid.Column="2" Classes="miniBtn" AutomationProperties.AutomationId="TermPasteCancel" Content="Cancel" Click="OnPasteCancel" />
       </Grid>
     </Border>
 
@@ -72,9 +72,9 @@
       <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
         <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" Text="{Binding FailedCommandSummary}" />
-        <Button Grid.Column="1" Classes="miniBtn" AutomationProperties.AutomationId="TermQuickFixExplain" Content="解释" Click="OnQuickFixExplain" />
-        <Button Grid.Column="2" Classes="miniBtn" AutomationProperties.AutomationId="TermQuickFixFix" Content="修复" Click="OnQuickFixFix" />
-        <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="TermQuickFixDismiss" ToolTip.Tip="关闭失败提示" Click="OnQuickFixDismiss">
+        <Button Grid.Column="1" Classes="miniBtn" AutomationProperties.AutomationId="TermQuickFixExplain" Content="Explain" Click="OnQuickFixExplain" />
+        <Button Grid.Column="2" Classes="miniBtn" AutomationProperties.AutomationId="TermQuickFixFix" Content="Fix" Click="OnQuickFixFix" />
+        <Button Grid.Column="3" Classes="iconBtn" AutomationProperties.AutomationId="TermQuickFixDismiss" ToolTip.Tip="Dismiss failure" Click="OnQuickFixDismiss">
           <ctl:CoaxIcon Data="{StaticResource IconX}" />
         </Button>
       </Grid>
@@ -83,7 +83,7 @@
     <!-- 终端正文：VT 解析、缓冲、选区、搜索、链接、光标都由控件负责；PTY 仍是 Coax 的 ConPTY。 -->
     <Border Classes="terminalBody" x:Name="TermBody">
       <Panel>
-        <TextBlock Classes="fieldDesc" Text="终端未启动" IsVisible="{Binding !Running}"
+        <TextBlock Classes="fieldDesc" Text="Terminal not started" IsVisible="{Binding !Running}"
                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
         <terminal:TerminalControl x:Name="TermCtl"
                                   AutoScrollToBottom="True"

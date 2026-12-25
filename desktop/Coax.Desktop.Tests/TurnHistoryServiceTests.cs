@@ -78,7 +78,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
             service.GitDelayOnceMs = 2000;
             var first = await service.CaptureBaselineAsync("hello", "t1", "model");
             Assert.False(first.Recorded);
-            Assert.Contains("超时", first.Note, StringComparison.Ordinal);
+            Assert.Contains("Baseline timed out", first.Note, StringComparison.Ordinal);
             lock (logs)
             {
                 Assert.Equal(1, logs.Count(line => line.Contains("回合基线失败", StringComparison.Ordinal)));
@@ -95,7 +95,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
             service.GitDelayOnceMs = 2000;
             var third = await service.CaptureBaselineAsync("hello", "t3", "model");
             Assert.False(third.Recorded);
-            Assert.Contains("超时", third.Note, StringComparison.Ordinal);
+            Assert.Contains("Baseline timed out", third.Note, StringComparison.Ordinal);
             var fourth = await service.CaptureBaselineAsync("hello", "t4", "model");
             Assert.False(fourth.Recorded);
             Assert.Equal("cooldown", fourth.Note);
@@ -174,7 +174,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
 
         var first = await service.CaptureBaselineAsync("hello", "t1", "model");
         Assert.False(first.Recorded);
-        Assert.Contains("无法定位", first.Note, StringComparison.Ordinal);
+        Assert.Contains("Cannot locate the Git repository root", first.Note, StringComparison.Ordinal);
         Assert.False(service.RealRepoResolvedForTest);
         Assert.Equal(1, Volatile.Read(ref probeCalls));
 
@@ -229,7 +229,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         clock.Stop();
 
         Assert.False(result.Recorded);
-        Assert.Contains("超时", result.Note, StringComparison.Ordinal);
+        Assert.Contains("Turn end timed out", result.Note, StringComparison.Ordinal);
         Assert.True(clock.ElapsedMilliseconds < 5000, "耗时 " + clock.ElapsedMilliseconds);
         lock (logs)
         {
@@ -417,7 +417,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var first = await service.CaptureBaselineAsync("hello", "t1", "model");
 
         Assert.False(first.Recorded);
-        Assert.Contains("影子仓库不可用", first.Note, StringComparison.Ordinal);
+        Assert.Contains("Shadow repository unavailable", first.Note, StringComparison.Ordinal);
         lock (logs) Assert.Contains(logs, line => line.Contains("不确定", StringComparison.Ordinal));
         Assert.False(service.RepoVerifiedForTest);
         Assert.True(File.Exists(sentinel));
@@ -458,7 +458,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var first = await service.CaptureBaselineAsync("hello", "t1", "model");
 
         Assert.False(first.Recorded);
-        Assert.Contains("影子仓库不可用", first.Note, StringComparison.Ordinal);
+        Assert.Contains("Shadow repository unavailable", first.Note, StringComparison.Ordinal);
         Assert.False(service.RepoVerifiedForTest);
         Assert.True(File.Exists(sentinel));
         lock (logs) Assert.Contains(logs, line => line.Contains("不确定", StringComparison.Ordinal));
@@ -547,7 +547,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var result = await service.CaptureBaselineAsync("hello", "t1", "model");
 
         Assert.False(result.Recorded);
-        Assert.Contains("status 输出不完整", result.Note, StringComparison.Ordinal);
+        Assert.Contains("status output incomplete", result.Note, StringComparison.Ordinal);
         Assert.True(service.InBaselineCooldownForTest);
     }
 
@@ -582,7 +582,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
             var baseline = await service.CaptureBaselineAsync("hello", "t1", "model");
 
             Assert.False(baseline.Recorded);
-            Assert.Contains("队列超时", baseline.Note, StringComparison.Ordinal);
+            Assert.Contains("Baseline timed out waiting for the snapshot queue", baseline.Note, StringComparison.Ordinal);
             Assert.False(service.InBaselineCooldownForTest);
             lock (logs)
             {
@@ -663,7 +663,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
 
         var first = await service.CaptureBaselineAsync("hello", "t1", "model");
         Assert.False(first.Recorded);
-        Assert.Contains("无法定位", first.Note, StringComparison.Ordinal);
+        Assert.Contains("Cannot locate the Git repository root", first.Note, StringComparison.Ordinal);
         Assert.False(service.RealRepoResolvedForTest);
 
         // top 为空同样不缓存，后续探测仍可成功。
@@ -690,7 +690,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var result = await service.EndTurnAsync("hello", "t1", "model", TurnBaseline.Skipped("t1", "skip"));
 
         Assert.False(result.Recorded);
-        Assert.Contains("暂停", result.Note, StringComparison.Ordinal);
+        Assert.Contains("Turn snapshots paused", result.Note, StringComparison.Ordinal);
         await WaitUntilAsync(() => service.DeferredCleanupAttemptsForTest == 1, "延后清理触发");
         var task = service.DeferredCleanupTaskForTest;
         Assert.NotNull(task);

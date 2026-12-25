@@ -50,7 +50,7 @@ public sealed class InspectorViewModelTests
         Assert.Null(inspector.SelectedInsChannel);
         Assert.True(inspector.NoInsSelection);
         Assert.Equal("ok", inspector.InsStateKey);
-        Assert.Contains("3 通道", inspector.InsCountsText);
+        Assert.Contains("3 channels", inspector.InsCountsText);
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class InspectorViewModelTests
 
         Assert.Equal(["primary", InspectorViewModel.AppChannelId],
             inspector.InsChannels.Select(c => c.Id).ToArray());
-        Assert.Equal("agent 未启动", inspector.InsChannels[0].Sub);
+        Assert.Equal("Agent not started", inspector.InsChannels[0].Sub);
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class InspectorViewModelTests
         Assert.Equal(2, inspector.WireLines.Count);
         Assert.Equal("二", inspector.WireLines[0].Msg);
         Assert.Equal(2, inspector.InsChannels[0].Count);
-        Assert.Equal(1, inspector.InsSteps.Single(s => s.Label == "错误").Count);
+        Assert.Equal(1, inspector.InsSteps.Single(s => s.Label == "Errors").Count);
         Assert.False(inspector.InsTimelineEmpty);
         Assert.True(inspector.HasInsEvents);
     }
@@ -182,7 +182,7 @@ public sealed class InspectorViewModelTests
         Assert.Empty(inspector.WireLines);
         Assert.Equal(0, app.Count);
         Assert.True(inspector.InsTimelineEmpty);
-        Assert.Contains("已清空", inspector.InsFooterNote);
+        Assert.Contains("Cleared", inspector.InsFooterNote);
     }
 
     [Fact]
@@ -200,7 +200,7 @@ public sealed class InspectorViewModelTests
         var copied = Assert.Single(host.Copies);
         Assert.EndsWith("\tui\t\t一", copied);
         Assert.Single(host.Toasts);
-        Assert.Contains("已复制", inspector.InsFooterNote);
+        Assert.Contains("Copied", inspector.InsFooterNote);
     }
 
     [Fact]

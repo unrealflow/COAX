@@ -45,9 +45,9 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
         SuperSurfaceRouting.Capture(a, new SurfaceSnapshot(
             "草稿 A", false, "错误", "回合失败", "error", "12k", false, "会话 A", Usage(7)));
         SuperSurfaceRouting.Capture(sup, new SurfaceSnapshot(
-            "草稿 S", true, "就绪", "Super agent · 全局会话", "ready", "", false, "Super agent", null));
+            "草稿 S", true, "Ready", "Super agent · 全局会话", "ready", "", false, "Super agent", null));
         SuperSurfaceRouting.Capture(b, new SurfaceSnapshot(
-            "草稿 B", true, "就绪", "会话 B", "ready", "3k", false, "会话 B", Usage(2)));
+            "草稿 B", true, "Ready", "会话 B", "ready", "3k", false, "会话 B", Usage(2)));
 
         var backToA = SuperSurfaceRouting.Restore(a);
         Assert.Equal("草稿 A", backToA.DraftText);
@@ -73,7 +73,7 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
         var runtime = NewRuntime("session-a", "会话 A");
         Assert.True(runtime.TryBeginTurn(out var token));
         SuperSurfaceRouting.Capture(runtime, new SurfaceSnapshot(
-            "草稿", true, "就绪", "会话 A", "ready", "", false, "会话 A", null));
+            "草稿", true, "Ready", "会话 A", "ready", "", false, "会话 A", null));
         Assert.True(runtime.Busy);
         Assert.True(runtime.EndTurn(token));
         Assert.False(runtime.Busy);
@@ -188,7 +188,7 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
     }
 
     private static SurfaceSnapshot Snapshot(string draft, string title) => new(
-        draft, true, "就绪", title, "ready", "", false, title, null);
+        draft, true, "Ready", title, "ready", "", false, title, null);
 
     private sealed class FakeComposerHost : IComposerHost
     {

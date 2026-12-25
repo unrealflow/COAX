@@ -17,11 +17,11 @@ internal static class ShortcutCatalog
     private static List<ShortcutGroup> BuildGroups()
     {
         var groups = new List<ShortcutGroup>();
-        Add(groups, "全局", ShortcutScope.Global);
-        Add(groups, "会话与折叠", ShortcutScope.Session);
-        Add(groups, "输入框", ShortcutScope.Composer);
-        Add(groups, "文件与查看器", ShortcutScope.Files, ShortcutScope.Viewer);
-        Add(groups, "终端", ShortcutScope.Terminal);
+        Add(groups, "Global", ShortcutScope.Global);
+        Add(groups, "Session & folding", ShortcutScope.Session);
+        Add(groups, "Composer", ShortcutScope.Composer);
+        Add(groups, "Files & viewer", ShortcutScope.Files, ShortcutScope.Viewer);
+        Add(groups, "Terminal", ShortcutScope.Terminal);
         return groups;
     }
 

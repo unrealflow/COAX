@@ -129,11 +129,11 @@ public sealed partial class AgentTerminalEntry : CommunityToolkit.Mvvm.Component
 
     public string StateLabel => State switch
     {
-        AgentTerminalState.Running => StopRequested ? "正在停止" : "运行中",
-        AgentTerminalState.Exited => IsOk ? "已退出" : "退出码非零",
-        AgentTerminalState.Killed => "已中止",
-        AgentTerminalState.TimedOut => "已超时",
-        _ => "失败",
+        AgentTerminalState.Running => StopRequested ? "Stopping" : "Running",
+        AgentTerminalState.Exited => IsOk ? "Exited" : "Exited with a non-zero code",
+        AgentTerminalState.Killed => "Killed",
+        AgentTerminalState.TimedOut => "Timed out",
+        _ => "Failed",
     };
 
     public string ElapsedText => $"{(int)Elapsed.TotalMinutes:00}:{Elapsed.Seconds:00}";
@@ -162,7 +162,7 @@ public sealed partial class AgentTerminalEntry : CommunityToolkit.Mvvm.Component
     {
         get
         {
-            if (OutputTail.Length == 0) return "（暂无输出）";
+            if (OutputTail.Length == 0) return "(no output yet)";
             // 注册表存原文（agent 侧要拿完整字节）；清洗只在显示层做，SelectableTextBlock 不解析 ANSI。
             var plain = ChatACP.WorkerServer.Core.Text.AnsiText.Strip(OutputTail);
             // 去掉尾部换行：否则「最近 200 行」会让最后一行变成空行。

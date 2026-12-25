@@ -14,11 +14,11 @@ public partial class MainWindowViewModel
     [ObservableProperty] private bool _automationTurnRunning;
     [ObservableProperty] private bool _automationTurnPassed;
     [ObservableProperty] private bool _automationTurnFailed;
-    [ObservableProperty] private string _automationTurnTooltip = "Automation 主回合后任务";
+    [ObservableProperty] private string _automationTurnTooltip = "Automation · after primary turn";
     [ObservableProperty] private IReadOnlyList<AutomationTurnJobRow> _automationTurnJobs = [];
     [ObservableProperty] private bool _hasAutomationTurnJobs;
     [ObservableProperty] private string _automationTurnCountText = "";
-    [ObservableProperty] private string _automationTurnSessionStatusText = "当前会话：未运行";
+    [ObservableProperty] private string _automationTurnSessionStatusText = "Session: not running";
     [ObservableProperty] private bool _automationTurnSessionRunning;
     [ObservableProperty] private bool _automationTurnSessionPassed;
     [ObservableProperty] private bool _automationTurnSessionFailed;
@@ -33,16 +33,16 @@ public partial class MainWindowViewModel
             foreach (var job in jobs)
             {
                 var title = string.IsNullOrWhiteSpace(job.Name) ? job.Id : job.Name;
-                var scope = AutomationService.IsAllWorkspacesTarget(job.Workspace) ? "所有工作区" : "当前工作区";
+                var scope = AutomationService.IsAllWorkspacesTarget(job.Workspace) ? "All workspaces" : "Current workspace";
                 var target = !string.IsNullOrWhiteSpace(job.Task) ? "task · " + job.Task
                     : !string.IsNullOrWhiteSpace(job.Script) ? "script · " + job.Script
-                    : job.WantsPush ? "推送主回合输出" : "回合提醒";
+                    : job.WantsPush ? "Push primary-turn output" : "Turn reminder";
                 var meta = $"{scope} · {target}";
                 rows.Add(new AutomationTurnJobRow(title, meta, title + "\n" + meta));
             }
             AutomationTurnJobs = rows;
             HasAutomationTurnJobs = rows.Count > 0;
-            AutomationTurnCountText = rows.Count > 0 ? $"已启用 {rows.Count} 个" : "";
+            AutomationTurnCountText = rows.Count > 0 ? $"{rows.Count} enabled" : "";
 
             AutomationService.TurnSessionStatus? latest = null;
             var sessionId = _activeSession?.SessionId;
@@ -56,22 +56,22 @@ public partial class MainWindowViewModel
 
             if (latest is null)
             {
-                AutomationTurnSessionStatusText = "当前会话：未运行";
+                AutomationTurnSessionStatusText = "Session: not running";
                 AutomationTurnSessionRunning = false;
                 AutomationTurnSessionPassed = false;
                 AutomationTurnSessionFailed = false;
                 AutomationTurnTooltip = rows.Count == 0
-                    ? "Automation 主回合后任务：当前工作区没有启用的任务"
-                    : $"Automation 主回合后任务：{rows.Count} 个启用 · 当前会话未运行";
+                    ? "Automation · after primary turn: no enabled jobs in this workspace"
+                    : $"Automation · after primary turn: {rows.Count} enabled · session not running";
             }
             else
             {
                 var label = StatusLabel(latest.Status);
-                AutomationTurnSessionStatusText = $"当前会话：{label} · {latest.JobName}";
+                AutomationTurnSessionStatusText = $"Session: {label} · {latest.JobName}";
                 AutomationTurnSessionRunning = tone == "running";
                 AutomationTurnSessionPassed = tone == "passed";
                 AutomationTurnSessionFailed = tone == "failed";
-                AutomationTurnTooltip = $"Automation 主回合后任务：{label} · {latest.JobName}";
+                AutomationTurnTooltip = $"Automation · after primary turn: {label} · {latest.JobName}";
             }
         }
         catch (Exception)
@@ -82,11 +82,11 @@ public partial class MainWindowViewModel
             AutomationTurnRunning = false;
             AutomationTurnPassed = false;
             AutomationTurnFailed = false;
-            AutomationTurnSessionStatusText = "当前会话：未运行";
+            AutomationTurnSessionStatusText = "Session: not running";
             AutomationTurnSessionRunning = false;
             AutomationTurnSessionPassed = false;
             AutomationTurnSessionFailed = false;
-            AutomationTurnTooltip = "Automation 主回合后任务";
+            AutomationTurnTooltip = "Automation · after primary turn";
         }
     }
 
@@ -100,11 +100,11 @@ public partial class MainWindowViewModel
 
     private static string StatusLabel(string? status) => status switch
     {
-        "running" => "运行中",
-        "agent_running" => "agent 运行中",
-        "passed" or "pushed" or "agent_done" => "运行完成",
-        "failed" or "error" => "出错",
-        "push_failed" => "推送失败",
-        _ => "未运行",
+        "running" => "Running",
+        "agent_running" => "Agent running",
+        "passed" or "pushed" or "agent_done" => "Completed",
+        "failed" or "error" => "Error",
+        "push_failed" => "Push failed",
+        _ => "Not running",
     };
 }
