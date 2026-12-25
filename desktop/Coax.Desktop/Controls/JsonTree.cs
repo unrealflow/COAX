@@ -100,7 +100,7 @@ public sealed class JsonTree : ContentControl
 
             if (budget <= 0) lines.Add([new Segment("…", "tokComment")]);
             if (truncated)
-                lines.Add([new Segment("（内联截断：仅渲染可解析的前缀）", "tokComment")]);
+                lines.Add([new Segment("(inline truncated: only the parsable prefix is rendered)", "tokComment")]);
             return lines.Count > 0;
         }
         catch (JsonException)

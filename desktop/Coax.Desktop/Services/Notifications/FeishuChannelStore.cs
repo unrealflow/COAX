@@ -56,22 +56,22 @@ public static class FeishuChannelStore
     public static string? Validate(FeishuChannel channel)
     {
         var name = channel.Name?.Trim() ?? "";
-        if (name.Length == 0) return "渠道名不能为空";
-        if (name.Length > 64) return "渠道名不能超过 64 个字符";
+        if (name.Length == 0) return "Channel name is required";
+        if (name.Length > 64) return "Channel name cannot exceed 64 characters";
         if (!string.IsNullOrWhiteSpace(channel.Webhook)
             && !(channel.Webhook.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                  || channel.Webhook.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
-            return "Webhook 必须是 http(s) 地址";
+            return "Webhook must be an http(s) URL";
         var hasApp = !string.IsNullOrWhiteSpace(channel.AppId) || !string.IsNullOrWhiteSpace(channel.AppSecret);
         if (hasApp)
         {
             if (string.IsNullOrWhiteSpace(channel.ChatId)
                 || string.IsNullOrWhiteSpace(channel.AppId)
                 || string.IsNullOrWhiteSpace(channel.AppSecret))
-                return "OpenAPI 需要同时填写 chatId、appId、appSecret";
+                return "OpenAPI requires chatId, appId and appSecret";
         }
         if (string.IsNullOrWhiteSpace(channel.Webhook) && string.IsNullOrWhiteSpace(channel.ChatId))
-            return "至少填写 webhook 或 chatId（lark-cli）";
+            return "Fill in at least a webhook or a chatId (lark-cli)";
         return null;
     }
 
@@ -155,14 +155,14 @@ public static class FeishuChannelStore
         channel.HasOpenApi ? "OpenAPI"
         : channel.HasChatId ? "lark-cli"
         : channel.HasWebhook ? "webhook"
-        : "未配置";
+        : "Not configured";
 
     public static string EndpointOf(FeishuChannel channel)
     {
         if (channel.HasOpenApi) return $"chat {Mask(channel.ChatId)} · app {Mask(channel.AppId)}";
         if (channel.HasChatId) return $"chat {Mask(channel.ChatId)}";
         if (channel.HasWebhook) return $"webhook {MaskHost(channel.Webhook)}";
-        return "未配置端点";
+        return "No endpoint configured";
     }
 
     /// <summary>读 JSONC：注释与尾逗号先剥掉再交给 System.Text.Json。</summary>

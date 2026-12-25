@@ -89,7 +89,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         if (!GrokSessionDisk.RenameSession(sessionId, clean, path))
             return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话");
         AddLog($"已重命名会话 {sessionId} → {clean}", "session");
-        AddAction($"会话已重命名为《{clean}》", "session", "会话标题已更新");
+        AddAction($"Renamed session: {clean}", "session", "Session title updated");
         await RefreshSessionsAsync().ConfigureAwait(true);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
@@ -112,7 +112,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         else _pinnedSessions.Remove(sessionId);
         SavePins();
         ApplySessionFilter();
-        AddAction(desired ? $"已置顶会话 {sessionId}" : $"已取消置顶会话 {sessionId}", "session", "");
+        AddAction(desired ? $"Pinned session {sessionId}" : $"Unpinned session {sessionId}", "session", "");
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
             ["sessionId"] = sessionId,
@@ -139,7 +139,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         if (!GrokSessionDisk.DeleteSession(sessionId, path))
             return SuperagentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话（或目录被占用无法删除）");
         AddLog($"已删除会话 {sessionId}", "session");
-        AddAction($"已删除会话 {sessionId}", "session", "会话已从磁盘移除");
+        AddAction($"Deleted session {sessionId}", "session", "Session removed from disk");
         await RefreshSessionsAsync().ConfigureAwait(true);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
@@ -693,7 +693,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         if (ResolveTodoStore(workspace) is not { } store)
             return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (store.Get(id) is null) return SuperagentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
-        if (!store.Pause(id, string.IsNullOrWhiteSpace(reason) ? "由 Super agent 暂停" : reason.Trim()))
+        if (!store.Pause(id, string.IsNullOrWhiteSpace(reason) ? "Paused by the Super agent" : reason.Trim()))
             return SuperagentOutcome.Fail("TODO_WRITE_FAILED", "暂停失败");
         return SuperagentOutcome.Ok(TodoJson(store.Get(id)!));
     }

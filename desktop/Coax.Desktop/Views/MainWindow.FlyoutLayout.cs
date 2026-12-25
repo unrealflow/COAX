@@ -301,7 +301,7 @@ public partial class MainWindow : Window
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("主题包") { Patterns = ["*.zip"] },
+                new FilePickerFileType("Theme packs") { Patterns = ["*.zip"] },
             ],
         });
         return files.Count > 0 ? files[0].TryGetLocalPath() : null;
@@ -414,7 +414,7 @@ public partial class MainWindow : Window
         var full = WorkspaceLauncher.Normalize(path);
         if (full is null)
         {
-            _vm.ReportWorkspaceProblem($"工作区目录不存在：{path}");
+            _vm.ReportWorkspaceProblem($"Workspace directory does not exist: {path}");
             return null;
         }
         if (string.Equals(full, _vm.Cwd, StringComparison.OrdinalIgnoreCase))
@@ -474,7 +474,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                _vm.ReportWorkspaceProblem($"工作区不可用：{full}（{ex.Message}）");
+                _vm.ReportWorkspaceProblem($"Workspace unavailable: {full} ({ex.Message})");
                 return null;
             }
             StartTrace.Mark($"workspace.switch.ensure {switchClock.Elapsed.TotalMilliseconds:0.0}");
@@ -638,7 +638,7 @@ public partial class MainWindow : Window
             path ??= await QuickOpenService.ResolveAsync(baseDir, raw);
             if (path is null)
             {
-                vm.ShowToast($"找不到 {reference}");
+                vm.ShowToast($"Could not find {reference}");
                 return;
             }
 
@@ -1625,7 +1625,7 @@ public partial class MainWindow : Window
                 LastClipboardError = "";
                 return;
             }
-            LastClipboardError = "剪贴板写入失败（重试耗尽）";
+            LastClipboardError = "Clipboard write failed (retries exhausted)";
         }
         catch (Exception ex)
         {

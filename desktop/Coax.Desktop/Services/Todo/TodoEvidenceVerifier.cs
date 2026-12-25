@@ -56,8 +56,8 @@ public sealed class TodoEvidenceVerifier
                     var command = check.Command?.Trim();
                     if (string.IsNullOrEmpty(command))
                     {
-                        checks.Add(new TodoEvidenceCheck("check.command", "(空)", false, true, "The check has no command"));
-                        failures.Add("check.command: 检查项缺少 command");
+                        checks.Add(new TodoEvidenceCheck("check.command", "(empty)", false, true, "The check has no command"));
+                        failures.Add("check.command: the check has no command");
                         continue;
                     }
                     var result = await _tasks.RunCommandAsync(command,

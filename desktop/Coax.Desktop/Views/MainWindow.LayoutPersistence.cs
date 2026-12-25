@@ -697,7 +697,7 @@ public partial class MainWindow : Window
         if (row is null) return;
         if (row is not (ThoughtRow or ToolRow or ToolBatchRow or TruncationRow))
         {
-            _vm?.ShowToast("这一行没有可折叠的内容");
+            _vm?.ShowToast("This row has nothing to fold");
             return;
         }
         ToggleRowFold(row);
@@ -708,7 +708,7 @@ public partial class MainWindow : Window
         if (row is not null) SelectPointerTarget(row);
         if (_rawTarget is null)
         {
-            _vm?.ShowToast("先点击一条助手回复，再查看原始 Markdown");
+            _vm?.ShowToast("Click an assistant reply first, then view the raw Markdown");
             return;
         }
         ToggleRawTarget();
@@ -1307,7 +1307,7 @@ public partial class MainWindow : Window
             {
                 // X-04：r 没有目标行时给出提示，不再静默无响应。
                 if (_rawTarget is not null) ToggleRawTarget();
-                else _vm.ShowToast("先点击一条助手回复，再按 r 查看原始 Markdown");
+                else _vm.ShowToast("Click an assistant reply first, then press r for the raw Markdown");
                 e.Handled = true;
                 return;
             }

@@ -103,11 +103,11 @@ internal static class ConPtyApi
         var note = mode is null or "" or "dll" ? "" : $"COAX_CONPTY={mode} 非 dll/system，按 dll 处理; ";
         try
         {
-            if (!File.Exists(dll)) throw new FileNotFoundException($"conpty.dll 不存在（{dir}）");
+            if (!File.Exists(dll)) throw new FileNotFoundException($"conpty.dll is missing ({dir})");
             // winconpty 通过同目录的 OpenConsole.exe 起 host；缺了以后 CreatePseudoConsole 会
             // 悄悄退回系统 conhost，行为与诊断对不上。这里提前判为不可用并按计划回退 + 告警。
             if (!File.Exists(openConsole))
-                throw new FileNotFoundException($"OpenConsole.exe 不存在（{dir}），回退 kernel32");
+                throw new FileNotFoundException($"OpenConsole.exe is missing ({dir}); falling back to kernel32");
             var lib = NativeLibrary.Load(dll);
             var create = Marshal.GetDelegateForFunctionPointer<CreateFn>(
                 NativeLibrary.GetExport(lib, "ConptyCreatePseudoConsole"));
@@ -144,7 +144,7 @@ internal static class ConPtyApi
             ShowHideImpl = null;
             ReparentImpl = null;
             Backend = "system";
-            Detail = $"{note}回退 kernel32: {ex.GetType().Name}: {ex.Message}";
+            Detail = $"{note}Falling back to kernel32: {ex.GetType().Name}: {ex.Message}";
         }
     }
 

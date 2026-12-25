@@ -18,7 +18,7 @@ internal static class TerminalSearch
         }
         catch (ArgumentException ex)
         {
-            error = "正则无效：" + ex.Message;
+            error = "Invalid regex: " + ex.Message;
             return null;
         }
     }

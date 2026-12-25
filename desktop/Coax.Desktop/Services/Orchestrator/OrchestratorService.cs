@@ -26,7 +26,7 @@ public sealed record OrchestratorWorkflowOutcome(
 {
     public static OrchestratorWorkflowOutcome FromRun(JsonObject? run)
     {
-        if (run is null) return new OrchestratorWorkflowOutcome(false, "missing", null, "workflow 未返回运行态");
+        if (run is null) return new OrchestratorWorkflowOutcome(false, "missing", null, "workflow returned no run state");
         var status = run["status"]?.GetValue<string>() ?? "unknown";
         var report = run["reportPath"]?.GetValue<string>();
         var error = run["lastError"]?.GetValue<string>();
@@ -229,7 +229,7 @@ public sealed class OrchestratorService
     /// <summary>开始一次编排：写入计划快照后立即返回，两条通道在后台推进。</summary>
     public OrchestratorRunState Start(OrchestratorCompiledPlan plan, string originText, string? sessionContext = null)
     {
-        if (plan.Simple) throw new InvalidOperationException("simple 计划应走普通发送");
+        if (plan.Simple) throw new InvalidOperationException("simple plans must use the normal send path");
         var planId = "op-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
                      Guid.NewGuid().ToString("n")[..4];
         var runtime = new RunRuntime(plan, originText, planId)
@@ -342,16 +342,16 @@ public sealed class OrchestratorService
 
             if (!primary.Ok || !workflow.Ok)
             {
-                var errorDetail = string.Join("；", new[]
+                var errorDetail = string.Join("; ", new[]
                 {
-                    primary.Ok ? null : "主任务：" + (primary.Error ?? (primary.Cancelled ? "已取消" : "失败")),
-                    workflow.Ok ? null : "次要任务：" + (workflow.Error ?? workflow.Status),
+                    primary.Ok ? null : "Primary: " + (primary.Error ?? (primary.Cancelled ? "cancelled" : "failed")),
+                    workflow.Ok ? null : "Secondary: " + (workflow.Error ?? workflow.Status),
                 }.Where(s => s is not null));
                 Update(run, OrchestratorStatus.Error, errorDetail, primary.Text, null);
                 return;
             }
 
-            Update(run, OrchestratorStatus.Reviewing, "双通道完成，reviewer 正在复核", primary.Text, null);
+            Update(run, OrchestratorStatus.Reviewing, "Both channels finished; the reviewer is reviewing", primary.Text, null);
             string material;
             try
             {
@@ -359,7 +359,7 @@ public sealed class OrchestratorService
             }
             catch (Exception ex)
             {
-                Update(run, OrchestratorStatus.Done, "复核材料写入失败，按降级完成：" + ex.Message, primary.Text, null);
+                Update(run, OrchestratorStatus.Done, "Failed to write the review material; finishing degraded: " + ex.Message, primary.Text, null);
                 return;
             }
 
@@ -369,27 +369,27 @@ public sealed class OrchestratorService
 
             if (!review.Available)
             {
-                var why = review.Error ?? "没有可用的 reviewer";
+                var why = review.Error ?? "no reviewer available";
                 // 复核被取消（且未等到替换回合）与「降级完成」是两种结算：
                 // 取消是终态 cancelled，不能伪装成 Done（审计 D-17）。
                 if (review.Cancelled)
                 {
                     Update(run, OrchestratorStatus.Cancelled,
-                        "复核终止：复核回合被取消，未产生结论（未新建或改变 Goal）", primary.Text, null);
-                    await NotifyAsync("编排终止（复核回合被取消，未产生结论）").ConfigureAwait(false);
+                        "Review cancelled: the review turn was cancelled before producing a verdict (Goal unchanged)", primary.Text, null);
+                    await NotifyAsync("Orchestration cancelled (review turn cancelled, no verdict)").ConfigureAwait(false);
                     return;
                 }
                 Update(run, OrchestratorStatus.Done,
-                    $"复核降级：{why}（未新建或改变 Goal）", primary.Text, null);
-                await NotifyAsync("编排完成（复核降级）：" + why).ConfigureAwait(false);
+                    $"Review degraded: {why} (Goal unchanged)", primary.Text, null);
+                await NotifyAsync("Orchestration finished (review degraded): " + why).ConfigureAwait(false);
                 return;
             }
 
             if (verdict is null)
             {
                 Update(run, OrchestratorStatus.Done,
-                    "复核降级：reviewer 未给出可解析的验收 JSON（未新建或改变 Goal）", primary.Text, null);
-                await NotifyAsync("编排完成（复核降级：验收 JSON 不可解析）").ConfigureAwait(false);
+                    "Review degraded: the reviewer returned no parsable acceptance JSON (Goal unchanged)", primary.Text, null);
+                await NotifyAsync("Orchestration finished (review degraded: acceptance JSON unparsable)").ConfigureAwait(false);
                 return;
             }
 
@@ -399,7 +399,7 @@ public sealed class OrchestratorService
                 verdict = verdict with
                 {
                     Verdict = "FAIL",
-                    Summary = $"PASS 被机械门拒收：{rejection}",
+                    Summary = $"PASS rejected by the mechanical gate: {rejection}",
                     Degraded = true,
                 };
             }
@@ -407,8 +407,8 @@ public sealed class OrchestratorService
             if (string.Equals(verdict.Verdict, "PASS", StringComparison.Ordinal))
             {
                 Update(run, OrchestratorStatus.Done,
-                    "复核通过：" + (verdict.Summary ?? "无摘要"), primary.Text, "PASS");
-                await NotifyAsync("编排复核通过：" + (verdict.Summary ?? "无摘要")).ConfigureAwait(false);
+                    "Review passed: " + (verdict.Summary ?? "no summary"), primary.Text, "PASS");
+                await NotifyAsync("Orchestration review passed: " + (verdict.Summary ?? "no summary")).ConfigureAwait(false);
                 return;
             }
 
@@ -424,11 +424,11 @@ public sealed class OrchestratorService
                 catch (Exception ex) { _ports.Log?.Invoke("编排 Goal 开启失败：" + ex.Message, "orchestrator"); }
             }
             var detail = !allowed
-                ? "复核未通过：已注入修复要求（goalFromPlan=false，未开启 Goal）"
+                ? "Review failed: a repair request was injected (goalFromPlan=false, Goal not armed)"
                 : goalArmed
-                    ? "复核未通过：已开启本计划 Goal 并注入修复要求"
-                    : "复核未通过：已注入修复要求（Goal 未开启，见日志）";
-            Update(run, OrchestratorStatus.ReviewFailed, detail + "；意见文件：" + advice, primary.Text, "FAIL");
+                    ? "Review failed: this plan's Goal was armed and a repair request injected"
+                    : "Review failed: a repair request was injected (Goal not armed; see logs)";
+            Update(run, OrchestratorStatus.ReviewFailed, detail + "; advice file: " + advice, primary.Text, "FAIL");
             await InjectRepairAsync(
                 "【编排复核未通过】请按复核意见核实并修复，完成后继续说明结果。意见文件：" + advice +
                 "\n验收目标：\n" + run.Plan.Goal).ConfigureAwait(false);
@@ -439,7 +439,7 @@ public sealed class OrchestratorService
         }
         catch (Exception ex)
         {
-            if (IsCurrent(run)) Update(run, OrchestratorStatus.Error, "编排异常：" + ex.Message, null, null);
+            if (IsCurrent(run)) Update(run, OrchestratorStatus.Error, "Orchestration error: " + ex.Message, null, null);
         }
         finally
         {
@@ -464,7 +464,7 @@ public sealed class OrchestratorService
             primary = await AdoptPendingRevisionsAsync(run, primary, ct).ConfigureAwait(false);
             reviewedSeq = run.RevisionSeq;
             if (!IsCurrent(run) || ct.IsCancellationRequested) return (review, verdict);
-            Update(run, OrchestratorStatus.Reviewing, "复核被用户细调打断，正在按新回合重建材料", primary.Text, null);
+            Update(run, OrchestratorStatus.Reviewing, "Review interrupted by a user revision; rebuilding the material from the new turn", primary.Text, null);
             material = WriteReviewMaterial(run, primary, workflow);
             review = await RunReviewSafeAsync(run, material, ct).ConfigureAwait(false);
             verdict = review.Available ? ReviewLoopService.ParseVerdict(review.Reply ?? "") : null;
@@ -478,11 +478,11 @@ public sealed class OrchestratorService
         try
         {
             return await _ports.RunReviewAsync(material, ct).ConfigureAwait(false)
-                   ?? new OrchestratorReviewOutcome(false, null, "复核未返回结果");
+                   ?? new OrchestratorReviewOutcome(false, null, "review returned no result");
         }
         catch (OperationCanceledException)
         {
-            return new OrchestratorReviewOutcome(false, null, "复核已取消", true);
+            return new OrchestratorReviewOutcome(false, null, "review cancelled", true);
         }
         catch (Exception ex)
         {
@@ -499,7 +499,7 @@ public sealed class OrchestratorService
         }
         catch (OperationCanceledException)
         {
-            outcome = new OrchestratorPrimaryOutcome(false, null, "主任务已取消", true);
+            outcome = new OrchestratorPrimaryOutcome(false, null, "primary task cancelled", true);
         }
         catch (Exception ex)
         {
@@ -603,7 +603,7 @@ public sealed class OrchestratorService
         }
         catch (OperationCanceledException)
         {
-            return new OrchestratorWorkflowOutcome(false, "cancelled", null, "次要任务已取消");
+            return new OrchestratorWorkflowOutcome(false, "cancelled", null, "secondary task cancelled");
         }
         catch (Exception ex)
         {
@@ -952,7 +952,7 @@ public sealed class OrchestratorService
                 for (var i = 0; i < run.Steps.Count; i++)
                 {
                     if (run.Steps[i].Status is "pending")
-                        run.Steps[i] = run.Steps[i] with { Status = "skipped", Reason = "编排已结束" };
+                        run.Steps[i] = run.Steps[i] with { Status = "skipped", Reason = "Orchestration finished" };
                 }
             }
             state = _state = Snapshot(run);
@@ -978,7 +978,7 @@ public sealed class OrchestratorService
         public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
         public CancellationTokenSource? Cts { get; set; }
         public OrchestratorStatus Status { get; set; } = OrchestratorStatus.Running;
-        public string Detail { get; set; } = "已启动主任务与次要任务两条通道";
+        public string Detail { get; set; } = "Started the primary and secondary channels";
         public string? Verdict { get; set; }
         public string? PrimaryText { get; set; }
         public string? SessionContext { get; init; }

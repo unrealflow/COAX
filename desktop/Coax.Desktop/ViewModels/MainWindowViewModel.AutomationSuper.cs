@@ -102,7 +102,7 @@ public partial class MainWindowViewModel
     private CronSuperDispatch EnqueueSuperDispatch(CronJob job, string reason)
     {
         if (_superDispatchQueue is not { } queue)
-            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "延迟队列未就绪");
+            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "delayed queue not ready");
         queue.Enqueue(job.Id, job.Name, job.Prompt);
         AddLog($"cron {job.Id} {reason}，已排队等 Super 空闲（共 {queue.Count} 条）", "automation");
         return new CronSuperDispatch(CronSuperOutcome.Queued, reason);

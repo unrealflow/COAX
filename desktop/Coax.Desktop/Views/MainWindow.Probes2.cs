@@ -404,7 +404,7 @@ public partial class MainWindow : Window
         var live = toastHost is null
             ? "<null>"
             : Avalonia.Automation.AutomationProperties.GetLiveSetting(toastHost).ToString();
-        await Dispatcher.UIThread.InvokeAsync(() => _vm?.ShowToast("G7 读屏播报探针"));
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.ShowToast("G7 live-region probe"));
         await Task.Delay(500);
         var toastMotion = await Dispatcher.UIThread.InvokeAsync(() =>
             toastHost?.GetVisualDescendants().OfType<Border>().Any(b =>

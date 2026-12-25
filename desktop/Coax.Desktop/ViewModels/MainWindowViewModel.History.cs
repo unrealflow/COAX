@@ -67,7 +67,7 @@ public partial class MainWindowViewModel
         "USAGE_PERIOD_TYPE_WEEKLY" => "Weekly",
         "USAGE_PERIOD_TYPE_MONTHLY" => "Monthly",
         "USAGE_PERIOD_TYPE_DAILY" => "Daily",
-        _ => type.Length > 0 ? type : "额度",
+        _ => type.Length > 0 ? type : "Usage",
     };
 
     // ───────────────────────────── 会话历史 ─────────────────────────────
@@ -194,8 +194,9 @@ public partial class MainWindowViewModel
         var added = ArchiveSessions(ids);
         if (added == 0) return;
         ApplySessionFilter();
-        ShowToast($"Archived {added} sessions");
-        AddAction($"Archived {added} sessions", "session", "会话已归档");
+        var archived = added == 1 ? "1 session" : $"{added} sessions";
+        ShowToast($"Archived {archived}");
+        AddAction($"Archived {archived}", "session", "Session archived");
     }
 
     /// <summary>把 id 批量写进归档集（内存 + 磁盘一致后才算成功；失败时回滚内存集）。</summary>
@@ -295,7 +296,7 @@ public partial class MainWindowViewModel
 
     public string SessionCountText => Sessions.Count == 0
         ? "0 sessions"
-        : $"{Sessions.Count} 个会话" + (HasMoreSessions ? " (load more available)" : "");
+        : (Sessions.Count == 1 ? "1 session" : $"{Sessions.Count} sessions") + (HasMoreSessions ? " (load more available)" : "");
 
     partial void OnSessionFilterChanged(string value)
     {

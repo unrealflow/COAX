@@ -256,7 +256,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     public bool HasUnread => UnreadCount > 0;
 
     /// <summary>未读按钮上的文案（无未读时只显示箭头，与 nx 的纯图标态一致）。</summary>
-    public string JumpBottomText => UnreadCount > 0 ? $"{UnreadCount} 条新消息" : "";
+    public string JumpBottomText => UnreadCount switch { 0 => "", 1 => "1 new message", _ => $"{UnreadCount} new messages" };
 
     public void ReportAtBottom(bool atBottom)
     {

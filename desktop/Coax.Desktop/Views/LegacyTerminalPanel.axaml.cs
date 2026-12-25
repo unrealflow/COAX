@@ -69,7 +69,7 @@ public partial class LegacyTerminalPanel : UserControl
     {
         InitializeComponent();
         // 屏幕阅读器读到的控件名与实时区域级别（R9）；文本经 AutomationText 的 Value 模式给出。
-        AutomationProperties.SetName(this, "终端");
+        AutomationProperties.SetName(this, "Terminal");
         AutomationProperties.SetLiveSetting(this, AutomationLiveSetting.Polite);
         _sink = this.FindControl<TerminalKeySink>("TermKeySink");
         if (_sink is not null)
@@ -943,7 +943,7 @@ public partial class LegacyTerminalPanel : UserControl
             {
                 _pasteBar.IsVisible = true;
                 if (_pasteLabel is not null)
-                    _pasteLabel.Text = $"将粘贴 {lines} 行内容到终端（含换行，可能直接执行）";
+                    _pasteLabel.Text = $"Paste {lines} lines into the terminal (contains newlines; may run immediately)";
             }
             return;
         }

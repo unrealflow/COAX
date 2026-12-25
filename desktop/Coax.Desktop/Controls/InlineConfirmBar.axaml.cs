@@ -14,7 +14,7 @@ public partial class InlineConfirmBar : UserControl
         AvaloniaProperty.Register<InlineConfirmBar, string?>(nameof(Message));
 
     public static readonly StyledProperty<string?> ConfirmTextProperty =
-        AvaloniaProperty.Register<InlineConfirmBar, string?>(nameof(ConfirmText), "删除");
+        AvaloniaProperty.Register<InlineConfirmBar, string?>(nameof(ConfirmText), "Delete");
 
     public static readonly StyledProperty<ICommand?> ConfirmCommandProperty =
         AvaloniaProperty.Register<InlineConfirmBar, ICommand?>(nameof(ConfirmCommand));

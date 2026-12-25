@@ -1412,8 +1412,8 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
     private InvalidOperationException CreateError(JsonElement root)
     {
-        var detail = ExtractErrorDetail(root) ?? "未知错误载荷";
-        return new InvalidOperationException(Redact("Anthropic Messages 返回错误载荷：" + detail));
+        var detail = ExtractErrorDetail(root) ?? "unknown error payload";
+        return new InvalidOperationException(Redact("Anthropic Messages returned an error payload: " + detail));
     }
 
     private static void AppendDetail(List<string> parts, string? value)

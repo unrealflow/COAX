@@ -196,7 +196,7 @@ public partial class MainWindowViewModel
     private void RefreshComputerUse()
     {
         DetectComputerUse();
-        AddAction($"计算机操作检测：{ComputerUseDetail}", "setting", "computerUse.detect");
+        AddAction($"Computer use detection: {ComputerUseDetail}", "setting", "computerUse.detect");
         ShowToast(_cuaInstall is null ? "No dsh desktop computer use detected" : "Found dsh desktop computer use");
     }
 

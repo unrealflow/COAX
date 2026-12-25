@@ -234,7 +234,7 @@ public partial class MainWindowViewModel
             if (!reply.Ok)
             {
                 FinishPlanning();
-                RejectOrchestration(card, "规划回合失败：" + (reply.Error ?? "未知错误"), origin);
+                RejectOrchestration(card, "Planning turn failed: " + (reply.Error ?? "unknown error"), origin);
                 return;
             }
             plannedText = reply.Text ?? "";
@@ -244,7 +244,7 @@ public partial class MainWindowViewModel
         var options = new OrchestratorPlanOptions(policy.MaxSteps, available);
         var validation = node is null
             ? OrchestratorPlanCompiler.Fail([new OrchestratorPlanIssue("PLAN_NOT_OBJECT", "$", null,
-                "规划器回复里没有可解析的计划 JSON")])
+                "The planner reply contained no parsable plan JSON")])
             : OrchestratorPlanCompiler.ParseAndValidate(node, options);
 
         if (!validation.Ok)
@@ -288,14 +288,14 @@ public partial class MainWindowViewModel
             node = repairedText is null ? null : OrchestratorPlanner.ExtractPlanJson(repairedText);
             validation = node is null
                 ? OrchestratorPlanCompiler.Fail([new OrchestratorPlanIssue("PLAN_NOT_OBJECT", "$", null,
-                    "修正后仍未返回可解析的计划 JSON")])
+                    "The repair pass still returned no parsable plan JSON")])
                 : OrchestratorPlanCompiler.ParseAndValidate(node, options);
         }
 
         if (!validation.Ok || validation.Plan is null)
         {
             FinishPlanning();
-            RejectOrchestration(card, validation.Error ?? "计划校验失败", origin);
+            RejectOrchestration(card, validation.Error ?? "Plan validation failed", origin);
             return;
         }
 

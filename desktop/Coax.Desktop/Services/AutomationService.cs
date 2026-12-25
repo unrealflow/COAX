@@ -532,7 +532,7 @@ public sealed class AutomationService : IAsyncDisposable
                         var rescheduled = job with { NextRun = NextOrNull(job.Cron) };
                         Host.Jobs[i] = rescheduled;
                         missed.Add((rescheduled,
-                            $"错过宽限（延迟 {overdue.TotalMinutes:F1} 分钟 > {job.MissedRunGraceMinutes}）"));
+                            $"Missed the grace window (late by {overdue.TotalMinutes:F1} min > {job.MissedRunGraceMinutes})"));
                         continue;
                     }
                     var updated = job with { LastRun = now, NextRun = NextOrNull(job.Cron) };
@@ -562,7 +562,7 @@ public sealed class AutomationService : IAsyncDisposable
             }
             if (IsAllWorkspacesTarget(job.Workspace) && !job.IsTurn)
             {
-                RecordSkip(job, "@all 只支持主回合触发");
+                RecordSkip(job, "@all is only supported for primary turn triggers");
                 continue;
             }
             if (IsGlobalTarget(job.Workspace))
@@ -585,7 +585,7 @@ public sealed class AutomationService : IAsyncDisposable
                     var code = await CronPrecheck.RunAsync(job.Precheck!, 60_000).ConfigureAwait(false);
                     if (code != 0)
                     {
-                        RecordSkip(job, $"precheck 退出码 {code}");
+                        RecordSkip(job, $"precheck exited with code {code}");
                         return;
                     }
                     Dispatch(target, job);
@@ -601,7 +601,7 @@ public sealed class AutomationService : IAsyncDisposable
     {
         if (SuperTurn is not { } hook)
         {
-            RecordSkip(job, "Super agent 通道未就绪（无窗口宿主）");
+            RecordSkip(job, "Super agent channel not ready (no window host)");
             return;
         }
         try
@@ -616,13 +616,13 @@ public sealed class AutomationService : IAsyncDisposable
                     LogOwners($"[automation] cron {job.Id} 到点 → Super agent 忙，已排队");
                     break;
                 default:
-                    RecordSkip(job, result.Reason ?? "Super agent 未就绪");
+                    RecordSkip(job, result.Reason ?? "Super agent is not ready");
                     break;
             }
         }
         catch (Exception ex)
         {
-            RecordSkip(job, "Super agent 派发异常：" + ex.GetType().Name);
+            RecordSkip(job, "Super agent dispatch failed: " + ex.GetType().Name);
         }
     }
 
@@ -720,7 +720,7 @@ public sealed class AutomationService : IAsyncDisposable
     public Func<string, Task<PrimaryTurnOutput?>>? TurnRunNowInputProvider { get; set; }
 
     /// <summary>没有激活会话、也没有历史主输出时，手动运行喂给脚本的默认正文。</summary>
-    public const string DefaultTurnRunNowInput = "（无激活会话）";
+    public const string DefaultTurnRunNowInput = "(no active session)";
 
     public PrimaryTurnOutput? LastPrimaryOutput
     {
@@ -762,7 +762,7 @@ public sealed class AutomationService : IAsyncDisposable
                     _log?.Invoke($"[automation] turn 作业 {job.Id} 异常：{ex.GetType().Name}");
                     RecordTurnSessionStatus(sessionId, job, "error", ex.Message);
                     NotifyShared();
-                    Emit(job, "error", $"任务 {JobName(job)}: turn 触发失败 — {ex.Message}", sessionId, turnId);
+                    Emit(job, "error", $"Job {JobName(job)}: turn trigger failed — {ex.Message}", sessionId, turnId);
                 }
             }
         }
@@ -855,7 +855,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (!_runningJobs.TryAdd(key, 0))
         {
             _log?.Invoke($"[automation] cron 作业 {job.Id} 上一次仍在运行，跳过本次触发");
-            Emit(job, "warn", $"任务 {JobName(job)}: 上一次仍在运行，跳过本次触发");
+            Emit(job, "warn", $"Job {JobName(job)}: the previous run is still going; skipped this trigger");
             return;
         }
         try
@@ -881,7 +881,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (!_runningJobs.TryAdd(key, 0))
         {
             _log?.Invoke($"[automation] turn 作业 {job.Id} 上一次仍在运行，跳过本次触发");
-            Emit(job, "warn", $"任务 {JobName(job)}: 上一次仍在运行，跳过本次触发", sessionId, turnId);
+            Emit(job, "warn", $"Job {JobName(job)}: the previous run is still going; skipped this trigger", sessionId, turnId);
             return;
         }
         try
@@ -1010,7 +1010,7 @@ public sealed class AutomationService : IAsyncDisposable
             }
             if (turnId is not null && sessionId is { Length: > 0 } && (!job.WantsPush || fallbackInput))
             {
-                RecordTurnSessionStatus(sessionId, job, "passed", fallbackInput ? "无可用会话回答" : "提醒已触发");
+                RecordTurnSessionStatus(sessionId, job, "passed", fallbackInput ? "No usable session reply" : "Reminder triggered");
                 NotifyShared();
             }
             return;
@@ -1073,13 +1073,13 @@ public sealed class AutomationService : IAsyncDisposable
         var exitText = result.ExitCode?.ToString() ?? "?";
         SetJobState(job, ok ? "passed" : "failed", $"exit {exitText} · {result.LogPath}", sessionId: sessionId);
         Emit(job, ok ? "success" : "error",
-            $"任务 {JobName(job)}: {(ok ? "通过" : "失败")} (exit {exitText}) · {result.LogPath}",
+            $"Job {JobName(job)}: {(ok ? "passed" : "failed")} (exit {exitText}) · {result.LogPath}",
             sessionId, turnId);
 
         var body = turnId is not null
             ? TurnCardBody(primaryText)
             : string.IsNullOrWhiteSpace(primaryText)
-                ? $"作业已执行：exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
+                ? $"Job executed: exit={result.ExitCode?.ToString() ?? "-"} · {result.DurationMs}ms"
                 : primaryText!;
         await DispatchCardAsync(job, ok ? FeishuCardStatus.Passed : FeishuCardStatus.Failed, body,
             result.LogPath, sessionId, turnId, result.DurationMs, agentName).ConfigureAwait(false);
@@ -1121,7 +1121,7 @@ public sealed class AutomationService : IAsyncDisposable
         const string detail = "cannot resolve task/script target";
         SetJobState(job, "error", detail, sessionId: sessionId);
         _log?.Invoke($"[automation] job {job.Id} {detail}（task={job.Task ?? ""} script={job.Script ?? ""}）");
-        Emit(job, "warn", $"任务 {JobName(job)}: 无法解析目标（task={job.Task ?? ""} script={job.Script ?? ""}）",
+        Emit(job, "warn", $"Job {JobName(job)}: cannot resolve the target (task={job.Task ?? ""} script={job.Script ?? ""})",
             sessionId, turnId);
         if (turnId is not null && job.WantsPush)
         {
@@ -1131,7 +1131,7 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>turn 作业的卡片正文：主回合没有文本时用与 ChatACP 相同的占位，不吞掉这次推送。</summary>
-    private const string EmptyTurnBody = "_(本轮 Primary 无文本输出)_";
+    private const string EmptyTurnBody = "_(no text output from Primary this turn)_";
 
     private static string TurnCardBody(string? primaryText) =>
         string.IsNullOrWhiteSpace(primaryText) ? EmptyTurnBody : primaryText;
@@ -1149,7 +1149,7 @@ public sealed class AutomationService : IAsyncDisposable
             _log?.Invoke($"[automation] {job.Id} runAgent=true 但 agentPrompt 为空，跳过 agent");
             SetJobState(job, "error", "runAgent=true but agentPrompt is empty; agent skipped");
             Emit(job, "warn",
-                $"任务 {JobName(job)}: runAgent=true 但 agentPrompt 为空，跳过 agent 且不发飞书",
+                $"Job {JobName(job)}: runAgent=true but agentPrompt is empty; agent skipped and no Feishu card sent",
                 sessionId, turnId);
             return;
         }
@@ -1158,7 +1158,7 @@ public sealed class AutomationService : IAsyncDisposable
             _log?.Invoke($"[automation] {job.Id} agent 通道未就绪，跳过 agent");
             SetJobState(job, "error", "runAgentPrompt channel not injected (session not ready)");
             Emit(job, "warn",
-                $"任务 {JobName(job)}: agent 通道未就绪，跳过 agent 且不发飞书",
+                $"Job {JobName(job)}: agent channel not ready; agent skipped and no Feishu card sent",
                 sessionId, turnId);
             return;
         }
@@ -1195,18 +1195,18 @@ public sealed class AutomationService : IAsyncDisposable
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段超时（{timeoutMs / 1000}s）");
             SetJobState(job, "error", "agent timed out");
-            Emit(job, "warn", $"任务 {JobName(job)}: agent 超时（{timeoutSeconds}s）", sessionId, turnId);
+            Emit(job, "warn", $"Job {JobName(job)}: agent timed out ({timeoutSeconds}s)", sessionId, turnId);
         }
         else if (!agent.Ok)
         {
             status = FeishuCardStatus.Error;
             body = string.IsNullOrWhiteSpace(agent.FinalText)
-                ? "skipped: " + (agent.Error ?? "agent 失败")
+                ? "skipped: " + (agent.Error ?? "agent failed")
                 : agent.FinalText!;
             _log?.Invoke($"[automation] {job.Id} agent 段失败：{agent.Error}");
-            var reason = agent.Error ?? "未知";
+            var reason = agent.Error ?? "unknown";
             SetJobState(job, "error", $"agent failed: {reason}");
-            Emit(job, "error", $"任务 {JobName(job)}: agent 失败 — {reason}", sessionId, turnId);
+            Emit(job, "error", $"Job {JobName(job)}: agent failed — {reason}", sessionId, turnId);
         }
         else
         {
@@ -1214,7 +1214,7 @@ public sealed class AutomationService : IAsyncDisposable
             body = agent.FinalText ?? "";
             _log?.Invoke($"[automation] {job.Id} agent 段完成（{body.Length} 字）");
             SetJobState(job, "agent_done", "agent done");
-            Emit(job, "success", $"任务 {JobName(job)}: agent 完成（{body.Length} 字）", sessionId, turnId);
+            Emit(job, "success", $"Job {JobName(job)}: agent finished ({body.Length} chars)", sessionId, turnId);
         }
 
         await DispatchCardAsync(job, status, body, logPath, sessionId, turnId, durationMs).ConfigureAwait(false);
@@ -1249,19 +1249,19 @@ public sealed class AutomationService : IAsyncDisposable
             : $"[automation] {job.Id} 飞书卡片未推送：{result.Error}");
         // 对齐 ChatACP dispatchFeishuChannels：推送结果覆盖 lastStatus（detail 保留脚本 / agent 段的读数）。
         var channelText = job.Channels is { Count: > 0 } channels
-            ? (channels.Any(FeishuCard.IsAllChannels) ? "全部启用渠道" : string.Join("、", channels))
+            ? (channels.Any(FeishuCard.IsAllChannels) ? "all enabled channels" : string.Join(", ", channels))
             : "";
         SetJobState(job, result.Ok ? "pushed" : "push_failed", keepDetail: true, sessionId: sessionId);
         if (result.Ok)
         {
             Emit(job, "success",
-                $"任务 {JobName(job)}: 飞书卡片已推送至渠道 {channelText}（{result.Via}）",
+                $"Job {JobName(job)}: Feishu card pushed to {channelText} ({result.Via})",
                 sessionId, turnId);
         }
         else
         {
             Emit(job, "error",
-                $"任务 {JobName(job)}: 飞书推送失败（{channelText}）: {result.Error}",
+                $"Job {JobName(job)}: Feishu push failed ({channelText}): {result.Error}",
                 sessionId, turnId);
         }
     }
@@ -1642,7 +1642,7 @@ public sealed class AutomationService : IAsyncDisposable
             var token = budget.Token;
             var head = await GitAsync(["rev-parse", "HEAD"], token).ConfigureAwait(false);
             if (!head.Ok)
-                return new GitSnapshot(false, null, null, 0, null, null, head.Error ?? "不是 git 仓库或 git 不可用");
+                return new GitSnapshot(false, null, null, 0, null, null, head.Error ?? "not a git repository or git is unavailable");
 
             var branch = await GitAsync(["symbolic-ref", "--short", "HEAD"], token).ConfigureAwait(false);
             var status = await GitAsync(["status", "--porcelain"], token).ConfigureAwait(false);
@@ -1664,7 +1664,7 @@ public sealed class AutomationService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            return new GitSnapshot(false, null, null, 0, null, null, "git 快照失败：" + ex.GetType().Name);
+            return new GitSnapshot(false, null, null, 0, null, null, "git snapshot failed: " + ex.GetType().Name);
         }
     }
 
@@ -1693,7 +1693,7 @@ public sealed class AutomationService : IAsyncDisposable
         catch (Exception ex)
         {
             // Win32Exception（git 不在 PATH）等都在这里收口，不向上抛。
-            return (false, "", "git 启动失败：" + ex.GetType().Name);
+            return (false, "", "failed to start git: " + ex.GetType().Name);
         }
 
         var outTask = process.StandardOutput.ReadToEndAsync();
@@ -1710,14 +1710,14 @@ public sealed class AutomationService : IAsyncDisposable
             // 超时路径同样等读取任务收尾（各自 2 s 上限），避免管道句柄与任务残留。
             try { await outTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { /* 管道已关 */ }
             try { await errTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { /* 管道已关 */ }
-            return (false, "", "git 命令超时");
+            return (false, "", "git command timed out");
         }
 
         var stdout = await SafeAsync(outTask).ConfigureAwait(false);
         var stderr = await SafeAsync(errTask).ConfigureAwait(false);
         if (process.ExitCode == 0) return (true, stdout, null);
         var error = stderr.Trim();
-        return (false, stdout, error.Length > 0 ? error : $"git 退出码 {process.ExitCode}");
+        return (false, stdout, error.Length > 0 ? error : $"git exited with code {process.ExitCode}");
     }
 
     // ─────────────────────────── 诊断 / 文件建议 / 上下文 ───────────────────────────

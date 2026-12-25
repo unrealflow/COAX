@@ -175,20 +175,20 @@ public partial class FileViewerPanel : UserControl
     {
         var menu = new MenuFlyout();
         if (Vm is not { } vm) return menu;
-        menu.Items.Add(Item("关闭", () => vm.CloseTabCommand.Execute(tab)));
-        menu.Items.Add(Item("关闭其他页签", () => vm.CloseOtherTabs(tab)));
-        menu.Items.Add(Item("关闭右侧页签", () => vm.CloseTabsToRight(tab)));
-        menu.Items.Add(Item("关闭全部", () => vm.CloseAllTabsCommand.Execute(null)));
+        menu.Items.Add(Item("Close", () => vm.CloseTabCommand.Execute(tab)));
+        menu.Items.Add(Item("Close other tabs", () => vm.CloseOtherTabs(tab)));
+        menu.Items.Add(Item("Close tabs to the right", () => vm.CloseTabsToRight(tab)));
+        menu.Items.Add(Item("Close all", () => vm.CloseAllTabsCommand.Execute(null)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("添加到对话", () => vm.RequestAddToChat(tab)));
+        menu.Items.Add(Item("Add to chat", () => vm.RequestAddToChat(tab)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("复制路径", () => vm.CopyPathOf(tab)));
-        menu.Items.Add(Item("复制相对路径", () => vm.CopyRelativePathOf(tab)));
-        menu.Items.Add(Item("复制文件名", () => vm.CopyNameOf(tab)));
-        menu.Items.Add(Item("复制全部内容", () => vm.CopyContent(tab)));
+        menu.Items.Add(Item("Copy path", () => vm.CopyPathOf(tab)));
+        menu.Items.Add(Item("Copy relative path", () => vm.CopyRelativePathOf(tab)));
+        menu.Items.Add(Item("Copy file name", () => vm.CopyNameOf(tab)));
+        menu.Items.Add(Item("Copy all content", () => vm.CopyContent(tab)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("在文件树中定位", () => vm.RequestRevealInTree(tab)));
-        menu.Items.Add(Item("在资源管理器中显示", () => vm.RevealInExplorerOf(tab)));
+        menu.Items.Add(Item("Reveal in file tree", () => vm.RequestRevealInTree(tab)));
+        menu.Items.Add(Item("Reveal in File Explorer", () => vm.RevealInExplorerOf(tab)));
         return menu;
     }
 

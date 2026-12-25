@@ -189,7 +189,7 @@ public partial class TerminalPanel : UserControl
         {
             if (_vm is null) return;
             _vm.Running = false;
-            _vm.StatusText = $"进程已退出（代码 {e.ExitCode}）";
+            _vm.StatusText = $"Process exited (code {e.ExitCode})";
         });
         // Terminal 与会话级事件都挂在模板部件上：模板就绪前访问会抛 NRE，必须先等这个事件。
         _control.TemplateApplied += (_, _) => OnTerminalReady();
@@ -540,7 +540,7 @@ public partial class TerminalPanel : UserControl
             foreach (var record in history)
             {
                 var label = record.Command.Length > 60 ? record.Command[..60] + "…" : record.Command;
-                var item = new MenuItem { Header = string.IsNullOrWhiteSpace(label) ? "（空命令）" : label };
+                var item = new MenuItem { Header = string.IsNullOrWhiteSpace(label) ? "(empty command)" : label };
                 item.Click += (_, _) => _ = _control?.SendInputAsync(record.Command, CancellationToken.None);
                 flyout.Items.Add(item);
             }
@@ -599,7 +599,7 @@ public partial class TerminalPanel : UserControl
             CaseSensitive = _searchCase?.IsChecked == true,
         });
         if (_searchCount is not null)
-            _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 命中";
+            _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 matches";
     }
 
     private void OnSearchKeyDown(object? sender, KeyEventArgs e)
@@ -625,7 +625,7 @@ public partial class TerminalPanel : UserControl
     {
         if (_searchCount is null || _control is null) return;
         var hits = _control.SearchHitCount;
-        _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 命中";
+        _searchCount.Text = hits > 0 ? $"{_control.SearchCurrentIndex + 1}/{hits}" : "0 matches";
     }
 
     // ── 粘贴确认（控件的 PasteRequested + deferral）──
@@ -643,7 +643,7 @@ public partial class TerminalPanel : UserControl
         if (_pasteLabel is not null)
         {
             var lines = e.Text.Count(c => c == '\n') + 1;
-            _pasteLabel.Text = $"要粘贴 {lines} 行文本（包含换行，可能直接执行多条命令）";
+            _pasteLabel.Text = $"Paste {lines} lines of text (contains newlines; may run several commands)";
         }
         if (_pasteBar is not null) _pasteBar.IsVisible = true;
     }

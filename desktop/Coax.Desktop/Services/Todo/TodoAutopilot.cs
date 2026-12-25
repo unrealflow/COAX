@@ -436,7 +436,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             lock (_gate)
             {
                 _phase = TodoAutopilotPhase.Paused;
-                _reason = _interruptRequested ? "已暂停（人工中断）" : "已暂停（人工）";
+                _reason = _interruptRequested ? "Paused (manual interrupt)" : "Paused (manual)";
                 _idleSeconds = _probe.Idle.TotalSeconds;
             }
             return;
@@ -851,7 +851,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 lock (_gate)
                 {
                     _phase = TodoAutopilotPhase.WaitingForWorkspace;
-                    _reason = "让位 · " + reason;
+                    _reason = "Yielding · " + reason;
                 }
                 Raise();
                 return false;
@@ -1031,7 +1031,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
         if (after.Attempts >= settings.MaxTurnsPerTodo)
         {
-            Stop(after, "超过回合上限 " + settings.MaxTurnsPerTodo);
+            Stop(after, "Turn limit exceeded " + settings.MaxTurnsPerTodo);
             return true;
         }
         if (after.VerificationFailures >= settings.MaxVerificationFailures)
@@ -1144,7 +1144,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
     {
         _store.Block(item.Id, reason, "autopilot");
         var after = _store.Get(item.Id) ?? item;
-        _host.Notify(new TodoNotification("TODO blocked", after.ShortId + " " + after.EffectiveTitle + "：" + reason,
+        _host.Notify(new TodoNotification("TODO blocked", after.ShortId + " " + after.EffectiveTitle + ": " + reason,
             true, after.Id));
         CompleteShiftStep(after);
     }
@@ -1507,12 +1507,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 _host.Log("[todo] 证据失败计数落盘失败（队列写入被拒）", "todo");
                 return Error("TODO_WRITE_FAILED", "证据计数落盘失败（队列可能被隔离或锁超时），请稍后重试");
             }
-            var detail = verification.Failures.Count == 0 ? "证据未通过" : string.Join("\n", verification.Failures);
+            var detail = verification.Failures.Count == 0 ? "Evidence checks failed" : string.Join("\n", verification.Failures);
             if (failures >= settings.MaxVerificationFailures)
             {
                 _store.Block(id, "Evidence verification failed " + failures + " times in a row", "autopilot");
                 _host.Notify(new TodoNotification("TODO evidence check failed",
-                    $"{item.ShortId} {item.EffectiveTitle}：{detail}", true, id));
+                    $"{item.ShortId} {item.EffectiveTitle}: {detail}", true, id));
                 Raise();
             }
             return new JsonObject
@@ -1557,7 +1557,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(reason)) return Error("TODO_BAD_ARGS", "reason 不能为空");
         if (item.Status == TodoStatus.Done)
             return Error("TODO_ALREADY_DONE", "该条目已完成");
-        var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "；需要人：" + need;
+        var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "; needs a human: " + need;
         if (!_store.Block(id, detail, "agent")) return Error("TODO_WRITE_FAILED", "阻塞状态落盘失败");
         _host.Notify(new TodoNotification("TODO needs you", item.ShortId + " " + item.EffectiveTitle + ": " + detail,
             true, id));

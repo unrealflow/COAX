@@ -211,7 +211,7 @@ public sealed class SessionStreamViewModelTests
         Assert.Equal(2, stream.UnreadCount);
         Assert.True(stream.HasUnread);
         Assert.True(stream.ShowJumpBottom);
-        Assert.Equal("2 条新消息", stream.JumpBottomText);
+        Assert.Equal("2 new messages", stream.JumpBottomText);
 
         stream.ReportAtBottom(true);
         Assert.Equal(0, stream.UnreadCount);
@@ -558,7 +558,7 @@ public sealed class SessionStreamViewModelTests
         stream.NoteStreamedText(second);
         ui.Drain();
         Assert.Equal(2, stream.UnreadCount);
-        Assert.Equal("2 条新消息", stream.JumpBottomText);
+        Assert.Equal("2 new messages", stream.JumpBottomText);
 
         stream.ReportAtBottom(true);
         Assert.Equal(0, stream.UnreadCount);

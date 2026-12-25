@@ -79,3 +79,22 @@
 - `MainWindow.*Probe.cs` / `MainWindow.Evidence.cs` 中的中文 UI 断言未逐条同步；本轮只跑默认启动截图，未跑全部 `--shot` 场景；后续跑 `probe.ps1 -Full` 时如遇文案断言红灯，按新英文文案同步。
 - 真实 `-Live` 会话未跑（本轮零额度）。
 - 会话流系统行、压缩摘要、编排计划正文与日志仍为中文；这些属于「系统消息 / 工作内容」边界，若日后希望系统行也改英文，需要单独一轮并同步探针断言。
+
+## 9. 代码拼接文案收口（2026-12-25）
+
+XAML 与纯展示型 C# 文案由守卫测试覆盖，但由代码拼接、直接显示在界面上的字符串不在守卫范围内。本轮按落点逐处英文化，日志、发给 agent 的提示词、会话流正文、用户数据保持中文。
+
+| 落点 | 内容 |
+|---|---|
+| `ViewModels/MainWindowViewModel.History.cs`、`SuperagentCommands.cs` | 归档 / 置顶 / 重命名 / 删除会话的 action 文案与 toast；会话计数 `N sessions` |
+| `ViewModels/MainWindowViewModel.Inspector.cs`、`ComputerUse.cs` | workflow 新建 / 导入 / 另存 / 重命名 / 移动 / 删除 / 停止，`cron fired`，worker 完成，计算机操作检测 |
+| `Services/AutomationService.cs`、`Automation/CronTargets.cs` | `Emit` 事件文案、跳过原因、turn / agent / 飞书推送状态、`DefaultTurnRunNowInput`、`EmptyTurnBody`、git 快照错误 |
+| `Services/Orchestrator/**` | 编排卡片 detail、toast、计划校验错误、步骤跳过原因 |
+| `Services/Todo/**`、`Superagent/SuperagentBoundTodoLifecycle.cs` | autopilot 阶段原因、阻塞原因、证据失败文案、占位符 |
+| `Services/Notifications/FeishuChannelStore.cs` | 渠道校验错误、`Not configured` 与端点占位 |
+| `Services/ConPtyApi.cs`、`Superagent/AnthropicMessagesChatClient.cs` | 终端后端回退明细、模型错误载荷 |
+| `Controls/**`、`Views/**` | 自动化名（`Transcript, lines a–b of N`、`Heading N`）、灯箱关闭、确认条默认文案、JSON 树截断注、文件页签右键菜单、托盘菜单、终端搜索与粘贴提示、工作区打开失败提示 |
+
+同步更新的测试断言：`SessionStreamViewModelTests`（未读文案）、`TranscriptPanelAutomationPeerTests`（自动化名与播报文本）。
+
+验证：`build.ps1 -Dev -Fast` 0 警告 0 错误；`dotnet test` 过滤 UI 守卫、会话流、TODO、自动化、编排、Super agent 相关用例，首轮 409 项中 `TranscriptPanelAutomationPeerTests` 播报断言随文案更新后 421 项全部通过（`B3bRuntimeTests.Automation_Turn_Task_Fault_Is_Logged_And_Observed` 在并发下偶发时序抖动，单独重跑与最终整组重跑均通过）。

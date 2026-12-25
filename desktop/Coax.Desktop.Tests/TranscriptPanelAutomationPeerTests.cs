@@ -33,7 +33,7 @@ public sealed class TranscriptPanelAutomationPeerTests
         Assert.IsType<TranscriptPanelAutomationPeer>(peer);
         Assert.Equal(AutomationControlType.List, peer!.GetAutomationControlType());
         Assert.Equal("TranscriptVirtualizingPanel", peer.GetClassName());
-        Assert.Equal("会话流，第 6–8 行，共 20 行", peer.GetName());
+        Assert.Equal("Transcript, lines 6–8 of 20", peer.GetName());
         var children = peer.GetChildren();
         Assert.Equal(3, children.Count);
         Assert.All(children, child => Assert.IsType<TranscriptRowAutomationPeer>(child));
@@ -49,7 +49,7 @@ public sealed class TranscriptPanelAutomationPeerTests
         var panel2 = new TranscriptVirtualizingPanel();
         panel2.SetRealizedForTest(10, [c2], totalCount: 20);
         var peer2 = ControlAutomationPeer.CreatePeerForElement(panel2);
-        Assert.Equal("会话流，第 11–11 行，共 20 行", peer2!.GetName());
+        Assert.Equal("Transcript, lines 11–11 of 20", peer2!.GetName());
         Assert.Single(peer2.GetChildren());
     }
 
@@ -203,7 +203,7 @@ public sealed class TranscriptPanelAutomationPeerTests
         Assert.Equal(raises + 1, panel.RaiseCountForTest);
         Assert.False(string.IsNullOrWhiteSpace(panel.LiveAnnouncementForTest));
         Assert.True(panel.LiveAnnouncementForTest.Length <= 200);
-        Assert.Contains("共 201 行", panel.LiveAnnouncementForTest);
+        Assert.Contains("of 201", panel.LiveAnnouncementForTest);
 
         // 可见行角色集合变化立即播报。
         var tool = new ToolRow("call-2", "read", "read", "a.txt");

@@ -46,16 +46,16 @@ public static class SuperagentBoundTodoLifecycle
     public const string Actor = "superagent";
 
     /// <summary>会话创建失败的回滚原因（认领后必须回到 Paused，不留 Running）。</summary>
-    public const string CreateFailedReason = "派发会话创建失败";
+    public const string CreateFailedReason = "Failed to create the dispatch session";
 
     /// <summary>回合结束仍未提交完成：转 Paused，可继续。</summary>
-    public const string EndedWithoutDoneReason = "派发会话结束未提交完成";
+    public const string EndedWithoutDoneReason = "Dispatch session ended without completing";
 
     /// <summary>回合数到上限：转 Blocked。</summary>
-    public const string TurnLimitReason = "超过回合上限";
+    public const string TurnLimitReason = "Turn limit exceeded";
 
     /// <summary>认领成功但计回合写盘被拒。</summary>
-    public const string BeginTurnFailedReason = "认领后计回合失败";
+    public const string BeginTurnFailedReason = "Failed to record the turn after claiming";
 
     /// <summary>回收事件种类（只记仍是 Running 的那条路径）。</summary>
     public const string EndedEventKind = "todo.bound-session-ended";
@@ -131,7 +131,7 @@ public static class SuperagentBoundTodoLifecycle
             : store.Pause(id, EndedWithoutDoneReason, Actor);
         var after = store.Get(id);
         if (!written)
-            return new(id, item.Status, after?.Status, SuperagentBoundTodoEnd.Detached, item.Attempts, "写盘失败");
+            return new(id, item.Status, after?.Status, SuperagentBoundTodoEnd.Detached, item.Attempts, "write failed");
 
         store.AppendEvent(EndedEventKind, id, Actor,
             $"status={after?.Status.ToString().ToLowerInvariant() ?? "unknown"} " +

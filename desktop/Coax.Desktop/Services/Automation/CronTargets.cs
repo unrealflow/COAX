@@ -35,7 +35,7 @@ internal static class CronTargets
         var path = script.Trim();
         return Path.IsPathFullyQualified(path)
             ? null
-            : "Cross-workspace jobs require an absolute script path (for example  D:\\repo\\scripts\\primary-output.ps1）";
+            : "Cross-workspace jobs require an absolute script path (for example D:\\repo\\scripts\\primary-output.ps1)";
     }
 
     /// <summary>到点是否交给 Super 回合派发（只剩 @super）。</summary>

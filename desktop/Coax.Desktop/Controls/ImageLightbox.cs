@@ -31,7 +31,7 @@ public static class ImageLightbox
         };
         var close = new Button
         {
-            Content = "关闭 (Esc)",
+            Content = "Close (Esc)",
             Classes = { "miniBtn" },
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,

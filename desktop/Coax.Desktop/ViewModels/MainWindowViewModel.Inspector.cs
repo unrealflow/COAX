@@ -165,7 +165,7 @@ public partial class MainWindowViewModel
         if (SelectedWorkflow is null) return;
         _workflows.Stop(SelectedWorkflow.Id);
         WorkflowStatusText = "Stop requested";
-        AddAction($"workflow {SelectedWorkflow.Id} 已停止", "workflow", "Workflow stop requested");
+        AddAction($"Stopped workflow {SelectedWorkflow.Id}", "workflow", "Workflow stop requested");
         RefreshWorkflows();
     }
 
@@ -216,7 +216,7 @@ public partial class MainWindowViewModel
         {
             var result = _workflows.CreateIn(name, WorkflowStorageInput);
             WorkflowStatusText = $"Created {name} ({result.Storage ?? WorkflowStorageInput})";
-            AddAction($"workflow 新建 {name}", "workflow", "Script created");
+            AddAction($"Created script {name}", "workflow", "Script created");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == name) ?? SelectedWorkflow;
         }
@@ -233,7 +233,7 @@ public partial class MainWindowViewModel
         {
             var result = _workflows.Import(path);
             WorkflowStatusText = $"Imported {path}";
-            AddAction($"workflow 导入 {path}", "workflow", "Script imported");
+            AddAction($"Imported script {path}", "workflow", "Script imported");
             RefreshWorkflows();
             if (result.MetaName is { Length: > 0 } stem)
                 SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == stem) ?? SelectedWorkflow;
@@ -266,7 +266,7 @@ public partial class MainWindowViewModel
         {
             var result = _workflows.SaveAs(id, name);
             WorkflowStatusText = $"Saved as {name}";
-            AddAction($"workflow 另存为 {name}", "workflow", "Script copy created");
+            AddAction($"Saved script as {name}", "workflow", "Script copy created");
             RefreshWorkflows();
             if (result.MetaName is { Length: > 0 } stem)
                 SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == stem) ?? SelectedWorkflow;
@@ -286,7 +286,7 @@ public partial class MainWindowViewModel
         {
             _workflows.Rename(id, row.Name, newName);
             WorkflowStatusText = $"Renamed {row.Name} → {newName}";
-            AddAction($"workflow 重命名 {row.Name} → {newName}", "workflow", "Script renamed");
+            AddAction($"Renamed script {row.Name} → {newName}", "workflow", "Script renamed");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == newName) ?? SelectedWorkflow;
         }
@@ -310,7 +310,7 @@ public partial class MainWindowViewModel
         {
             _workflows.MoveTo(id, target);
             WorkflowStatusText = $"Moved to {target}";
-            AddAction($"workflow {row.Name} 移动到 {target}", "workflow", "Script moved");
+            AddAction($"Moved script {row.Name} to {target}", "workflow", "Script moved");
             RefreshWorkflows();
             SelectedWorkflow = Workflows.FirstOrDefault(w => w.Name == row.Name) ?? SelectedWorkflow;
         }
@@ -340,7 +340,7 @@ public partial class MainWindowViewModel
         {
             _workflows.Delete(id);
             WorkflowStatusText = $"Deleted {row.Name}";
-            AddAction($"workflow 删除 {row.Name}", "workflow", "Script removed from the library");
+            AddAction($"Deleted script {row.Name}", "workflow", "Script removed from the library");
             SelectedWorkflow = null;
             RefreshWorkflows();
         }
@@ -365,7 +365,7 @@ public partial class MainWindowViewModel
 
     private void OnCronFired(CronJob job)
     {
-        AddAction($"cron 到点：{job.Id} → {Truncate(job.Prompt, 80)}", "automation", $"cron {job.Id} fired");
+        AddAction($"cron fired: {job.Id} → {Truncate(job.Prompt, 80)}", "automation", $"cron {job.Id} fired");
         // 提醒语义：输入框为空时填入提示词并标记该条已处理；已有草稿时保留草稿，
         // 提醒本身留在「自动化 → cron 提醒」列表里逐条可见。
         var row = _state.AutomationPanel.Reminders.LastOrDefault(r => r.JobId == job.Id && !r.Applied);
@@ -387,10 +387,10 @@ public partial class MainWindowViewModel
     private void OnWorkerCompleted(ChatACP.WorkerServer.Core.Workers.WorkerCompletionNotice notice)
     {
         var summary = notice.Ok ? "Completed" : "Failed";
-        AddAction($"worker {notice.WorkerId}（{notice.Duty}）{summary}" +
+        AddAction($"worker {notice.WorkerId} ({notice.Duty}) {summary}" +
                   (notice.WrittenFiles.Count > 0 ? $" · {notice.WrittenFiles.Count} files written" : "") +
                   (string.IsNullOrWhiteSpace(notice.AssistantText) ? "" : "\n" + Truncate(notice.AssistantText, 1200)),
-            "worker", $"worker {notice.WorkerId}（{notice.Duty}）{summary}");
+            "worker", $"worker {notice.WorkerId} ({notice.Duty}) {summary}");
         RefreshWorkers();
 
         // 注入回 primary：仅在配置显式开启且主会话空闲时发一轮（默认关，避免意外消耗额度）。

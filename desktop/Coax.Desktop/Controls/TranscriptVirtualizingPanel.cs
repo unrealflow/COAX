@@ -846,9 +846,9 @@ namespace Coax.Desktop.Controls
             var total = TotalItemCount;
             var first = FirstRealizedIndex;
             var last = LastRealizedIndex;
-            if (total <= 0) return "会话流";
-            if (first < 0 || last < 0) return $"会话流，共 {total} 行";
-            return $"会话流，第 {first + 1}–{last + 1} 行，共 {total} 行";
+            if (total <= 0) return "Transcript";
+            if (first < 0 || last < 0) return $"Transcript, {total} lines";
+            return $"Transcript, lines {first + 1}–{last + 1} of {total}";
         }
 
         internal (int First, int Last, int Total) RealizedRangeForTest =>
@@ -948,8 +948,8 @@ namespace Coax.Desktop.Controls
             var first = FirstRealizedIndex;
             var last = LastRealizedIndex;
             var head = first >= 0 && last >= 0 && totalCount > 0
-                ? $"会话流，第 {first + 1}–{last + 1} 行，共 {totalCount} 行"
-                : $"会话流，共 {totalCount} 行";
+                ? $"Transcript, lines {first + 1}–{last + 1} of {totalCount}"
+                : $"Transcript, {totalCount} lines";
             var roles = new List<string>();
             if (_realizedElements is not null)
             {
@@ -959,7 +959,7 @@ namespace Coax.Desktop.Controls
                     if (!roles.Contains(label)) roles.Add(label);
                 }
             }
-            var text = roles.Count > 0 ? head + "；当前包含：" + string.Join("、", roles) : head;
+            var text = roles.Count > 0 ? head + "; contains: " + string.Join(", ", roles) : head;
             return text.Length > AnnounceMaxChars ? text[..AnnounceMaxChars] : text;
         }
 

@@ -39,9 +39,9 @@ public partial class MainWindow : Window
     {
         if (_trayIcon is not null) return;
         var menu = new NativeMenu();
-        var open = new NativeMenuItem("显示主界面");
+        var open = new NativeMenuItem("Show main window");
         open.Click += (_, _) => RestoreFromTray();
-        var quit = new NativeMenuItem("彻底退出");
+        var quit = new NativeMenuItem("Quit");
         quit.Click += (_, _) => QuitFromTray();
         menu.Items.Add(open);
         menu.Items.Add(quit);

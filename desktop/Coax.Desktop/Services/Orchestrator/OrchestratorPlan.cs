@@ -90,8 +90,8 @@ public static class OrchestratorPlanCompiler
 
     public static OrchestratorPlanValidation Fail(IReadOnlyList<OrchestratorPlanIssue> issues)
     {
-        var first = issues.Count > 0 ? issues[0].Message : "计划校验失败";
-        var error = issues.Count > 1 ? $"{first}（另有 {issues.Count - 1} 项问题）" : first;
+        var first = issues.Count > 0 ? issues[0].Message : "Plan validation failed";
+        var error = issues.Count > 1 ? $"{first} ({issues.Count - 1} more issues)" : first;
         return new OrchestratorPlanValidation(false, null, error, issues);
     }
 
@@ -100,7 +100,7 @@ public static class OrchestratorPlanCompiler
     {
         if (raw is not JsonObject obj)
         {
-            return Fail([new OrchestratorPlanIssue("PLAN_NOT_OBJECT", "$", null, "计划 JSON 不是对象")]);
+            return Fail([new OrchestratorPlanIssue("PLAN_NOT_OBJECT", "$", null, "Plan JSON is not an object")]);
         }
 
         var goal = Str(obj, "goal");
@@ -111,18 +111,18 @@ public static class OrchestratorPlanCompiler
         }
         if (goal.Length == 0)
         {
-            return Fail([new OrchestratorPlanIssue("MISSING_GOAL", "$.goal", null, "计划缺少 goal（验收目标）")]);
+            return Fail([new OrchestratorPlanIssue("MISSING_GOAL", "$.goal", null, "Plan is missing goal (acceptance target)")]);
         }
 
         if (obj["steps"] is not null and not JsonArray)
         {
-            return Fail([new OrchestratorPlanIssue("MISSING_FIELD", "$.steps", null, "steps 必须是数组")]);
+            return Fail([new OrchestratorPlanIssue("MISSING_FIELD", "$.steps", null, "steps must be an array")]);
         }
         var rawSteps = obj["steps"] as JsonArray ?? [];
         if (rawSteps.Count > options.MaxSteps)
         {
             return Fail([new OrchestratorPlanIssue("TOO_MANY_STEPS", "$.steps", null,
-                $"步骤数 {rawSteps.Count} 超过上限 {options.MaxSteps}")]);
+                $"{rawSteps.Count} steps exceed the limit of {options.MaxSteps}")]);
         }
 
         var issues = new List<OrchestratorPlanIssue>();
@@ -132,16 +132,16 @@ public static class OrchestratorPlanCompiler
         if (obj["primary"] is not JsonObject p)
         {
             issues.Add(new OrchestratorPlanIssue("MISSING_PRIMARY_TASK", "$.primary", null,
-                "计划缺少主任务 primary（主要交付物必须由 Primary 执行）"));
+                "Plan is missing the primary task (the main deliverable must be executed by Primary)"));
         }
         else
         {
             var title = Str(p, "title");
             var prompt = Str(p, "prompt");
             if (title.Length == 0)
-                issues.Add(new OrchestratorPlanIssue("MISSING_PRIMARY_TASK", "$.primary.title", null, "主任务 primary 缺少 title"));
+                issues.Add(new OrchestratorPlanIssue("MISSING_PRIMARY_TASK", "$.primary.title", null, "primary task is missing title"));
             if (prompt.Length == 0)
-                issues.Add(new OrchestratorPlanIssue("MISSING_PRIMARY_TASK", "$.primary.prompt", null, "主任务 primary 缺少 prompt"));
+                issues.Add(new OrchestratorPlanIssue("MISSING_PRIMARY_TASK", "$.primary.prompt", null, "primary task is missing prompt"));
             if (title.Length > 0 && prompt.Length > 0)
                 primary = new OrchestratorPrimaryTask(title, prompt, StrArray(p, "writes"));
         }
@@ -154,7 +154,7 @@ public static class OrchestratorPlanCompiler
             var at = $"$.steps[{i}]";
             if (rawSteps[i] is not JsonObject s)
             {
-                issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", at, null, $"步骤 {i + 1} 不是对象"));
+                issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", at, null, $"step {i + 1} is not an object"));
                 continue;
             }
             var id = Str(s, "id");
@@ -164,42 +164,42 @@ public static class OrchestratorPlanCompiler
             var bad = false;
             if (id.Length == 0)
             {
-                issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", $"{at}.id", null, "步骤缺少 id"));
+                issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", $"{at}.id", null, "step is missing id"));
                 bad = true;
             }
             else if (id == DesignStepId)
             {
                 issues.Add(new OrchestratorPlanIssue("DUPLICATE_STEP_ID", $"{at}.id", id,
-                    "步骤 id \"design\" 是宿主合成步的保留 id，请换一个"));
+                    "step id \"design\" is reserved for the host-synthesized step; pick another"));
                 bad = true;
             }
             else if (!ids.Add(id))
             {
-                issues.Add(new OrchestratorPlanIssue("DUPLICATE_STEP_ID", $"{at}.id", id, $"步骤 id 重复：{id}"));
+                issues.Add(new OrchestratorPlanIssue("DUPLICATE_STEP_ID", $"{at}.id", id, $"duplicate step id: {id}"));
                 bad = true;
             }
             if (title.Length == 0)
             {
                 issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", $"{at}.title", id.Length > 0 ? id : null,
-                    $"步骤 {id} 缺少 title"));
+                    $"step {id} is missing title"));
                 bad = true;
             }
             if (assignee.Length == 0)
             {
                 issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", $"{at}.assignee", id.Length > 0 ? id : null,
-                    $"步骤 {id} 缺少 assignee"));
+                    $"step {id} is missing assignee"));
                 bad = true;
             }
             else if (assignee == "primary")
             {
                 issues.Add(new OrchestratorPlanIssue("PRIMARY_NOT_A_STEP", $"{at}.assignee", id.Length > 0 ? id : null,
-                    $"步骤 {id} 不能使用 primary；主任务必须写到顶层 $.primary"));
+                    $"step {id} cannot use primary; the primary task belongs under the top-level $.primary"));
                 bad = true;
             }
             if (prompt.Length == 0)
             {
                 issues.Add(new OrchestratorPlanIssue("MISSING_FIELD", $"{at}.prompt", id.Length > 0 ? id : null,
-                    $"步骤 {id} 缺少 prompt"));
+                    $"step {id} is missing prompt"));
                 bad = true;
             }
             if (bad) continue;
@@ -219,23 +219,23 @@ public static class OrchestratorPlanCompiler
             if (!OrchestratorRoles.IsRole(step.Assignee))
             {
                 roleIssues.Add(new OrchestratorPlanIssue("UNKNOWN_ROLE", at, step.Id,
-                    $"步骤 {step.Id} 的 assignee 不是可用角色：{step.Assignee}", available));
+                    $"step {step.Id} has an unknown assignee role: {step.Assignee}", available));
             }
             else if (!options.AvailableRoles.Contains(step.Assignee))
             {
                 roleIssues.Add(new OrchestratorPlanIssue("ROLE_UNAVAILABLE", at, step.Id,
-                    $"步骤 {step.Id} 的角色（{step.Assignee}）当前没有可见 worker", available));
+                    $"role {step.Assignee} of step {step.Id} has no visible worker right now", available));
             }
             if (OrchestratorRoles.IsReadOnly(step.Assignee) && step.Writes.Count > 0)
             {
                 roleIssues.Add(new OrchestratorPlanIssue("READ_ONLY_WRITES", $"$.steps[{index}].writes", step.Id,
-                    $"步骤 {step.Id} 是 {step.Assignee}，不得声明 writes"));
+                    $"step {step.Id} is {step.Assignee} and must not declare writes"));
             }
         }
         if (!options.AvailableRoles.Contains(OrchestratorRoles.Designer))
         {
             roleIssues.Add(new OrchestratorPlanIssue("ROLE_UNAVAILABLE", "$.primary", DesignStepId,
-                "计划需要 designer 提供方案研究步，但当前没有可见的 designer worker", available));
+                "The plan needs a designer for the research step, but no designer worker is visible", available));
         }
         if (roleIssues.Count > 0) return Fail(roleIssues);
 
@@ -250,12 +250,12 @@ public static class OrchestratorPlanCompiler
                 if (dep == step.Id)
                 {
                     depIssues.Add(new OrchestratorPlanIssue("UNKNOWN_DEPENDENCY", $"$.steps[{index}].dependsOn",
-                        step.Id, $"步骤 {step.Id} 依赖自身"));
+                        step.Id, $"step {step.Id} depends on itself"));
                 }
                 else if (!stepIds.Contains(dep))
                 {
                     depIssues.Add(new OrchestratorPlanIssue("UNKNOWN_DEPENDENCY", $"$.steps[{index}].dependsOn",
-                        step.Id, $"步骤 {step.Id} 依赖不存在的步骤：{dep}"));
+                        step.Id, $"step {step.Id} depends on a missing step: {dep}"));
                 }
             }
             steps.Add(step with { DependsOn = step.DependsOn.Distinct(StringComparer.Ordinal).ToArray() });
@@ -297,7 +297,7 @@ public static class OrchestratorPlanCompiler
         {
             var stuck = steps.Where(s => indeg[s.Id] > 0).Select(s => s.Id).ToArray();
             return Fail([new OrchestratorPlanIssue("DEPENDENCY_CYCLE", null, stuck.FirstOrDefault(),
-                $"步骤依赖存在环：{string.Join(", ", stuck)}")]);
+                $"step dependencies form a cycle: {string.Join(", ", stuck)}")]);
         }
 
         // ── 写范围 ──
@@ -316,7 +316,7 @@ public static class OrchestratorPlanCompiler
                     if (PathsOverlap(wa, wb))
                     {
                         overlapIssues.Add(new OrchestratorPlanIssue("PARALLEL_WRITE_OVERLAP", null, $"{a.Id}/{b.Id}",
-                            $"并行步骤 {a.Id} / {b.Id} 的 writes 范围重叠：{wa} ↔ {wb}"));
+                            $"parallel steps {a.Id} / {b.Id} have overlapping writes: {wa} ↔ {wb}"));
                     }
                 }
             }
@@ -330,7 +330,7 @@ public static class OrchestratorPlanCompiler
                 if (PathsOverlap(wa, wb))
                 {
                     overlapIssues.Add(new OrchestratorPlanIssue("PRIMARY_WRITE_OVERLAP", "$.primary.writes", step.Id,
-                        $"主任务与步骤 {step.Id} 的 writes 范围重叠：{wa} ↔ {wb}"));
+                        $"primary and step {step.Id} have overlapping writes: {wa} ↔ {wb}"));
                 }
             }
         }

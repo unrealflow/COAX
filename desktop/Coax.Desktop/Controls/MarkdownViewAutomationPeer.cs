@@ -78,7 +78,7 @@ internal sealed class MarkdownHeadingPeer(
 
     protected override AutomationPeer? GetLabeledByCore() => null;
 
-    protected override string GetNameCore() => string.IsNullOrWhiteSpace(text) ? "标题 " + level : text;
+    protected override string GetNameCore() => string.IsNullOrWhiteSpace(text) ? "Heading " + level : text;
 
     protected override AutomationPeer? GetParentCore() => _parent;
 
