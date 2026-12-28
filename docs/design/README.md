@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-28。目录按状态划分，142 篇文档：待实现 2 篇、已完成 119 篇、废弃 21 篇。
+> 最后整理：2026-12-28。目录按状态划分，147 篇文档：待实现 2 篇、已完成 124 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 119 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 124 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -35,10 +35,15 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（117）
+## 3. 已完成（123）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-28-code-hygiene-reaffirm.md` | 50-code-hygiene 逐条重申 + 第一批零引用成员清理：24 个成员 / 16 个文件 / 净 -143 行；@RelayCommand 与测试缝保留项逐条留证 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；受影响分组单测 359/359；每项删除都有 `git grep` 零引用证据；存量未覆盖：同名 helper 聚类、`COAX_*` 开关 ~180 个、SukiUI 去留（记 BACKLOG §2.24） |
+| `done/2026-12-28-agent-runs-stop-and-terminal-timeout.md` | Agent Runs 的 Stop 停不掉、终端 48 分钟不收尾：`Exited` 回调的无参 `WaitForExit()` 被 detached 孙进程继承的管道卡死；`Kill` 只做树杀，脱离父链的 daemon 杀不到，根进程已退出时仍报成功 | 已完成（2026-12-28 归档）：新增作业对象 `ProcessJob`（不设 kill-on-close）、2 s 有界排空、`wait_for_exit` 的 `MaxWaitMs` 截断（超时只交还控制权、不强杀）；`Coax.Spike agent-terminal` RESULT PASS（新增 3 条检查），定向回归 109/109，`build.ps1 -Dev -Fast` 0 warning / 0 error |
+| `done/2026-12-28-session-tab-busy-stale.md` | 回合已结束但左栏会话行仍显示 Running：会话行状态在 `OnTurnCompleted`（持回合槽）时被快照；槽释放后的 `OnTurnBusyChanged` 补刷 `UpdateSessionTab`，按真实 Busy 重写行状态 | 已完成（2026-12-28 归档）：新增 `SessionTabBusyRefreshTests` 2 例；相关回归 43/43；`probe.ps1 shot ask-user -Full` 8/8（`askUser.tab.idle status=Idle`），截图 80c 左栏 Idle |
+| `done/2026-12-28-grok-ask-user-question-takeover.md` | Grok 原生 `ask_user_question` 接管：网关包裹 `_x.ai/ask_user_question` 与平铺 `x.ai/ask_user_question` 两种形态都解析，复用会话流提问卡（选项 label+描述、Custom/Other、多选、分页、提交/拒绝/取消三键），回 `AskUserQuestionExtResponse`（accepted answers / preview 标注 / 自由文本 Other+notes / plan Skip 的 skip_interview / cancelled）；10 min 超时（`COAX_ASK_TIMEOUT_MS` 可覆盖）卡片标 Timed out；未接线回 cancelled 而非软 ack 空对象 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `GrokAskUserQuestionTests` 8 例 + `AskUserQuestionTakeoverTests` 4 例 + 卡片 Cancel 例，ask 相关回归 47/47；`probe.ps1 shot ask-user -Full` 7/7（`ask_wrapped=accepted/UI`、`ask_flat=accepted/Core`、无 `missing field outcome`），截图 80a–80c；真实 grok 未触发原生提问 |
+| `done/2026-12-28-agent-injected-turn-running-state.md` | Agent 自注入回合（后台任务 auto-wake）不显示运行态、无法取消：注入块到达且回合槽空闲时替它占槽并记 `WakeTurnToken`，`IsBusy` / 停止键 / 左栏 Running 随之出现，`turn_completed`（update 与通知两条通道）释放并排空队列 | 已完成（2026-12-28 归档）：档案证据 `01a2bb61…/updates.jsonl` 542–543 行 `turn_completed` + `hideFromScrollback` 注入块；新增 `WakeTurnAdoptionTests` 4/4，受影响回归 70/70，`build.ps1 -Dev -Fast` 0 warning / 0 error；真实宿主未现场复现 auto-wake |
 | `done/2026-12-28-superagent-image-and-path-preview.md` | Super agent 图片直读 + 输入框只读预览：composer 附件按 Anthropic `image` 块（base64）随 user 消息发送，用户气泡回显缩略图；图片字节落 `superagent\images\` 侧车、`session.json` schema v4 记引用，重启/换模型重播种按引用回读；粘贴仍插 `@路径`，任何 `@图片路径` 出只读缩略图 chip（点击灯箱），Super 与 Agent 输入框同口径 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 与 `-Probe` 均 0 warning / 0 error；Superagent + Composer + B1c 定向 290/290；`probe.ps1 shot superagent -Full` 23/23（SA4b：`previews=1 / stripVisible=True / clientImages=1`），截图 `90-super-path-preview.png`；真实多模态模型未调用 |
 | `done/2026-12-28-markdown-chatacp-parity.md` | Markdown 渲染对齐 ChatACP：`_` 不再当强调标记（`create_session` / `TODO_UNKNOWN_ID` 原样显示）、`*` 支持嵌套与三连强调、反斜杠转义与硬换行、GFM 表格 1+ 短横线分隔 + 左/中/右对齐、连续引用合并；行内代码改 textPreformat 暖色 + 12% 前景 chip + 等宽，链接默认无下划线、悬停加下划线，h2 加分隔线，列表标记留 6px 间隔 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `MarkdownAlignmentParserTests` 9 条，`--filter FullyQualifiedName~Markdown` 74/74 通过；隐藏桌面 mock 截图对照 `%TEMP%\coax-md-review\final-agent-md.png`、`v4-blocks.png`、`v3-line1.png`；悬停下划线样式已编译、隐藏桌面无法注入鼠标未目视确认 |
 | `done/2026-12-25-diff-open-in-files.md` | Diff 覆盖层标题栏新增 **Open in Files**：收起 diff → 右栏 Files 页签 → 文件树展开选中该文件 → 查看器打开同一份文件；Write 工具卡片与源代码管理行两条入口共用同一命令；删除 / 重命名后的旧路径置灰并给 tooltip 原因，绕过置灰时 toast 提示且不静默 | 已完成（2026-12-25 归档）：新探针 `COAX_PROBE_DIFF_FILES=1`（`probe.ps1 shot diff-files`）6/6 绿，截图 72a–72e；`source-control` / `keys` 探针回归；`build.ps1 -Dev -Fast` 0 warning / 0 error |

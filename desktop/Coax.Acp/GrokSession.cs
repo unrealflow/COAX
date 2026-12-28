@@ -507,6 +507,16 @@ public sealed class GrokSession : IAsyncDisposable
     }
 
     /// <summary>
+    /// grok 原生 <c>ask_user_question</c>：返回 <c>{outcome: accepted|cancelled|skip_interview, …}</c>。
+    /// 未接线时回 <c>cancelled</c>（空对象会被 grok 判成缺 <c>outcome</c>，工具直接失败）。
+    /// </summary>
+    public Func<JsonObject, Task<JsonObject>>? AskUserQuestionHandler
+    {
+        get => _state.AskUserQuestionHandler;
+        set => _state.AskUserQuestionHandler = value;
+    }
+
+    /// <summary>
     /// 已识别的反向方法集合（用于诊断与测试断言）。
     /// 返回快照：写入发生在 ACP 读线程，UI/诊断线程会枚举它，直接暴露活动字典会抛
     /// <c>InvalidOperationException: Collection was modified</c>。

@@ -7,8 +7,6 @@ namespace Coax.Desktop.Services;
 /// <summary>mihomo 外部控制器（externalController）HTTP 客户端。</summary>
 public sealed class MihomoApi
 {
-    private const string DefaultTestUrl = "http://www.gstatic.com/generate_204";
-
     /// <summary>控制器本机回环调用：共享单例 + 8s 超时，避免每次操作新建连接池。</summary>
     private static readonly HttpClient Http = CreateHttp();
 
@@ -50,28 +48,6 @@ public sealed class MihomoApi
         return await PutAsync($"/proxies/{Uri.EscapeDataString(group)}", body, ct).ConfigureAwait(false);
     }
 
-    /// <summary>PATCH /configs（端口 / 模式 / 允许局域网等热改）。</summary>
-    public Task<bool> PatchConfigsAsync(JsonObject patch, CancellationToken ct = default)
-    {
-        if (patch is null) return Task.FromResult(false);
-        return PatchAsync("/configs", patch, ct);
-    }
-
-    /// <summary>GET /proxies/{proxy}/delay；失败返回 null（超时 / 不可达 / 非 2xx）。</summary>
-    public async Task<int?> GetProxyDelayAsync(string proxy, string? testUrl = null, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(proxy)) return null;
-        var url = string.IsNullOrWhiteSpace(testUrl) ? DefaultTestUrl : testUrl.Trim();
-        var path = $"/proxies/{Uri.EscapeDataString(proxy)}/delay?timeout=5000&url={Uri.EscapeDataString(url)}";
-        var doc = await GetJsonAsync(path, ct).ConfigureAwait(false);
-        if (doc?["delay"] is JsonValue v)
-        {
-            if (v.TryGetValue<int>(out var i)) return i;
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (int)d;
-        }
-        return null;
-    }
-
     /// <summary>把 <c>host:port</c> / <c>http://host:port</c> 统一成带 scheme 的根地址。</summary>
     private static string Normalize(string baseUrl)
     {
@@ -106,9 +82,6 @@ public sealed class MihomoApi
 
     private async Task<bool> PutAsync(string path, JsonObject body, CancellationToken ct) =>
         await SendJsonAsync(HttpMethod.Put, path, body, ct).ConfigureAwait(false);
-
-    private async Task<bool> PatchAsync(string path, JsonObject body, CancellationToken ct) =>
-        await SendJsonAsync(new HttpMethod("PATCH"), path, body, ct).ConfigureAwait(false);
 
     private async Task<bool> SendJsonAsync(HttpMethod method, string path, JsonObject body, CancellationToken ct)
     {

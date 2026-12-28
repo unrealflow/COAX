@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Coax.Acp;
@@ -85,7 +86,7 @@ public static class AgentTerminalScenario
         handle.Complete(0, AgentTerminalOutcome.Exited);
         Check(failures, "AT-REG-COMPLETE",
             entry.State == AgentTerminalState.Exited && entry.ExitCode == 0 && !entry.IsRunning
-            && entry.Glyph == "✓" && entry.StatusText.StartsWith("已退出 0", StringComparison.Ordinal)
+            && entry.Glyph == "✓" && entry.StatusText.StartsWith("Exited 0", StringComparison.Ordinal)
             && reg.RunningCount == 0,
             $"state={entry.State} exit={entry.ExitCode} glyph='{entry.Glyph}' text='{entry.StatusText}'");
 
@@ -144,7 +145,7 @@ public static class AgentTerminalScenario
         var slowEntry = reg.Entries.First();
         slow.Complete(null, AgentTerminalOutcome.TimedOut);
         Check(failures, "AT-REG-STATES",
-            failedEntry.IsFailed && failedEntry.Glyph == "!" && failedEntry.StateLabel == "失败"
+            failedEntry.IsFailed && failedEntry.Glyph == "!" && failedEntry.StateLabel == "Failed"
             && slowEntry.IsTimedOut && slowEntry.Glyph == "⏱" && !slowEntry.IsOk && !slowEntry.IsAborted,
             $"failed={failedEntry.State}/{failedEntry.Glyph} timeout={slowEntry.State}/{slowEntry.Glyph}");
 
@@ -321,7 +322,7 @@ public static class AgentTerminalScenario
         var display = entry.CommandDisplay;
         Check(failures, "AT-ENTRY-DISPLAY",
             !display.Contains('\n') && display.Contains("Get-ChildItem") && entry.WorkspaceLabel == "long-ws"
-            && entry.Glyph == "●" && entry.StateLabel == "运行中" && entry.OutputBytesText == "0 B",
+            && entry.Glyph == "●" && entry.StateLabel == "Running" && entry.OutputBytesText == "0 B",
             $"display='{display}' label='{entry.WorkspaceLabel}' glyph='{entry.Glyph}'");
 
         var longEntry = new AgentTerminalEntry
@@ -351,7 +352,7 @@ public static class AgentTerminalScenario
             State = AgentTerminalState.Exited, ExitCode = 0,
         };
         Check(failures, "AT-ENTRY-EXITCODE",
-            !nonZero.IsOk && nonZero.IsFailed && nonZero.Glyph == "✕" && nonZero.StateLabel == "退出码非零"
+            !nonZero.IsOk && nonZero.IsFailed && nonZero.Glyph == "✕" && nonZero.StateLabel == "Exited with a non-zero code"
             && zero.IsOk && !zero.IsFailed && zero.Glyph == "✓",
             $"exit3: isOk={nonZero.IsOk} failed={nonZero.IsFailed} glyph='{nonZero.Glyph}' label='{nonZero.StateLabel}' | exit0 glyph='{zero.Glyph}'");
 
@@ -561,6 +562,84 @@ public static class AgentTerminalScenario
             && drainTail.Contains("bulk-3000", StringComparison.Ordinal),
             $"exit={bulkStatus["exitCode"]} tailLen={drainTail.Length} " +
             $"last='{(drainTail.Length > 0 ? drainTail.TrimEnd('\n').Split('\n')[^1] : "-")}'");
+
+        // 壳退出后 detached 孙进程仍占着 stdout：wait_for_exit 必须及时回退出码、条目必须收尾，
+        // 不能等孙进程结束（Playwright CLI 的 daemon 会一直活着，无参 WaitForExit 就卡在这里）。
+        var detachedCreated = await bridge.HandleAsync("terminal/create", new JsonObject
+        {
+            ["command"] = "powershell.exe",
+            ["args"] = new JsonArray("-NoProfile", "-Command",
+                "Start-Process -NoNewWindow -FilePath ping -ArgumentList '-n','20','127.0.0.1'"),
+            ["shell"] = false,
+        }, ct);
+        var detachedId = detachedCreated["terminalId"]!.GetValue<string>();
+        var detachedWatch = Stopwatch.StartNew();
+        var detachedStatus = await bridge.HandleAsync("terminal/wait_for_exit", new JsonObject
+        {
+            ["terminalId"] = detachedId,
+            ["timeoutMs"] = 10_000,
+        }, ct);
+        detachedWatch.Stop();
+        reg.FlushPending();
+        var detachedEntry = reg.Entries.FirstOrDefault(e => e.AcpTerminalId == detachedId);
+        Check(failures, "AT-ACP-DETACHED-COMPLETE",
+            detachedStatus["exitCode"]?.GetValue<int>() == 0
+            && detachedWatch.Elapsed < TimeSpan.FromSeconds(6)
+            && detachedEntry is { State: AgentTerminalState.Exited },
+            $"exit={detachedStatus["exitCode"]} ms={detachedWatch.ElapsedMilliseconds} state={detachedEntry?.State}");
+
+        // 长命令 + 小超时：到点必须回包（无 exitCode、条目仍在跑），控制权交回 Agent，不杀进程。
+        var longCreated = await bridge.HandleAsync("terminal/create", new JsonObject
+        {
+            ["command"] = "cmd.exe",
+            ["args"] = new JsonArray("/c", "ping -n 30 127.0.0.1"),
+            ["shell"] = false,
+        }, ct);
+        var longId = longCreated["terminalId"]!.GetValue<string>();
+        var longEntry = reg.Entries.First(e => e.AcpTerminalId == longId);
+        var waitWatch = Stopwatch.StartNew();
+        var longStatus = await bridge.HandleAsync("terminal/wait_for_exit", new JsonObject
+        {
+            ["terminalId"] = longId,
+            ["timeoutMs"] = 700,
+        }, ct);
+        waitWatch.Stop();
+        var stillRunning = longStatus["exitCode"] is null && longEntry.State == AgentTerminalState.Running;
+        var longKill = await bridge.HandleAsync("terminal/kill", new JsonObject { ["terminalId"] = longId }, ct);
+        var longAfter = await bridge.HandleAsync("terminal/wait_for_exit", new JsonObject
+        {
+            ["terminalId"] = longId,
+            ["timeoutMs"] = 10_000,
+        }, ct);
+        Check(failures, "AT-ACP-WAIT-TIMEOUT",
+            stillRunning && waitWatch.Elapsed < TimeSpan.FromSeconds(5)
+            && waitWatch.Elapsed >= TimeSpan.FromMilliseconds(500)
+            && longKill["killed"]?.GetValue<bool>() == true
+            && longAfter["killed"]?.GetValue<bool>() == true
+            && longEntry.State == AgentTerminalState.Killed,
+            $"running={stillRunning} ms={waitWatch.ElapsedMilliseconds} kill={longKill["killed"]} " +
+            $"state={longEntry.State}");
+
+        // timeoutMs=0（等到退出）也必须被 MaxWaitMs 截断：反向请求不能永久挂住。
+        await using var waitCapBridge = new GrokTerminalBridge { Cwd = root, Sink = reg, MaxWaitMs = 800 };
+        var capCreated = await waitCapBridge.HandleAsync("terminal/create", new JsonObject
+        {
+            ["command"] = "cmd.exe",
+            ["args"] = new JsonArray("/c", "ping -n 30 127.0.0.1"),
+            ["shell"] = false,
+        }, ct);
+        var capId = capCreated["terminalId"]!.GetValue<string>();
+        var capWatch = Stopwatch.StartNew();
+        var capStatus = await waitCapBridge.HandleAsync("terminal/wait_for_exit", new JsonObject
+        {
+            ["terminalId"] = capId,
+            ["timeoutMs"] = 0,
+        }, ct);
+        capWatch.Stop();
+        await waitCapBridge.HandleAsync("terminal/kill", new JsonObject { ["terminalId"] = capId }, ct);
+        Check(failures, "AT-ACP-WAIT-CAP",
+            capStatus["exitCode"] is null && capWatch.Elapsed < TimeSpan.FromSeconds(5),
+            $"exit={capStatus["exitCode"]} ms={capWatch.ElapsedMilliseconds}");
 
         // sink=null：旧行为不变。
         await using var bare = new GrokTerminalBridge { Cwd = root };

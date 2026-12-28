@@ -44,13 +44,6 @@ public static class MemoryGuard
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetProcessHeap();
-
-    /// <summary>合并进程堆的空闲块：Skia / WARP 的 malloc 释放后页仍留在堆段里。</summary>
-    [DllImport("kernel32.dll")]
-    private static extern UIntPtr HeapCompact(IntPtr heap, uint flags);
-
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool GetProcessMemoryInfo(
         IntPtr process, ref PROCESS_MEMORY_COUNTERS_EX2 counters, uint size);

@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using Coax.Desktop.Services.Superagent;
 using Xunit;
@@ -7,7 +6,8 @@ using Xunit;
 namespace Coax.Desktop.Tests.Superagent;
 
 /// <summary>
-/// <see cref="SuperagentPaths.TryResolve"/>：目录解析、绝对路径 / <c>..</c> 拒绝与符号链接逃逸。
+/// <see cref="SuperagentPaths.TryResolveReadable"/>：相对路径按工作区根解析，绝对路径与 <c>..</c> 不受限；
+/// <see cref="SuperagentPaths.DisplayPath"/>：工作区内相对、工作区外绝对。
 /// </summary>
 public sealed class SuperagentPathsTests : IDisposable
 {
@@ -35,91 +35,41 @@ public sealed class SuperagentPathsTests : IDisposable
     [Fact]
     public void Resolves_Relative_Paths_Inside_Root()
     {
-        Assert.True(SuperagentPaths.TryResolve(_root, null, out var dot, out var error), error);
+        Assert.True(SuperagentPaths.TryResolveReadable(_root, null, out var dot, out var error), error);
         Assert.Equal(Path.GetFullPath(_root).TrimEnd(Path.DirectorySeparatorChar), dot);
 
-        Assert.True(SuperagentPaths.TryResolve(_root, "sub/a.txt", out var file, out error), error);
+        Assert.True(SuperagentPaths.TryResolveReadable(_root, "sub/a.txt", out var file, out error), error);
         Assert.Equal(Path.Combine(Path.GetFullPath(_root), "sub", "a.txt"), file);
 
-        Assert.True(SuperagentPaths.TryResolve(_root, "sub", out var dir, out error), error);
+        Assert.True(SuperagentPaths.TryResolveReadable(_root, "sub", out var dir, out error), error);
         Assert.Equal(Path.Combine(Path.GetFullPath(_root), "sub"), dir);
     }
 
-    [Theory]
-    [InlineData("../secret.txt")]
-    [InlineData("sub/../../secret.txt")]
-    [InlineData("..\\secret.txt")]
-    public void Rejects_Parent_Traversal(string relative)
-    {
-        Assert.False(SuperagentPaths.TryResolve(_root, relative, out _, out var error));
-        Assert.Contains("..", error);
-    }
-
     [Fact]
-    public void Rejects_Absolute_Paths()
+    public void Reads_Absolute_Paths_Outside_Root()
     {
         var absolute = Path.Combine(_outside, "secret.txt");
-        Assert.False(SuperagentPaths.TryResolve(_root, absolute, out _, out var error));
-        Assert.Contains("相对路径", error);
+        Assert.True(SuperagentPaths.TryResolveReadable(_root, absolute, out var full, out var error), error);
+        Assert.Equal(Path.GetFullPath(absolute), full);
     }
 
     [Fact]
-    public void Rejects_NonExistent_Root()
+    public void Reads_Parent_Traversal()
     {
-        var missing = Path.Combine(_root, "missing-root");
-        Assert.False(SuperagentPaths.TryResolve(missing, "a.txt", out _, out var error));
-        Assert.Contains("不存在", error);
+        foreach (var relative in new[] { "../" + Path.GetFileName(_outside) + "/secret.txt", "..\\" +
+                     Path.GetFileName(_outside) + "\\secret.txt" })
+        {
+            Assert.True(SuperagentPaths.TryResolveReadable(_root, relative, out var full, out var error), error);
+            Assert.Equal(Path.GetFullPath(Path.Combine(_outside, "secret.txt")), full);
+        }
     }
 
     [Fact]
-    public void Symlink_Escape_Is_Rejected_When_Links_Are_Available()
+    public void DisplayPath_Uses_Relative_Inside_And_Absolute_Outside()
     {
-        var link = Path.Combine(_root, "escape");
-        if (!TryCreateDirectoryLink(link, _outside))
-        {
-            // 当前账户 / 卷不允许建链接：跳过链接断言，词法边界已由其余用例覆盖。
-            return;
-        }
-
-        Assert.False(SuperagentPaths.TryResolve(_root, "escape/secret.txt", out _, out var escapeError));
-        Assert.Contains("符号链接", escapeError);
-
-        // 指向工作区内部的链接仍然放行。
-        var inside = Path.Combine(_root, "inside-link");
-        if (TryCreateDirectoryLink(inside, Path.Combine(_root, "sub")))
-            Assert.True(SuperagentPaths.TryResolve(_root, "inside-link/a.txt", out _, out var insideError),
-                insideError);
-    }
-
-    private static bool TryCreateDirectoryLink(string link, string target)
-    {
-        try
-        {
-            Directory.CreateSymbolicLink(link, target);
-            return true;
-        }
-        catch (Exception)
-        {
-            // Windows 未开开发者模式时退回到 junction（无需管理员）。
-        }
-
-        try
-        {
-            var start = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            using var process = Process.Start(start);
-            if (process is null) return false;
-            process.WaitForExit(5000);
-            return Directory.Exists(link);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        Assert.Equal("sub/a.txt",
+            SuperagentPaths.DisplayPath(_root, Path.Combine(_root, "sub", "a.txt")));
+        Assert.Equal(Path.GetFullPath(Path.Combine(_outside, "secret.txt")),
+            SuperagentPaths.DisplayPath(_root, Path.Combine(_outside, "secret.txt")));
     }
 }

@@ -3,45 +3,19 @@ using Xunit;
 
 namespace Coax.Desktop.Tests;
 
-/// <summary>MarkdownSyntax：行内公式的 GitHub 收尾规则与块级 `$$` 封口判定。</summary>
+/// <summary>MarkdownSyntax：行内 `\(…\)` 公式的收尾定位与块级 `$$` 封口判定。</summary>
 public sealed class MarkdownSyntaxTests
 {
     [Theory]
-    [InlineData("价格 $5 and $6 不是公式", -1)]
-    [InlineData("$ x$ 开符号后有空白", -1)]
-    [InlineData("$x $ 收符号前有空白", -1)]
-    [InlineData("$x$2 收符号后是数字", -1)]
-    [InlineData("$x$", 2)]
-    [InlineData("公式 $a+b$ 结束", 7)]
-    [InlineData("$", -1)]
-    [InlineData("$$", -1)]
-    public void InlineMath_FollowsGitHubRules(string text, int expected)
+    [InlineData(@"\(a+b\)", 5)]
+    [InlineData(@"\(a\)\+\(b\)", 3)]
+    [InlineData(@"\(a\)", 3)]
+    [InlineData(@"\(a\\)\)", 6)]
+    [InlineData(@"\(a+b", -1)]
+    [InlineData(@"ab", -1)]
+    public void InlineParenMath_FindsUnescapedClosingParen(string text, int expected)
     {
-        var start = text.IndexOf('$');
-        if (start < 0)
-        {
-            Assert.Equal(-1, expected);
-            return;
-        }
-        Assert.Equal(expected, MarkdownSyntax.FindInlineMathEnd(text, start));
-    }
-
-    [Fact]
-    public void PriceRanges_AreRejectedWhenClosingDollarPrecedesDigit()
-    {
-        // 价格 / 金额：收符号后紧跟数字时一律当正文（"$5 and $6"、"$5–$10"）。
-        foreach (var text in new[] { "总计 $5 and $6", "预算 $5–$10 之间", "$5 and $6" })
-        {
-            var at = text.IndexOf('$');
-            Assert.Equal(-1, MarkdownSyntax.FindInlineMathEnd(text, at));
-        }
-    }
-
-    [Fact]
-    public void UnclosedInlineDollarIsRejected()
-    {
-        const string text = "只有一个 $ 符号";
-        Assert.Equal(-1, MarkdownSyntax.FindInlineMathEnd(text, text.IndexOf('$')));
+        Assert.Equal(expected, MarkdownSyntax.FindInlineParenMathEnd(text, 2, text.Length));
     }
 
     [Fact]

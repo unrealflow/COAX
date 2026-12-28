@@ -187,9 +187,6 @@ public static class SourceControlService
         return new RepoSnapshot(true, Branch(root), changes, stagedStats, worktreeStats, null, truncated);
     }
 
-    public static IReadOnlyList<GitChange> ReadStatus(string root, int timeoutMs = 5000) =>
-        ReadAllStatus(root, timeoutMs, MaxEntries);
-
     /// <summary>全量状态（文件树徽标用，不设条数上限）。</summary>
     public static IReadOnlyList<GitChange> ReadAllStatus(string root, int timeoutMs = 5000, int max = int.MaxValue)
     {

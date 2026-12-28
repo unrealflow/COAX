@@ -113,28 +113,6 @@ public sealed class TranscriptRecorder : IAsyncDisposable
         TranscriptEntryKind.TurnResult,
         $"stopReason={result.StopReason ?? "?"} tokens={result.Usage?.TotalTokens?.ToString() ?? "?"}");
 
-    public string ToMarkdown()
-    {
-        var sb = new StringBuilder();
-        lock (_gate)
-        {
-            foreach (var e in _entries)
-            {
-                sb.Append(e.Kind switch
-                {
-                    TranscriptEntryKind.UserPrompt => "## 用户\n\n",
-                    TranscriptEntryKind.AgentMessage => "## 助手\n\n",
-                    TranscriptEntryKind.AgentThought => "## 思考\n\n",
-                    TranscriptEntryKind.ToolCall => "## 工具调用\n\n",
-                    TranscriptEntryKind.TurnResult => "## 回合结果\n\n",
-                    _ => "## 系统\n\n",
-                });
-                sb.Append(e.Text).Append("\n\n");
-            }
-        }
-        return sb.ToString();
-    }
-
     public async ValueTask DisposeAsync()
     {
         if (_sink is not null)

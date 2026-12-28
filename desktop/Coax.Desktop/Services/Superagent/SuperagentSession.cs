@@ -860,6 +860,12 @@ public sealed class SuperagentSession
             builder.AppendLine(instructions);
         }
         builder.AppendLine();
+        builder.AppendLine("【图片】");
+        builder.AppendLine("- read_file 可读任意路径的文件；图片会作为图像内容返回（长边缩到 1568），直接看图判断，不要凭文件名猜内容。");
+        builder.AppendLine("- 工作区内的图片路径可以写进 TODO 的正文 / 验收，后续会话按路径回看。");
+        builder.AppendLine("- 临时目录（%TEMP% 等）的图片只在本回合读取内容；不要把临时路径写进 TODO（会被清理），" +
+                           "需要留证时把结论或图片复制到工作区后再引用。");
+        builder.AppendLine();
         builder.AppendLine("【工具契约】");
         builder.AppendLine("工具清单、参数与错误码以框架下发的各工具说明为准；本提示不重复工具规则。" +
                            (instructions.Length > 0
@@ -1792,7 +1798,18 @@ public sealed class SuperagentSession
         JsonNode node => node.ToDisplayJson(),
         JsonElement element => element.ValueKind is JsonValueKind.Undefined ? "" : element.GetRawText(),
         Exception failure => "error: " + failure.Message,
+        AIContent content => DescribeContent(content),
+        IEnumerable<AIContent> contents => string.Join("\n", contents.Select(DescribeContent)),
         _ => result.ToString() ?? "",
+    };
+
+    /// <summary>工具结果里的图片只回摘要（路径 / 类型 / 字节数由 read_file 的文本块给出），正文仍进模型。</summary>
+    private static string DescribeContent(AIContent content) => content switch
+    {
+        TextContent text => text.Text ?? "",
+        DataContent data when data.HasTopLevelMediaType("image") =>
+            $"[图片] {data.MediaType ?? "image/*"} · {data.Data.Length} bytes",
+        _ => content.ToString() ?? "",
     };
 
     private static JsonNode? ToJsonNode(object? value) => value switch

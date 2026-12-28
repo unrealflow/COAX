@@ -994,9 +994,6 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         Interlocked.Exchange(ref _reorderMovesForTest, 0);
     }
 
-    internal static bool SameEntrySetForTest(ToolBatchRow host, List<TranscriptRow> entries) =>
-        SameEntrySet(host, entries);
-
     internal static void ReorderEntriesForTest(ToolBatchRow host, List<TranscriptRow> entries) =>
         ReorderEntries(host, entries);
 

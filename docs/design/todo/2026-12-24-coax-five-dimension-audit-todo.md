@@ -61,9 +61,9 @@
 | ID | 条目 | 判定 | 优先级 | ChatACP 证据 | COAX 现状 | 落点 |
 |---|---|---|---|---|---|---|
 | A1 | 回合终态错误的会话自动恢复（session-recovery）整链缺失 | 真缺陷 | **P1** | `src/shared/sessionRecovery.ts:1-70`、`sessionController.ts:4628/4759-4837/4917` | 失败只写 `ErrorRow`：`ViewModels/SessionController.cs:962,977-985`；全库无 `session-recovery` | 新增 `Services/SessionRecovery.cs`，在 `SessionController` 失败分支编排「导出 → 新会话 → 注入继续」 |
-| A2 | Grok 原生 `ask_user_question` 未接管，未知 vendor 方法被软 ack `{}` | 真缺陷 | **P1** | `grokAskUser.ts:1-21`、`agent.ts:3567-3571/3650-3665` | 只有常量 `Coax.Acp/GrokProtocol.cs:77`；`Grok/GrokSessionState.cs:899-967` 无该 case，兜底 `new JsonObject()` | `GrokSessionState` 增 case + typed outcome；无 handler 回 `cancelled` 而非 `{}` |
+| A2 | Grok 原生 `ask_user_question` 未接管，未知 vendor 方法被软 ack `{}` | 真缺陷 | **P1** | `grokAskUser.ts:1-21`、`agent.ts:3567-3571/3650-3665` | 只有常量 `Coax.Acp/GrokProtocol.cs:77`；`Grok/GrokSessionState.cs:899-967` 无该 case，兜底 `new JsonObject()` | `GrokSessionState` 增 case + typed outcome；无 handler 回 `cancelled` 而非 `{}`。**已落地（2026-12-28）**：两种 wire 形态接管 + `GrokAskUserQuestions` 映射 + 10 min 超时，见 `done/2026-12-28-grok-ask-user-question-takeover.md` |
 | A3 | 审批卡以待决键 = 工具标题（无 requestId），并发行互相顶掉 | 真缺陷 | P2 | `permissionHandler.ts:31-100`（以 requestId 为键、按 toolCallId 去重） | `MainWindowViewModel.Session.cs:1566/1500/1582` 用 `row.Title` 作键；`GrokModels.cs:358-386` 无 requestId | 键改 `ToolCallId`（缺失时自增 id），标题只作展示与策略匹配 |
-| A4 | elicitation / 提问卡无超时，未回答的回合永久挂起 | 真缺陷 | P2 | `askHandler.ts:13`（600 s）、`grokAskUser.ts:239`、`grokExitPlanMode.ts:141-160` | `Session.cs:1619-1653` 建 TCS 后无限等待；超时只在取证钩子 `:1595-1617` | 正式路径加可配置超时（默认 10 min），超时回 `cancel` / `abandoned` 并在卡上标注 |
+| A4 | elicitation / 提问卡无超时，未回答的回合永久挂起 | 真缺陷 | P2 | `askHandler.ts:13`（600 s）、`grokAskUser.ts:239`、`grokExitPlanMode.ts:141-160` | `Session.cs:1619-1653` 建 TCS 后无限等待；超时只在取证钩子 `:1595-1617` | 正式路径加可配置超时（默认 10 min），超时回 `cancel` / `abandoned` 并在卡上标注。**部分落地（2026-12-28）**：原生 ask 卡已带 10 min 超时（`COAX_ASK_TIMEOUT_MS` 可覆盖）；ACP elicitation / exit_plan 仍未接 |
 | A5 | 无 `auth/logout`，`authenticate` 不带 `_meta.api-key` | 真缺陷 | P2 | `agent.ts:2894-2920`、`ui/protocol.ts:571-572` | `Coax.Acp/GrokSession.cs:563-568` 注释称「ACP 无登出」；全库 `logout` 0 命中 | 解析能力位；设置页登出项；`AuthenticateAsync` 增可选 apiKey |
 | A6 | 只用 `session/load`，未使用能力位声明的 `session/resume` | 真缺陷 | P2 | `agent.ts:2888-2892/3157-3228`、`sessionController.ts:3327-3368` | 全库 `session/resume` 0 命中；「续接」仍是 `LoadIntoAgentAsync(replay:false)` | `GrokSession.ResumeSessionAsync` 优先、失败回退 load |
 | A7 | `automation_status` / `automation_config` / `automation_test` 三个 MCP 工具缺失 | 真缺陷 | P2 | `mcp/toolSchemas.ts:280-365` | `Services/McpBridge.cs:604-695` 工具面没有 automation 族；能力只在 UI 侧 | 包装 `AutomationService` 读写面，走 `McpPolicy` 门禁 |
@@ -283,7 +283,7 @@ coordinator 补充（本轮实测统计，落在同一维度）：`MainWindow.ax
 | 20 | 乐观发送可回滚：失败时给那条 `UserRow` 标记「未送达」并提供重试，不清空输入上下文 | UI-14、UX-11 | `Send.cs:1039-1091/1170-1181`、`Rows.cs:3053` | mock 注入发送失败：行显示未送达 + 重试成功 |
 | 21 | ACP 上下文预算与手动压缩：抽 `ContextPolicy`（窗口、预警、压缩开关、保留回合），给 ACP 会话加 `CompactAsync` 入口与命令 | E-A02、E-A09 | 新增 `Services/ContextPolicy.cs`；`ContextBudget.cs:57-66`、`GrokSessionState.cs:715-732`、`CoaxCommandRegistry.cs:436` | 设置窗口后用量环分母变化；手动压缩产出压缩卡 |
 | 22 | 会话恢复编排：回合终态错误 → 导出 → 新会话 → 注入继续；与崩溃断点续跑共用入口 | A1、E-A09 | 新增 `Services/SessionRecovery.cs` + `Services/SessionResume.cs`；`SessionController.cs:962/977-985` | mock 注入终态错误：自动导出并继续；`maxConsecutive` 达上限给说明 |
-| 23 | 原生提问接管：`_x.ai/ask_user_question` / `x.ai/ask_user_question` 两种 wire 形态都解析，回 typed outcome，无 handler 回 `cancelled`；提问卡加 10 min 超时 | A2、A4 | `Coax.Acp/Grok/GrokSessionState.cs:899-967`、`MainWindowViewModel.Session.cs:1619-1653` | mock 投递两种形态各一次：不出现 `missing field outcome`；超时后回合回 idle |
+| 23 | 原生提问接管：`_x.ai/ask_user_question` / `x.ai/ask_user_question` 两种 wire 形态都解析，回 typed outcome，无 handler 回 `cancelled`；提问卡加 10 min 超时 | A2、A4 | `Coax.Acp/Grok/GrokSessionState.cs:899-967`、`MainWindowViewModel.Session.cs:1619-1653` | mock 投递两种形态各一次：不出现 `missing field outcome`；超时后回合回 idle。**已完成（2026-12-28）**：`probe.ps1 shot ask-user -Full` 7/7，超时由单测覆盖 |
 
 ### 7.3 P2（成熟度与结构，按需排期）
 

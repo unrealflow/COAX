@@ -1,26 +1,26 @@
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// Markdown 公式的纯语法判定：行内 <c>$…$</c> 的收尾定位与块级 <c>$$</c> 围栏的封口查找。
-/// 从 MarkdownBlock 抽出来单独成类，是因为这两条规则决定了「价格写法会不会被当成公式」以及
+/// Markdown 公式的纯语法判定：行内 <c>\(…\)</c> 的收尾定位与块级 <c>$$</c> 围栏的封口查找。
+/// 从 MarkdownBlock 抽出来单独成类，是因为这两条规则决定了「shell 变量 / 价格写法会不会被当成公式」以及
 /// 「未闭合的 <c>$$</c> 会不会把后续正文整段吞进公式」，属于必须能被单测钉住的判据。
 /// </summary>
 public static class MarkdownSyntax
 {
     /// <summary>
-    /// 行内 <c>$…$</c> 的收尾定位：GitHub 规则要求开符号后非空白、收符号前非空白，
-    /// 且收符号后不是数字（<c>$5 and $6</c> 是价格，不是公式）。找不到返回 -1。
+    /// 行内公式 <c>\(…\)</c> 的收尾定位（与 ChatACP 的 <c>splitMath</c> 同口径）。
+    /// 单个 <c>$…$</c> 不是定界符：<c>POST "$env:COAX_URL"</c> 与 <c>$5 and $6</c> 都会被误判成公式。
+    /// 返回收尾 <c>\)</c> 之前的反斜杠下标；找不到返回 -1。
     /// </summary>
-    public static int FindInlineMathEnd(string text, int open)
+    public static int FindInlineParenMathEnd(string text, int contentStart, int end)
     {
-        if (open < 0 || open + 1 >= text.Length) return -1;
-        if (char.IsWhiteSpace(text[open + 1]) || text[open + 1] == '$') return -1;
-        for (var i = open + 2; i < text.Length; i++)
+        if (text is null) return -1;
+        var limit = System.Math.Min(end, text.Length);
+        for (var i = contentStart; i + 1 < limit; i++)
         {
-            if (text[i] != '$') continue;
-            if (char.IsWhiteSpace(text[i - 1])) continue;
-            if (i + 1 < text.Length && char.IsDigit(text[i + 1])) continue;
-            return i;
+            if (text[i] != '\\') continue;
+            if (text[i + 1] == ')') return i;
+            i++; // 跳过被转义的字符：只有未转义的 `\)` 才封口。
         }
         return -1;
     }

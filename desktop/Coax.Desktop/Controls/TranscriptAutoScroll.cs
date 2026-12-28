@@ -120,11 +120,10 @@ public sealed class TranscriptAutoScroll : IDisposable
     public static bool GetIsEnabled(ScrollViewer host) => host.GetValue(IsEnabledProperty);
     public static void SetIsEnabled(ScrollViewer host, bool value) => host.SetValue(IsEnabledProperty, value);
     public static double GetPinThreshold(ScrollViewer host) => host.GetValue(PinThresholdProperty);
-    public static void SetPinThreshold(ScrollViewer host, double value) => host.SetValue(PinThresholdProperty, value);
+
     public static int GetSmoothDurationMs(ScrollViewer host) => host.GetValue(SmoothDurationMsProperty);
-    public static void SetSmoothDurationMs(ScrollViewer host, int value) => host.SetValue(SmoothDurationMsProperty, value);
+
     public static bool GetRespectMotionOff(ScrollViewer host) => host.GetValue(RespectMotionOffProperty);
-    public static void SetRespectMotionOff(ScrollViewer host, bool value) => host.SetValue(RespectMotionOffProperty, value);
     public static bool GetIsPinned(ScrollViewer host) => host.GetValue(IsPinnedProperty);
     public static Func<bool>? GetAtEndProbe(ScrollViewer host) => host.GetValue(AtEndProbeProperty);
     public static void SetAtEndProbe(ScrollViewer host, Func<bool>? value) => host.SetValue(AtEndProbeProperty, value);

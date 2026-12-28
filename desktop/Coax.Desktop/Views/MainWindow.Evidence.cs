@@ -375,6 +375,13 @@ public partial class MainWindow : Window
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
+            // grok 原生 ask_user_question：两种 wire 形态 → 提问卡作答 → accepted 回包。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_ASK_USER") == "1")
+            {
+                await RunAskUserProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
             // Diff 覆盖层「Open in Files」：写文件卡片 / 源代码管理两条入口 → 右栏 Files 页签。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_DIFF_FILES") == "1")
             {

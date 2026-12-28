@@ -41,13 +41,6 @@ public static class FocusTrap
 
     internal static long LastEnterTicks { get; private set; }
 
-    internal static void ResetEnterDiagnostics()
-    {
-        LastEnterNamesMs = 0;
-        LastEnterCoveragePostMs = 0;
-        LastEnterTicks = 0;
-    }
-
     private static void OnEnabledChanged(Control control, AvaloniaPropertyChangedEventArgs args)
     {
         if (args.NewValue is true)

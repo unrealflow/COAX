@@ -340,15 +340,6 @@ public sealed class TodoStore
             return true;
         }, "todo.turn.ended", id, "autopilot", "reverted");
 
-    public bool NoteTurnStarted(string id) =>
-        Mutate(items =>
-        {
-            var item = items.FirstOrDefault(i => i.Id == id);
-            if (item is null) return false;
-            item.UpdatedAt = _now();
-            return true;
-        }, "todo.turn.started", id, "autopilot");
-
     public bool NoteTurnEnded(string id) =>        Mutate(items =>
         {
             var item = items.FirstOrDefault(i => i.Id == id);
@@ -971,12 +962,5 @@ public sealed class TodoStore
     {
         var body = Get(id)?.Body ?? "";
         return body.Length <= maxChars ? body : body[..maxChars] + "…";
-    }
-
-    /// <summary>测试与诊断：队列文件的字节数。</summary>
-    public long QueueBytes()
-    {
-        try { return File.Exists(QueuePath) ? new FileInfo(QueuePath).Length : 0; }
-        catch (Exception) { return 0; }
     }
 }

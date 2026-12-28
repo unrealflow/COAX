@@ -4238,7 +4238,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         return Path.GetFullPath(Path.Combine(baseDir, src));
     }
 
-    private Point? TranslateFromHost(Point hostPoint) => ToLocal(hostPoint);
 
     // ─────────────────────────── 文本辅助 ───────────────────────────
 

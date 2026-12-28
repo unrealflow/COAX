@@ -215,6 +215,13 @@ public partial class MainWindowViewModel
             return;
         }
 
+        // auto-wake 回合结束：Grok 自己注入的合成 prompt 由 AdoptWakeTurn 占过回合槽，
+        // 客户端没有 prompt 请求可以收尾，只能按这条 <c>turn_completed</c> 释放。
+        if (update.RawKind is GrokProtocol.NotificationKind.TurnCompleted)
+        {
+            ReleaseWakeTurn(runtime, Json.StrOf(Json.Obj(update.Payload["update"]), "stop_reason"));
+        }
+
         // ChatACP maybeUpdateLiveUsage：回合中的实时值只认白名单节点的 params._meta.totalTokens，
         // 值变化 + ≥1500 ms 才推一次；回合结束由 OnTurnCompleted 用 prompt 结果的 _meta 覆盖。
         if (ContextBudget.LiveTotalOf(update.Meta) is { } liveTotal
@@ -236,6 +243,9 @@ public partial class MainWindowViewModel
                 // agent 注入的 prompt（update._meta.hideFromScrollback）仍照常显示，但不是用户原话：
                 // 标 Injected 后不可设为 Goal，也不进 LastUserText 回退。
                 if (IsOwnPromptEcho(update, runtime)) break;
+                // 后台任务 auto-wake：agent 在自己的回合结束后注入合成 prompt 并自行开新回合。
+                // 客户端没有发 prompt、回合槽是空的，不占槽就没有「正在运行」与停止键。
+                AdoptWakeTurn(update, runtime);
                 AppendUser(runtime, update.Text ?? "",
                     IsInjectedUserBlock(update) ? UserRowSource.Injected : UserRowSource.User);
                 break;
@@ -337,6 +347,8 @@ public partial class MainWindowViewModel
         switch (note.Kind)
         {
             case GrokProtocol.NotificationKind.TurnCompleted:
+                // 通知通道与 session/update 的 turn_completed 同义：wake 回合在这条通道上也能收尾。
+                if (state is not null) ReleaseWakeTurn(state, note.StopReason);
                 if (note.Usage?.TotalTokens is { } total)
                 {
                     if (state is not null) state.UsageText = $"{total:N0} tokens (this turn)";
@@ -902,6 +914,44 @@ public partial class MainWindowViewModel
         var updateMeta = Json.Obj(update.Payload["_meta"]);
         return Json.BoolOf(updateMeta, "hideFromScrollback")
                ?? Json.BoolOf(update.Meta, "hideFromScrollback");
+    }
+
+    /// <summary>
+    /// agent 自注入回合（<c>hideFromScrollback</c> 的合成 prompt，实测为后台任务完成后的 auto-wake）
+    /// 没有客户端 prompt 请求，因此不占回合槽：忙碌态、停止键与队列闸门都会落空。
+    /// 这里替它占用回合槽并记下 <see cref="SessionRuntime.WakeTurnToken"/>，
+    /// 等该回合的 <c>turn_completed</c> 由 <see cref="ReleaseWakeTurn"/> 释放。
+    /// 回放历史、已有回合在飞（客户端 prompt / 宿主回合 / 另一个 wake）时不重复占槽。
+    /// </summary>
+    private void AdoptWakeTurn(GrokUpdate update, SessionRuntime runtime)
+    {
+        if (runtime.Replaying || runtime.Busy) return;
+        if (!IsInjectedUserBlock(update)) return;
+        if (!runtime.TryBeginTurn(out var token)) return;
+        runtime.WakeTurnToken = token;
+        runtime.StatusPill = "Working";
+        runtime.StatusText = "Working";
+        runtime.StatusState = "running";
+        if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
+        UpdateSessionTab(runtime);
+    }
+
+    /// <summary>
+    /// Wake 回合收尾：按令牌释放占用的槽（期间被外部强制释放过时令牌失配，释放自动落空），
+    /// 把状态栏收回 Ready 并排空等待中的输入队列。非 wake 回合的 <c>turn_completed</c> 是无操作。
+    /// </summary>
+    private void ReleaseWakeTurn(SessionRuntime runtime, string? stopReason)
+    {
+        var token = runtime.WakeTurnToken;
+        if (token == 0) return;
+        runtime.WakeTurnToken = 0;
+        runtime.EndTurn(token);
+        runtime.StatusPill = "Ready";
+        runtime.StatusText = stopReason is { Length: > 0 } ? $"Turn finished ({stopReason})" : "Turn finished";
+        runtime.StatusState = "ready";
+        if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
+        UpdateSessionTab(runtime);
+        DrainQueueObserved(runtime);
     }
 
     private void UpsertTool(GrokUpdate update, bool isUpdate, SessionRuntime runtime)
@@ -1509,7 +1559,8 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async Task<JsonObject> RequestElicitationAsync(SessionRuntime runtime, JsonObject parameters)
+    private async Task<JsonObject> RequestElicitationAsync(SessionRuntime runtime, JsonObject parameters,
+        TimeSpan? timeout = null)
     {
         var fields = ParseElicitationFields(parameters);
         var message = Json.StrOf(parameters, "message") ?? "More input required";
@@ -1570,12 +1621,35 @@ public partial class MainWindowViewModel
             // 同 ShowPermissionCard：自动表单只走新尾行链路，浏览态不拽底。
             if (!ReferenceEquals(runtime, ChatSurface)) runtime.Unread++;
         });
+        // 提问卡超时（ChatACP ASK_TIMEOUT_MS 同口径）：到点按 cancel 收尾，卡片标 Timed out，回合不永挂。
+        CancellationTokenSource? timeoutCts = null;
+        if (timeout is { } limit)
+        {
+            timeoutCts = new CancellationTokenSource();
+            var timeoutToken = timeoutCts.Token;
+            _ = Task.Delay(limit, timeoutToken).ContinueWith(delay =>
+            {
+                if (delay.IsCanceled) return;
+                Post(() =>
+                {
+                    if (card is not { IsResolved: false } timedOut) return;
+                    timedOut.IsResolved = true;
+                    timedOut.ResolvedText = "Timed out";
+                    tcs.TrySetResult(new JsonObject { ["action"] = "cancel" });
+                });
+            }, TaskScheduler.Default);
+        }
         try
         {
             return await tcs.Task.ConfigureAwait(false);
         }
         finally
         {
+            if (timeoutCts is not null)
+            {
+                timeoutCts.Cancel();
+                timeoutCts.Dispose();
+            }
             if (toolCallId is { Length: > 0 })
                 runtime.PendingInteractionCards.Remove(toolCallId);
         }
@@ -1663,6 +1737,34 @@ public partial class MainWindowViewModel
         if (decision.Length == 0 || decision == "cancelled") return new JsonObject { ["outcome"] = "cancelled" };
         // 自定义自由文本 = 不批准并附反馈。
         return new JsonObject { ["outcome"] = "cancelled", ["feedback"] = decision };
+    }
+
+    /// <summary>
+    /// grok 原生 <c>ask_user_question</c>（对齐 ChatACP <c>grokAskUser.ts</c>）：网关包裹与平铺两种
+    /// wire 形态都解析，复用提问卡渲染与作答，回 <c>AskUserQuestionExtResponse</c>
+    /// （accepted / cancelled / plan 模式 skip_interview）。没有可渲染的问题时回 cancelled，不挂住工具。
+    /// </summary>
+    private Task<JsonObject> RequestAskUserQuestionAsync(SessionRuntime runtime, JsonObject parameters) =>
+        RequestAskUserQuestionCoreAsync(runtime, parameters, AskTimeout);
+
+    /// <summary>
+    /// 提问卡等待上限：默认 10 分钟（ChatACP <c>ASK_TIMEOUT_MS</c>）。
+    /// <c>COAX_ASK_TIMEOUT_MS</c> 供单测 / 探针缩短等待，正式路径不设该变量。
+    /// </summary>
+    private static TimeSpan AskTimeout =>
+        int.TryParse(Environment.GetEnvironmentVariable("COAX_ASK_TIMEOUT_MS"), out var ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(ms)
+            : TimeSpan.FromSeconds(GrokAskUserQuestions.TimeoutSeconds);
+
+    internal async Task<JsonObject> RequestAskUserQuestionCoreAsync(SessionRuntime runtime, JsonObject parameters,
+        TimeSpan timeout)
+    {
+        var request = GrokAskUserQuestions.Parse(parameters);
+        if (request.Questions.Count == 0) return new JsonObject { ["outcome"] = "cancelled" };
+        var (elicitation, meta) = GrokAskUserQuestions.BuildElicitation(request);
+        var result = await RequestElicitationAsync(runtime, elicitation, timeout).ConfigureAwait(true);
+        var action = Json.StrOf(result, "action") ?? "cancel";
+        return GrokAskUserQuestions.BuildResponse(meta, action, request.Mode, Json.Obj(result["content"]));
     }
 
     /// <summary>把请求方会话切到前台；已在 UI 线程时直接执行。</summary>

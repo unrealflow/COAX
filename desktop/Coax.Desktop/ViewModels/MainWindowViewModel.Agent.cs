@@ -2055,11 +2055,13 @@ public partial class MainWindowViewModel
 
         session.PermissionSelector = request => RequestPermissionAsync(runtime, request);
         session.ElicitationHandler = parameters => RequestElicitationAsync(runtime, parameters);
+        session.AskUserQuestionHandler = parameters => RequestAskUserQuestionAsync(runtime, parameters);
         session.ExitPlanModeHandler = parameters => RequestExitPlanModeAsync(runtime, parameters);
         unhooks.Add(() =>
         {
             session.PermissionSelector = null;
             session.ElicitationHandler = null;
+            session.AskUserQuestionHandler = null;
             session.ExitPlanModeHandler = null;
         });
 

@@ -936,7 +936,8 @@
             <StackPanel Grid.Column="1" Classes="elicActions" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}"
                         HorizontalAlignment="Right">
               <Button Classes="optionBtn primary" Content="Submit" Command="{Binding SubmitCommand}" />
-              <Button Classes="optionBtn reject" Content="Reject" Command="{Binding DeclineCommand}" />
+              <Button Classes="optionBtn" Content="Reject" Command="{Binding DeclineCommand}" />
+              <Button Classes="optionBtn reject" Content="Cancel" Command="{Binding CancelCommand}" />
             </StackPanel>
           </Grid>
 

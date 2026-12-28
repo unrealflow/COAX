@@ -115,36 +115,6 @@ public static class GrokLeaderDiscovery
             : name;
     }
 
-    /// <summary>
-    /// <c>[sandbox] profile</c> 的最小 TOML 读取：grok 的解析优先级是
-    /// requirement &gt; --sandbox &gt; GROK_SANDBOX &gt; config，config 里的限制同样要关掉 leader。
-    /// </summary>
-    public static string? SandboxProfileFromConfig(string? toml)
-    {
-        var table = "";
-        foreach (var rawLine in (toml ?? "").Split('\n'))
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            if (line.StartsWith('['))
-            {
-                table = line.StartsWith("[[") ? "" : line.Trim('[', ']').Trim();
-                continue;
-            }
-            if (table != "sandbox") continue;
-            var idx = line.IndexOf('=');
-            if (idx <= 0) continue;
-            if (line[..idx].Trim() != "profile") continue;
-            var value = line[(idx + 1)..].Trim().Trim('"', '\'');
-            if (value.Length == 0) return null;
-            return value.Equals("off", StringComparison.OrdinalIgnoreCase)
-                   || value.Equals("none", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : value;
-        }
-        return null;
-    }
-
     /// <summary>detached 拉起的 leader：pid + 日志路径（<c>~/.grok/leader.log</c>）。</summary>
     public sealed record LeaderSpawnInfo(int? Pid, string LogPath);
 
@@ -303,13 +273,6 @@ public static class GrokLeaderDiscovery
         var socket = GrokLeaderEndpoint.SuffixedLeaderSocketPath(wsUrl, homeDir);
         return OperatingSystem.IsWindows() ? GrokLeaderEndpoint.LeaderPipePath(socket) : socket;
     }
-
-    /// <summary>首个候选（单端点调用方）；沙箱或没有候选时返回 null。</summary>
-    public static async Task<LeaderEndpointCandidate?> DiscoverAsync(
-        string executable, string? leaderPipe, string? leaderSocket,
-        IReadOnlyDictionary<string, string> env, TimeSpan timeout, CancellationToken ct = default) =>
-        (await DiscoverEndpointsAsync(executable, leaderPipe, leaderSocket, env, timeout, ct)
-            .ConfigureAwait(false)).FirstOrDefault();
 
     /// <summary>执行 <c>grok leader list --json</c>；命令不存在 / 超时都按「没有 leader」处理。</summary>
     public static async Task<IReadOnlyList<LeaderListEntry>> ListAsync(

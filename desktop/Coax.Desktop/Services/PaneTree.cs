@@ -102,7 +102,4 @@ public sealed class PaneNode
             Second = Second?.Clone(),
             Ratio = Ratio,
         };
-
-    /// <summary>读坏布局文件时兜底：单 leaf、页签为空（右栏空态）。</summary>
-    public static PaneNode EmptyLeaf() => new() { Kind = PaneNodeKind.Leaf, Tabs = [], ActiveIndex = 0 };
 }

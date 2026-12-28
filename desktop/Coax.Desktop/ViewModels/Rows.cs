@@ -3499,6 +3499,14 @@ public sealed partial class ElicitationCardRow : TranscriptRow
             : new Dictionary<string, object?>());
     }
 
+    /// <summary>取消（对齐 ChatACP 提问卡的第三键）：不作答、不拒绝，直接结束这次追问。</summary>
+    [RelayCommand]
+    private void Cancel()
+    {
+        if (IsResolved) return;
+        _respond(this, "cancel", new Dictionary<string, object?>());
+    }
+
     private void SyncNavigation()
     {
         var current = CurrentField;

@@ -395,9 +395,6 @@ public sealed class AgentTerminals : IAgentTerminalSink, IDisposable
         }
     }
 
-    /// <summary>测试/诊断：在 UI 线程跑一次「耗时刷新」（正常由 1 s 计时器驱动）。</summary>
-    internal void RefreshElapsedForTest() => _post(Tick);
-
     // ─────────────────────────── 句柄 ───────────────────────────
 
     private void AddEntry(Handle handle)

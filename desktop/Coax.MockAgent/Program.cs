@@ -1135,8 +1135,11 @@ internal static class Program
 
             await UsageAsync(totalTokens * 2 / 3, ct).ConfigureAwait(false);
 
-            // 5) 提问表单
-            var answer = await ElicitAsync(ct).ConfigureAwait(false);
+            // 5) 提问：默认走 elicitation 表单；ask-user 探针改为投递两次原生提问（两种 wire 形态）。
+            var askProbe = ReadIntEnv("GROK_MOCK_ASK_USER") ?? ReadIntEnv("COAX_MOCK_ASK_USER") ?? 0;
+            var answer = askProbe == 1
+                ? await AskUserQuestionsAsync(ct).ConfigureAwait(false)
+                : await ElicitAsync(ct).ConfigureAwait(false);
 
             // 6) 助手正文（流式 markdown）
             var body = BuildAnswer(next, termOut, answer, fail);
@@ -1458,6 +1461,53 @@ internal static class Program
         var outcome = result?["outcome"];
         var kind = outcome is null ? null : Str(outcome, "outcome");
         return kind == "selected";
+    }
+
+    /// <summary>
+    /// 原生 <c>ask_user_question</c> 取证（<c>GROK_MOCK_ASK_USER=1</c>）：网关包裹
+    /// <c>_x.ai/ask_user_question</c> 与平铺 <c>x.ai/ask_user_question</c> 各投递一次，
+    /// 把回包 outcome / 答案写进正文供探针断言（<c>ask_wrapped=accepted/UI</c> 形）。
+    /// </summary>
+    private static async Task<string> AskUserQuestionsAsync(CancellationToken ct)
+    {
+        var wrapped = await AskUserOnceAsync("_x.ai/ask_user_question", "wrapped", "Which scope?", ct)
+            .ConfigureAwait(false);
+        var flat = await AskUserOnceAsync("x.ai/ask_user_question", "flat", "Which scope (flat)?", ct)
+            .ConfigureAwait(false);
+        return wrapped + "; " + flat;
+    }
+
+    private static async Task<string> AskUserOnceAsync(string method, string tag, string question, CancellationToken ct)
+    {
+        var inner = new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["toolCallId"] = "call_ask_" + tag,
+            ["mode"] = "default",
+            ["questions"] = new JsonArray(
+                new JsonObject
+                {
+                    ["question"] = question,
+                    ["multiSelect"] = false,
+                    ["options"] = new JsonArray(
+                        new JsonObject { ["label"] = "UI", ["description"] = "render only", ["preview"] = "preview-ui" },
+                        new JsonObject { ["label"] = "Core", ["description"] = "session + bridge" }),
+                }),
+        };
+        // 真实 grok 走网关包裹（顶层方法带 `_`，真实方法名与参数嵌在 params 里）。
+        var request = method.StartsWith('_')
+            ? new JsonObject { ["method"] = "x.ai/ask_user_question", ["params"] = inner }
+            : inner;
+        var result = await ReverseAsync(method, request, ct).ConfigureAwait(false);
+        var outcome = result is null ? "(null)" : Str(result, "outcome") ?? "(missing outcome)";
+        var label = result?["answers"] is JsonObject answers
+                    && answers[question] is JsonArray list
+                    && list.Count > 0
+                    && list[0] is JsonValue value
+                    && value.TryGetValue<string>(out var text)
+            ? text
+            : "";
+        return $"ask_{tag}={outcome}/{label}";
     }
 
     private static async Task<string> ElicitAsync(CancellationToken ct)

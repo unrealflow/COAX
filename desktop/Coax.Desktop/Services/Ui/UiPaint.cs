@@ -64,7 +64,6 @@ public static class UiPaint
 {
     public static UiBrush Solid(UiColor color) => new(color);
 
-    public static UiBrush WithOpacity(UiColor color, double opacity) => new(color, opacity);
 
     /// <summary>从已有的 Avalonia 画刷取纯色（取不到时返回 null）。</summary>
     public static UiColor? ColorOf(object? brush) =>

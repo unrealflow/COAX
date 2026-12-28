@@ -115,4 +115,31 @@ public sealed class MarkdownAlignmentParserTests
         var crossLine = Inlines("`a\nb`");
         Assert.DoesNotContain(crossLine, run => run.Style == MdInlineStyle.Code);
     }
+
+    [Fact]
+    public void DollarSignsStayLiteral()
+    {
+        // 单 `$` 不是公式定界符（对齐 ChatACP splitMath）：曾经的 `$env:…$` 配对会把整段当数学，
+        // `_` 变下标、空格丢失；`POST "$env:COAX_URL"` 是最短的复现。
+        const string passage =
+            "URL 读环境变量 $env:COAX_URL，token 读 $env:COAX_TOKEN，POST \"$env:COAX_TODO_BRIDGE_URL/call\"," +
+            " Header \"Authorization: Bearer $env:COAX_TODO_BRIDGE_TOKEN\"，body（照抄下面这份，替换内容）：";
+
+        var runs = Inlines(passage);
+        var run = Assert.Single(runs);
+        Assert.Equal(MdInlineKind.Text, run.Kind);
+        Assert.Equal(MdInlineStyle.Normal, run.Style);
+        Assert.Equal(passage, run.Text);
+
+        Assert.DoesNotContain(Inlines("$x$"), r => r.Kind == MdInlineKind.Math);
+        Assert.DoesNotContain(Inlines("总计 $5 and $6"), r => r.Kind == MdInlineKind.Math);
+    }
+
+    [Fact]
+    public void ParenDelimitedMathStaysInlineMath()
+    {
+        var runs = Inlines(@"公式 \(a+b\) 结束");
+        Assert.Equal(["公式 ", "a+b", " 结束"], runs.Select(run => run.Text).ToArray());
+        Assert.Equal(MdInlineKind.Math, runs[1].Kind);
+    }
 }

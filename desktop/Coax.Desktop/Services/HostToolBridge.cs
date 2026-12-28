@@ -924,9 +924,13 @@ public sealed class HostToolBridge : IAsyncDisposable
         };
 
         using var process = new Process { StartInfo = psi };
+        // 作业对象：超时 / 用户停止时把这条命令派生过的子孙（含已脱离父链的 daemon）一起终止。
+        // 不设 kill-on-close，正常退出后仍活着的子进程保持原样。
+        using var job = ProcessJob.TryCreate();
         try
         {
             process.Start();
+            job?.Assign(process);
         }
         catch (Exception ex)
         {
@@ -953,6 +957,8 @@ public sealed class HostToolBridge : IAsyncDisposable
         catch (OperationCanceledException)
         {
             canceled = true;
+            // 先终止整组（树杀找不到的 daemon 也在作业里），再补一次树杀兜底。
+            job?.Terminate();
             try { process.Kill(true); }
             catch (InvalidOperationException) { /* 已退出：下面按 HasExited 判定 */ }
             catch (Exception ex) { _log?.Invoke($"[bridge] run_terminal 终止失败：{ex.Message}"); }

@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Ui;
+using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace Coax.Desktop.Tests.Superagent;
@@ -81,29 +82,49 @@ public sealed class SuperagentToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task ReadFile_Rejects_Absolute_And_Traversal_Paths()
+    public async Task ReadFile_Reads_Outside_Workspace()
     {
-        var traversal = Parse(await _tools.ReadFileAsync("ws", "../" + Path.GetFileName(_outside) + "/secret.txt"));
-        Assert.Equal("PATH_REJECTED", traversal["error"]!.GetValue<string>());
+        var traversal = ParseText(await _tools.ReadFileAsync("ws",
+            "../" + Path.GetFileName(_outside) + "/secret.txt"));
+        Assert.Equal("secret", traversal["data"]!["text"]!.GetValue<string>());
 
-        var absolute = Parse(await _tools.ReadFileAsync("ws", Path.Combine(_outside, "secret.txt")));
-        Assert.Equal("PATH_REJECTED", absolute["error"]!.GetValue<string>());
+        var absolute = ParseText(await _tools.ReadFileAsync("ws", Path.Combine(_outside, "secret.txt")));
+        Assert.Equal("secret", absolute["data"]!["text"]!.GetValue<string>());
+        Assert.Equal(Path.GetFullPath(Path.Combine(_outside, "secret.txt")),
+            absolute["data"]!["path"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ReadFile_Returns_Image_Content_Outside_Workspace()
+    {
+        var path = Path.Combine(_outside, "shot.png");
+        // 1×1 PNG：不依赖 Skia 生成图片，验证 read_file 的图片分支与图像内容类型。
+        File.WriteAllBytes(path, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
+
+        var result = await _tools.ReadFileAsync("ws", path);
+        var contents = Assert.IsType<AIContent[]>(result);
+        var caption = Assert.IsType<TextContent>(contents[0]);
+        Assert.Contains("shot.png", caption.Text!);
+        var image = Assert.IsType<DataContent>(contents[1]);
+        Assert.Equal("image/png", image.MediaType);
+        Assert.NotEmpty(image.Data.ToArray());
     }
 
     [Fact]
     public async Task ReadFile_Reads_Inside_Workspace_And_Truncates()
     {
-        var full = Parse(await _tools.ReadFileAsync("ws", "a.txt"));
+        var full = ParseText(await _tools.ReadFileAsync("ws", "a.txt"));
         Assert.True(full["ok"]!.GetValue<bool>());
         Assert.Equal("0123456789", full["data"]!["text"]!.GetValue<string>());
         Assert.False(full["data"]!["truncated"]!.GetValue<bool>());
 
-        var shortRead = Parse(await _tools.ReadFileAsync("ws", "sub/b.txt", maxBytes: 0));
+        var shortRead = ParseText(await _tools.ReadFileAsync("ws", "sub/b.txt", maxBytes: 0));
         Assert.True(shortRead["ok"]!.GetValue<bool>());
         Assert.Equal(1, shortRead["data"]!["bytes"]!.GetValue<int>());
         Assert.Equal("B", shortRead["data"]!["text"]!.GetValue<string>());
 
-        var missing = Parse(await _tools.ReadFileAsync("ws", "sub/missing.txt"));
+        var missing = ParseText(await _tools.ReadFileAsync("ws", "sub/missing.txt"));
         Assert.Equal("FILE_NOT_FOUND", missing["error"]!.GetValue<string>());
     }
 
@@ -121,6 +142,11 @@ public sealed class SuperagentToolsTests : IDisposable
         var subNames = sub["data"]!["entries"]!.AsArray().Select(e => e!["name"]!.GetValue<string>()).ToList();
         Assert.Contains("b.txt", subNames);
         Assert.Contains("nested", subNames);
+
+        var outside = Parse(await _tools.ListDirAsync("ws", _outside));
+        var outsideNames = outside["data"]!["entries"]!.AsArray().Select(e => e!["name"]!.GetValue<string>()).ToList();
+        Assert.Contains("secret.txt", outsideNames);
+        Assert.Equal(Path.GetFullPath(_outside), outside["data"]!["path"]!.GetValue<string>());
     }
 
     [Fact]
@@ -186,7 +212,7 @@ public sealed class SuperagentToolsTests : IDisposable
     {
         var path = Path.Combine(_root, "utf16.txt");
         File.WriteAllText(path, "你好", new System.Text.UnicodeEncoding(bigEndian: false, byteOrderMark: true));
-        var result = Parse(await _tools.ReadFileAsync("ws", "utf16.txt"));
+        var result = ParseText(await _tools.ReadFileAsync("ws", "utf16.txt"));
         Assert.True(result["ok"]!.GetValue<bool>());
         Assert.Equal("你好", result["data"]!["text"]!.GetValue<string>());
     }
@@ -196,7 +222,7 @@ public sealed class SuperagentToolsTests : IDisposable
     {
         var path = Path.Combine(_root, "blob.bin");
         File.WriteAllBytes(path, [0x41, 0x00, 0x42]);
-        var result = Parse(await _tools.ReadFileAsync("ws", "blob.bin"));
+        var result = ParseText(await _tools.ReadFileAsync("ws", "blob.bin"));
         Assert.Equal("BINARY_FILE", result["error"]!.GetValue<string>());
     }
 
@@ -234,4 +260,7 @@ public sealed class SuperagentToolsTests : IDisposable
     }
 
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
+
+    /// <summary>read_file 的文本分支返回 JSON 字符串；图片分支返回 <see cref="AIContent"/> 数组。</summary>
+    private static JsonObject ParseText(object result) => Parse(Assert.IsType<string>(result));
 }

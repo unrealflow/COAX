@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services.Superagent;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -30,6 +31,17 @@ public sealed class AnthropicMessagesChatClientTests
             {"type": "tool_use", "id": "toolu_01", "name": "superagent_read", "input": {"path": "a.txt", "line": 3}}
           ],
           "usage": {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7}
+        }
+        """;
+
+    private const string EndResponse = """
+        {
+          "id": "msg_02",
+          "type": "message",
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [{"type": "text", "text": "看完了"}],
+          "usage": {"input_tokens": 1, "output_tokens": 1}
         }
         """;
 
@@ -564,6 +576,79 @@ public sealed class AnthropicMessagesChatClientTests
         var toolResult = body["messages"]!.AsArray()[1]!["content"]!.AsArray()[0]!;
         Assert.Equal("tool_result", toolResult["type"]!.GetValue<string>());
         Assert.True(toolResult["is_error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Tool_Result_Image_Becomes_Content_Block_Array()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var bytes = new byte[] { 1, 2, 3 };
+
+        await client.GetResponseAsync([
+            new ChatMessage(ChatRole.User, "读图"),
+            new ChatMessage(ChatRole.Assistant, new List<AIContent>
+            {
+                new FunctionCallContent("toolu_01", "superagent_read",
+                    new Dictionary<string, object?> { ["path"] = "shot.png" }),
+            }),
+            new ChatMessage(ChatRole.Tool, new List<AIContent>
+            {
+                new FunctionResultContent("toolu_01", new AIContent[]
+                {
+                    new TextContent("[图片] shot.png"),
+                    new DataContent(bytes, "image/png"),
+                }),
+            }),
+        ]);
+
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        var toolResult = body["messages"]!.AsArray()[2]!["content"]!.AsArray()[0]!;
+        Assert.Equal("tool_result", toolResult["type"]!.GetValue<string>());
+        var parts = toolResult["content"]!.AsArray();
+        Assert.Equal(2, parts.Count);
+        Assert.Equal("text", parts[0]!["type"]!.GetValue<string>());
+        Assert.Equal("image", parts[1]!["type"]!.GetValue<string>());
+        Assert.Equal("image/png", parts[1]!["source"]!["media_type"]!.GetValue<string>());
+        Assert.Equal(Convert.ToBase64String(bytes), parts[1]!["source"]!["data"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Agent_Tool_Image_Reaches_Next_Request_As_Image_Block()
+    {
+        var attempts = 0;
+        var stub = new StubHandler(_ =>
+        {
+            attempts++;
+            return JsonResponse(attempts == 1 ? ToolResponse : EndResponse);
+        });
+        var bytes = new byte[] { 1, 2, 3 };
+        var tools = new List<AITool>
+        {
+            AIFunctionFactory.Create((Func<string, int, AIContent[]>)((path, line) => new AIContent[]
+            {
+                new TextContent("[图片] " + path),
+                new DataContent(bytes, "image/png"),
+            }), "superagent_read", "读取图片"),
+        };
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var agent = client.AsAIAgent(new ChatClientAgentOptions
+        {
+            ChatOptions = new ChatOptions { Tools = tools },
+        });
+
+        await agent.RunAsync("读图");
+
+        // MAF 的 FunctionInvokingChatClient 必须把工具返回的 AIContent[] 原样保留到下一请求。
+        Assert.Equal(2, attempts);
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        var toolResult = body["messages"]!.AsArray()[^1]!["content"]!.AsArray()[0]!;
+        Assert.Equal("tool_result", toolResult["type"]!.GetValue<string>());
+        var parts = toolResult["content"]!.AsArray();
+        Assert.Equal(2, parts.Count);
+        Assert.Equal("text", parts[0]!["type"]!.GetValue<string>());
+        Assert.Equal("image", parts[1]!["type"]!.GetValue<string>());
+        Assert.Equal(Convert.ToBase64String(bytes), parts[1]!["source"]!["data"]!.GetValue<string>());
     }
 
     [Fact]

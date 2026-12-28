@@ -1,18 +1,52 @@
+using System;
+using System.IO;
 using ChatACP.WorkerServer.Core.Workers;
 
 namespace Coax.Desktop.Services.Superagent;
 
 /// <summary>
-/// Super agent 只读文件工具的路径边界（设计文档 §4.2）：相对路径按工作区根解析，
-/// 绝对路径、含 <c>..</c> 段的路径、以及解析后跳出工作区根（含符号链接逃逸）一律拒绝。
-/// 具体解析 / 链接逐段展开统一委托 <see cref="WorkspacePolicy"/>（B1-2）。
+/// Super agent 只读文件工具的路径解析：相对路径按工作区根解析，绝对路径与 <c>..</c> 段按原意解析。
+/// 读取不受工作区边界限制；工作区内的目录遍历仍用 <see cref="IsEntryInside"/> 校验链接逃逸。
 /// </summary>
 public static class SuperagentPaths
 {
-    /// <summary>把 <paramref name="relative"/> 解析到 <paramref name="workspaceRoot"/> 之内。</summary>
-    public static bool TryResolve(string workspaceRoot, string? relative, out string fullPath, out string? error) =>
-        WorkspacePolicy.TryResolveInWorkspace(workspaceRoot, relative, allowAbsolute: false,
-            requireExists: false, rejectParentSegments: true, out fullPath, out error);
+    /// <summary>解析读取路径：相对路径基于 <paramref name="workspaceRoot"/>，绝对路径原样使用。</summary>
+    public static bool TryResolveReadable(string workspaceRoot, string? path, out string fullPath, out string? error)
+    {
+        fullPath = "";
+        error = null;
+        var raw = string.IsNullOrWhiteSpace(path) ? "." : path.Trim();
+        try
+        {
+            fullPath = Path.IsPathRooted(raw)
+                ? Path.GetFullPath(raw)
+                : Path.GetFullPath(Path.Combine(Path.GetFullPath(workspaceRoot), raw));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "路径无效：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>工具结果里展示的路径：工作区内给相对路径，工作区外给绝对路径。</summary>
+    public static string DisplayPath(string workspaceRoot, string fullPath)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(Path.GetFullPath(workspaceRoot), fullPath);
+            if (relative != ".." &&
+                !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                !Path.IsPathRooted(relative))
+                return relative.Replace('\\', '/');
+        }
+        catch (Exception)
+        {
+            // 相对路径算不出来时回退绝对路径。
+        }
+        return fullPath;
+    }
 
     /// <summary>解析工作区根的真实路径（目录遍历时缓存一次，避免逐项重复解析根）；失败返回 null。</summary>
     public static string? RealRoot(string workspaceRoot) => WorkspacePolicy.RealRoot(workspaceRoot);

@@ -1386,6 +1386,18 @@ public sealed class SessionRuntime
     private readonly object _turnGate = new();
     private bool _turnBusy;
     private long _turnToken;
+    private long _wakeTurnToken;
+
+    /// <summary>
+    /// agent 自注入回合（后台任务 auto-wake）占用的回合槽令牌：客户端没有发 prompt，注入块到达时
+    /// 由调用方替它 <see cref="TryBeginTurn(out long)"/> 占槽，再由该回合的 <c>turn_completed</c> 释放；
+    /// 0 表示当前占槽的不是 wake 回合。强制释放（<see cref="Busy"/> = false / <see cref="EndTurn()"/>）会清零。
+    /// </summary>
+    public long WakeTurnToken
+    {
+        get { lock (_turnGate) return _wakeTurnToken; }
+        set { lock (_turnGate) _wakeTurnToken = value; }
+    }
 
     /// <summary>
     /// 本会话是否正在跑回合；与回合槽是同一状态（原子占用 / 释放）。
@@ -1404,6 +1416,7 @@ public sealed class SessionRuntime
                 if (_turnBusy == value) return;
                 _turnBusy = value;
                 _turnToken++;
+                if (!value) _wakeTurnToken = 0;
             }
         }
     }
@@ -1451,6 +1464,7 @@ public sealed class SessionRuntime
             var was = _turnBusy;
             _turnBusy = false;
             _turnToken++;
+            _wakeTurnToken = 0;
             return was;
         }
     }

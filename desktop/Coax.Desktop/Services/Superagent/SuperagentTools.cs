@@ -165,8 +165,11 @@ public sealed class SuperagentTools
                 "读取作业最近的跳过 / 失败原因（precheck 非零、错过宽限等）与最近一次执行日志尾部。"),
             AIFunctionFactory.Create(ConfigReadAsync, "config_read",
                 "读取宿主配置：target=cron.json 或 coax-channels.jsonc（白名单）。appSecret / signSecret / webhook 已脱敏。"),
-            AIFunctionFactory.Create(ReadFileAsync, "read_file", "读取工作区内文本文件（按工作区根解析，拒绝越界）。"),
-            AIFunctionFactory.Create(ListDirAsync, "list_dir", "列出工作区内一层目录项。"),
+            AIFunctionFactory.Create(ReadFileAsync, "read_file",
+                "读取文件：文本返回正文（按 maxBytes 截断）；图片返回图像内容（长边缩到 1568，可直接查看）。" +
+                "相对路径按工作区根解析，绝对路径（工作区内或外）都可读。"),
+            AIFunctionFactory.Create(ListDirAsync, "list_dir",
+                "列出目录的一层目录项；相对路径按工作区根解析，也可传绝对路径。"),
             AIFunctionFactory.Create(GrepAsync, "grep",
                 "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。"),
             AIFunctionFactory.Create(MemoryListAsync, "memory_list",
@@ -280,14 +283,17 @@ public sealed class SuperagentTools
 
     // ───────────────────────────── 只读文件 ─────────────────────────────
 
-    internal async Task<string> ReadFileAsync(string workspace, string path,
+    internal async Task<object> ReadFileAsync(string workspace, string path,
         int maxBytes = DefaultMaxBytes, CancellationToken ct = default)
     {
         if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
-        if (!SuperagentPaths.TryResolve(root, path, out var full, out var error))
+        if (!SuperagentPaths.TryResolveReadable(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
         if (!File.Exists(full)) return Fail("FILE_NOT_FOUND", "文件不存在：" + path);
+
+        if (ImageMimeOf(full) is { } imageMime)
+            return await ReadImageAsync(root, full, imageMime, ct).ConfigureAwait(false);
 
         var cap = Math.Clamp(maxBytes, 1, MaxReadBytes);
         try
@@ -323,7 +329,7 @@ public sealed class SuperagentTools
             var text = encoding.GetString(buffer, offset, read - offset);
             return Ok(new JsonObject
             {
-                ["path"] = Path.GetRelativePath(root, full).Replace('\\', '/'),
+                ["path"] = SuperagentPaths.DisplayPath(root, full),
                 ["bytes"] = read,
                 ["truncated"] = stream.Length > read,
                 ["text"] = text,
@@ -335,11 +341,71 @@ public sealed class SuperagentTools
         }
     }
 
+    /// <summary>图片读取结果上限：缩放 / 转码后仍超过它就报错，避免超大图塞进上下文与 session.json。</summary>
+    private const int MaxImageResultBytes = 4 * 1024 * 1024;
+
+    private static string? ImageMimeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        _ => null,
+    };
+
+    /// <summary>图片按 <see cref="ImageSendPolicy"/> 缩放 / 转码后作为图像内容返回，文本元数据随图一起进工具结果。</summary>
+    private async Task<object> ReadImageAsync(string root, string full, string sourceMime, CancellationToken ct)
+    {
+        var size = new FileInfo(full).Length;
+        if (size > ViewImageService.MaxImageBytes)
+            return Fail("IMAGE_TOO_LARGE", $"图片超过上限（{size} bytes > {ViewImageService.MaxImageBytes}）：{full}");
+
+        byte[] raw;
+        try
+        {
+            raw = await File.ReadAllBytesAsync(full, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail("READ_FAILED", "读取失败：" + ex.Message);
+        }
+
+        using var decoded = SkiaSharp.SKBitmap.Decode(raw);
+        if (decoded is null) return Fail("IMAGE_DECODE_FAILED", "无法解码为图片：" + full);
+
+        var bytes = raw;
+        var mime = sourceMime;
+        var width = decoded.Width;
+        var height = decoded.Height;
+        var plan = ImageSendPolicy.For(width, height, raw.LongLength);
+        if (plan.Scale)
+        {
+            var shaped = ImageSendPolicy.Apply(raw, "", width, height, plan);
+            if (shaped.Scaled)
+            {
+                bytes = shaped.Bytes;
+                mime = "image/jpeg";
+                width = shaped.Width;
+                height = shaped.Height;
+            }
+        }
+        if (bytes.Length > MaxImageResultBytes)
+            return Fail("IMAGE_TOO_LARGE", $"图片缩放后仍超过上限（{bytes.Length} bytes）：{full}");
+
+        var display = SuperagentPaths.DisplayPath(root, full);
+        return new AIContent[]
+        {
+            new TextContent($"[图片] {display} · {mime} · {width}x{height} · {bytes.Length} bytes"),
+            new DataContent(bytes, mime),
+        };
+    }
+
     internal async Task<string> ListDirAsync(string workspace, string path = ".", CancellationToken ct = default)
     {
         if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
-        if (!SuperagentPaths.TryResolve(root, path, out var full, out var error))
+        if (!SuperagentPaths.TryResolveReadable(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
         if (!Directory.Exists(full)) return Fail("DIR_NOT_FOUND", "目录不存在：" + path);
 
@@ -361,7 +427,7 @@ public sealed class SuperagentTools
                 });
                 if (entries.Count >= 500) break;
             }
-            return Ok(new JsonObject { ["path"] = path, ["entries"] = entries });
+            return Ok(new JsonObject { ["path"] = SuperagentPaths.DisplayPath(root, full), ["entries"] = entries });
         }
         catch (Exception ex)
         {

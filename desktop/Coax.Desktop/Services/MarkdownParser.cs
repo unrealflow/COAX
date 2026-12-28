@@ -551,7 +551,7 @@ public sealed class MarkdownParser
 
     /// <summary>
     /// 行内语法，口径对齐 ChatACP 参考端：`code`、**粗体**、*斜体*（`_` 不参与强调）、~~删除线~~、
-    /// [文本](链接)、![alt](src)（行内降级为 alt）、$…$、反斜杠转义与硬换行。
+    /// [文本](链接)、![alt](src)（行内降级为 alt）、\(…\)、反斜杠转义与硬换行。
     /// 单词内的 `_` 一律按字面输出，标识符（create_session / TODO_UNKNOWN_ID）不会被强调吞掉。
     /// </summary>
     public static IReadOnlyList<MdInline> ParseInlines(string text) => AppendInlines(text);
@@ -578,6 +578,20 @@ public sealed class MarkdownParser
         {
             var c = text[i];
 
+            // 行内公式：`\(…\)`（对齐 ChatACP）。单个 `$` 保持字面：`POST "$env:COAX_URL"` 与
+            // `$5 and $6` 曾被单 `$` 配对吞成公式，`_` 变下标、空格丢失。
+            if (c == '\\' && i + 1 < end && text[i + 1] == '(')
+            {
+                var mathClose = MarkdownSyntax.FindInlineParenMathEnd(text, i + 2, end);
+                if (mathClose > i + 2)
+                {
+                    Flush();
+                    target.Add(MdInline.Math(text[(i + 2)..mathClose]));
+                    i = mathClose + 1;
+                    continue;
+                }
+            }
+
             // 反斜杠转义：标点按字面输出；行尾反斜杠按硬换行。
             if (c == '\\' && i + 1 < end)
             {
@@ -597,19 +611,6 @@ public sealed class MarkdownParser
                 }
                 buffer.Append('\\');
                 continue;
-            }
-
-            // 行内公式：TeX 原文交给排版层的可绘制 run（Unicode 上下标靠字体字形，缺字会渲染成点）。
-            if (c == '$')
-            {
-                var mathEnd = MarkdownSyntax.FindInlineMathEnd(text, i);
-                if (mathEnd > i && mathEnd < end)
-                {
-                    Flush();
-                    target.Add(MdInline.Math(text[(i + 1)..mathEnd]));
-                    i = mathEnd;
-                    continue;
-                }
             }
 
             // 行内代码：不跨行；path:line 形态按文件引用处理。

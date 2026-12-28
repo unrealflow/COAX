@@ -1329,6 +1329,9 @@ public partial class MainWindowViewModel
     public void OnTurnBusyChanged(SessionRuntime runtime) => Post(() =>
     {
         if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
+        // OnTurnCompleted / OnTurnEnded 在槽释放前就会刷标签，那一刻读数仍是 Running；
+        // 槽释放后的收口只有这一处，必须同时按真实忙碌态重会话行，否则左栏一直停在 Running。
+        UpdateSessionTab(runtime);
     });
 
     /// <summary>启动排空并观察返回的任务：异常 / 取消写错误日志，避免 fire-and-forget 吞错。</summary>

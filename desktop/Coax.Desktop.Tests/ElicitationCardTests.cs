@@ -65,6 +65,21 @@ public sealed class ElicitationCardTests
     }
 
     [Fact]
+    public void Cancel_ReturnsCancelActionWithoutAnswers()
+    {
+        var field = TextField("note", "写点东西");
+        field.TextValue = "填了但取消";
+        string? action = null;
+        IReadOnlyDictionary<string, object?>? answers = null;
+        var row = Build([field], (a, d) => { action = a; answers = d; });
+
+        row.CancelCommand.Execute(null);
+
+        Assert.Equal("cancel", action);
+        Assert.Empty(answers!);
+    }
+
+    [Fact]
     public void ResolvedCardIgnoresSecondAction()
     {
         var calls = 0;

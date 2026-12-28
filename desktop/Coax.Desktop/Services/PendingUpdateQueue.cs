@@ -732,13 +732,6 @@ public sealed class PendingUpdateQueue : IDisposable
         }
     }
 
-    private void RetractSpillEntryLocked(SpillWrite entry)
-    {
-        if (entry.Partial) return;
-        if (_spillLinesWritten > 0) _spillLinesWritten--;
-        _spillLength = Math.Max(_spillDiskBytes, _spillLength - entry.Bytes.Length);
-    }
-
     /// <summary>写盘失败注入：关闭写句柄但保留文件，失败这条进尾部队列（排在文件内容之后）。</summary>
     private void BreakSpillInjectedLocked(GrokUpdate update, string reason)
     {

@@ -507,9 +507,6 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>启动进程级唯一调度（20s 一次）；B4-2 后转发到组合根托管的 <see cref="AutomationCronHost"/>。</summary>
     public void StartScheduler() => Host.Start();
 
-    /// <summary>停止进程级调度；B4-2 后转发到组合根托管的 <see cref="AutomationCronHost"/>。</summary>
-    public void StopScheduler() => Host.Stop();
-
     internal static void Tick()
     {
         List<CronJob> fired;

@@ -1214,16 +1214,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                     break;
                 // 用户附图：MAF 的 DataContent 是内存字节，Anthropic 的 image 块要 base64 + media_type。
                 case DataContent data when !assistant && data.HasTopLevelMediaType("image") && data.Data.Length > 0:
-                    blocks.Add((JsonNode)new JsonObject
-                    {
-                        ["type"] = "image",
-                        ["source"] = new JsonObject
-                        {
-                            ["type"] = "base64",
-                            ["media_type"] = data.MediaType ?? "image/png",
-                            ["data"] = Convert.ToBase64String(data.Data.Span),
-                        },
-                    });
+                    blocks.Add((JsonNode)ImageBlock(data));
                     break;
                 case FunctionCallContent call when assistant:
                     blocks.Add((JsonNode)new JsonObject
@@ -1240,8 +1231,10 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                     {
                         ["type"] = "tool_result",
                         ["tool_use_id"] = result.CallId,
-                        ["content"] = ResultText(result.Result),
                     };
+                    // read_file 读到的图片：Anthropic 的 tool_result 支持 content 块数组（text + image）。
+                    if (ToolResultContents(result.Result) is { } parts) block["content"] = parts;
+                    else block["content"] = ResultText(result.Result);
                     if (result.Exception is not null) block["is_error"] = true;
                     blocks.Add((JsonNode)block);
                     break;
@@ -1250,6 +1243,44 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
             }
         }
         return blocks;
+    }
+
+    /// <summary>图片内容块：用户附图与工具读取的图片共用同一映射（内存字节 → base64 + media_type）。</summary>
+    private static JsonObject ImageBlock(DataContent data) => new()
+    {
+        ["type"] = "image",
+        ["source"] = new JsonObject
+        {
+            ["type"] = "base64",
+            ["media_type"] = data.MediaType ?? "image/png",
+            ["data"] = Convert.ToBase64String(data.Data.Span),
+        },
+    };
+
+    /// <summary>
+    /// 工具结果带图片时（read_file 读图）按 Anthropic 语义回成 content 块数组；
+    /// 纯文本结果返回 null，由调用方走 <see cref="ResultText"/>。
+    /// </summary>
+    private static JsonArray? ToolResultContents(object? result)
+    {
+        if (result is DataContent single && single.HasTopLevelMediaType("image") && single.Data.Length > 0)
+            return new JsonArray(ImageBlock(single));
+        if (result is not IEnumerable<AIContent> contents) return null;
+
+        var parts = new JsonArray();
+        foreach (var content in contents)
+        {
+            switch (content)
+            {
+                case TextContent text when !string.IsNullOrEmpty(text.Text):
+                    parts.Add((JsonNode)new JsonObject { ["type"] = "text", ["text"] = text.Text });
+                    break;
+                case DataContent data when data.HasTopLevelMediaType("image") && data.Data.Length > 0:
+                    parts.Add((JsonNode)ImageBlock(data));
+                    break;
+            }
+        }
+        return parts.Count > 0 ? parts : null;
     }
 
     private static JsonObject ArgumentsNode(IDictionary<string, object?>? arguments)

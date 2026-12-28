@@ -41,6 +41,12 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
     /// </summary>
     public int MaxLiveTerminals { get; init; } = 6;
 
+    /// <summary>
+    /// 单次 <c>terminal/wait_for_exit</c> 在客户端的硬上限：Agent 传 0（等到退出）、缺省或超大值时
+    /// 也只等这么久，到点返回“未退出”把控制权交回 Agent。只限制回包时长，不杀进程。
+    /// </summary>
+    public int MaxWaitMs { get; init; } = 10 * 60 * 1000;
+
     /// <summary>已退出但未 release 的终端在该时长后被清扫释放（ChatACP idle TTL 30 min）。</summary>
     public int IdleTerminalTtlMs { get; init; } = 30 * 60 * 1000;
 
@@ -176,7 +182,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             }
         }
         EnsureSweep();
-        var term = new Terminal(id, command, args, cwd, env, useShell, limit, Log);
+        var term = new Terminal(id, command, args, cwd, env, useShell, limit, Log, MaxWaitMs);
         _terminals[id] = term;
         // 注册表先于进程启动拿到条目：首块输出不会漏进 UI；启动失败要收尾成 Failed，
         // 否则条带里会留下永久「运行中」。
@@ -341,20 +347,24 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         private readonly StringBuilder _buffer = new();
         private readonly object _gate = new();
         private readonly int _limit;
+        private readonly int _maxWaitMs;
         private readonly TaskCompletionSource<int?> _exited =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Action<string>? _log;
         private bool _truncated;
         private volatile bool _killed;
         private int? _exitCode;
+        private int _settled;
+        private ProcessJob? _job;
         private bool _disposed;
         private IAgentTerminalHandle? _handle;
 
         public Terminal(string id, string command, IReadOnlyList<string> args, string cwd,
-            Dictionary<string, string> env, bool useShell, int limit, Action<string>? log)
+            Dictionary<string, string> env, bool useShell, int limit, Action<string>? log, int maxWaitMs)
         {
             Id = id;
             _limit = Math.Max(1024, limit);
+            _maxWaitMs = Math.Max(1000, maxWaitMs);
             _log = log;
 
             var psi = new ProcessStartInfo
@@ -473,26 +483,48 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
                 s.Length > 0 && !s.Any(char.IsWhiteSpace) && !s.Contains('"') ? s : "\"" + s.Replace("\"", "\\\"") + "\"";
         }
 
+        /// <summary>退出后等尾部输出的上限：管道被孙进程继承时 EOF 永不到来，不能无限等。</summary>
+        private const int OutputDrainMs = 2000;
+
         public void Start()
         {
             _process.OutputDataReceived += (_, e) => Append(e.Data);
             _process.ErrorDataReceived += (_, e) => Append(e.Data);
-            _process.Exited += (_, _) =>
-            {
-                try { _exitCode = _process.ExitCode; } catch { _exitCode = null; }
-                // OutputDataReceived 的最后一块可能晚于 Exited：无参 WaitForExit() 会等异步输出
-                // 事件处理完再返回，保证 Complete 之后不再有 Append（注册表会丢弃过期输出）。
-                try { _process.WaitForExit(); } catch (Exception) { /* 已被 Dispose / 句柄已关 */ }
-                // 先落终态、再放 wait_for_exit：调用方拿到退出码时注册表已经收完全部输出，
-                // 紧接着读 OutputTail 不会漏掉最后一批合批中的尾行。
-                _handle?.Complete(_exitCode,
-                    _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
-                FinishedAtTick = Environment.TickCount64;
-                _exited.TrySetResult(_exitCode);
-            };
+            _process.Exited += (_, _) => Settle();
             _process.Start();
+            // 命令进程与它此后派生的子孙绑进一个作业：Stop 时连脱离父链的 daemon 一起终止。
+            // 不设 kill-on-close：关句柄只解除分组，命令正常退出后仍活着的 daemon 留给后续命令复用。
+            _job = ProcessJob.TryCreate();
+            _job?.Assign(_process);
             _process.BeginOutputReadLine();
             _process.BeginErrorReadLine();
+        }
+
+        /// <summary>
+        /// 落终态：进程已退出时调用一次。无参 <c>WaitForExit()</c> 会等 stdout/stderr 管道 EOF；
+        /// 孙进程继承句柄后 EOF 可能永不到来，收尾（以及 Agent 的 wait_for_exit）就会永久挂住，
+        /// 所以只等有限时间，尾行按已到达部分收。
+        /// </summary>
+        private void Settle()
+        {
+            if (Interlocked.Exchange(ref _settled, 1) != 0) return;
+            try { _exitCode = _process.ExitCode; } catch (Exception) { _exitCode = null; }
+            try { _process.WaitForExit(OutputDrainMs); } catch (Exception) { /* 已被 Dispose / 句柄已关 */ }
+            // 先落终态、再放 wait_for_exit：调用方拿到退出码时注册表已经收完全部输出，
+            // 紧接着读 OutputTail 不会漏掉最后一批合批中的尾行。
+            _handle?.Complete(_exitCode,
+                _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
+            FinishedAtTick = Environment.TickCount64;
+            _exited.TrySetResult(_exitCode);
+        }
+
+        /// <summary>根进程已退出但收尾还没落地时补结算：等待方 / 停止方不必依赖 Exited 回调线程。</summary>
+        private void SettleIfExited()
+        {
+            if (Volatile.Read(ref _settled) != 0) return;
+            bool exited;
+            try { exited = _process.HasExited; } catch (Exception) { exited = false; }
+            if (exited) Settle();
         }
 
         private void Append(string? line)
@@ -541,33 +573,49 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
 
         public async Task WaitAsync(int timeoutMs, CancellationToken ct)
         {
+            // 到点必须回包：Agent 传 0（等到退出）或超大值时也按 MaxWaitMs 截断，
+            // 控制权留在 Agent 手里，命令继续跑（转后台，不杀）。
+            var budget = timeoutMs <= 0 ? _maxWaitMs : Math.Min(timeoutMs, _maxWaitMs);
             var wait = _exited.Task;
-            if (timeoutMs <= 0)
-            {
-                await wait.WaitAsync(ct).ConfigureAwait(false);
-                return;
-            }
-            var finished = await Task.WhenAny(wait, Task.Delay(timeoutMs, ct)).ConfigureAwait(false);
-            if (finished != wait)
-            {
-                // 超时不抛错：agent 侧按 exitStatus 缺失判定仍在运行。
-                ct.ThrowIfCancellationRequested();
-            }
+            var finished = await Task.WhenAny(wait, Task.Delay(budget, ct)).ConfigureAwait(false);
+            if (finished == wait) return;
+            // 超时不抛错：agent 侧按 exitStatus 缺失判定仍在运行。
+            ct.ThrowIfCancellationRequested();
+            // 到点时进程其实已经退出（只是 Exited 回调被管道占着还没结算）：当场补结算，
+            // 本次就回退出码，而不是让 Agent 再多等一轮。
+            SettleIfExited();
         }
 
         public bool Kill()
         {
+            if (_disposed) return false;
+            return KillCore();
+        }
+
+        /// <summary>真正执行停止：Dispose 先置 <c>_disposed</c> 再调这里，所以不能复用带守卫的入口。</summary>
+        private bool KillCore()
+        {
             if (_exited.Task.IsCompleted) return false;
+            // 先声明「这条是我杀的」再下发 kill：进程可能在 Kill 返回前就触发 Exited，
+            // 那时 Exited 读到的 _killed 必须已经是 true，否则注册表会标成正常退出。
+            _killed = true;
+            // 作业按进程创建继承：daemon 脱离父链后树杀找不到，靠作业一并带走。
+            var jobKilled = _job?.Terminate() ?? false;
             try
             {
-                // 先声明「这条是我杀的」再下发 kill：进程可能在 Kill 返回前就触发 Exited，
-                // 那时 Exited 读到的 _killed 必须已经是 true，否则注册表会标成正常退出。
-                _killed = true;
                 _process.Kill(entireProcessTree: true);
                 return true;
             }
+            catch (InvalidOperationException)
+            {
+                // 根进程已退出：树杀不可能，作业对象已经尽力带走遗留子孙。
+                if (jobKilled) { SettleIfExited(); return true; }
+                _killed = false;
+                return false;
+            }
             catch (Exception ex)
             {
+                if (jobKilled) { SettleIfExited(); return true; }
                 _killed = false;
                 _log?.Invoke($"[terminal] kill {Id} failed: {ex.Message}");
                 return false;
@@ -580,9 +628,13 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             _disposed = true;
             try
             {
-                if (!_exited.Task.IsCompleted) Kill();
+                // 这里必须走 KillCore：入口的 _disposed 守卫会拦住释放时的最后一次终止。
+                if (!_exited.Task.IsCompleted) KillCore();
             }
             catch { /* 已退出 */ }
+            // 作业没有 kill-on-close：关句柄只解除分组，正常退出后仍活着的 daemon 不会被带走。
+            try { _job?.Dispose(); } catch (Exception) { /* 已释放 */ }
+            _job = null;
             try { _process.Dispose(); } catch { /* 已释放 */ }
         }
     }

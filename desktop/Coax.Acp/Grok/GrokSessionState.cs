@@ -198,6 +198,12 @@ internal sealed class GrokSessionState
 
     public Func<JsonObject, Task<JsonObject>>? ExitPlanModeHandler { get; set; }
 
+    /// <summary>
+    /// grok 原生提问（<c>x.ai/ask_user_question</c>）：返回 <c>AskUserQuestionExtResponse</c>
+    /// （accepted / cancelled / skip_interview）。未接线时回 <c>cancelled</c>，空对象会让工具失败。
+    /// </summary>
+    public Func<JsonObject, Task<JsonObject>>? AskUserQuestionHandler { get; set; }
+
     public IReadOnlyDictionary<string, int> ReverseRequestCounts
     {
         get
@@ -943,6 +949,21 @@ internal sealed class GrokSessionState
                 {
                     var handler = ElicitationHandler;
                     if (handler is null) return new JsonObject { ["action"] = "decline" };
+                    return await handler(p).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+            }
+
+            // grok 原生提问（ChatACP grokAskUser.ts）：网关包裹 `_x.ai/ask_user_question` 与
+            // 平铺 `x.ai/ask_user_question` 两种 wire 形态都接管。回包必须是强类型
+            // AskUserQuestionExtResponse，兜底空对象会因 `missing field outcome` 让工具失败。
+            case GrokProtocol.Vendor.AskUserQuestion:
+            case "_" + GrokProtocol.Vendor.AskUserQuestion:
+            {
+                var toolCallId = InteractionToolCallId(p);
+                return await RunInteractionAsync(toolCallId, async () =>
+                {
+                    var handler = AskUserQuestionHandler;
+                    if (handler is null) return new JsonObject { ["outcome"] = "cancelled" };
                     return await handler(p).ConfigureAwait(false);
                 }).ConfigureAwait(false);
             }

@@ -860,8 +860,6 @@ namespace Coax.Desktop.Controls
 
         internal int RaiseCountForTest => _announceRaiseCount;
 
-        internal void SetTotalItemsForTest(int total) => _testTotalCount = total;
-
         /// <summary>U-03 单测缝：只驱动播报判定，不触碰排版与已实现容器。</summary>
         internal void NoteItemsChangedForTest(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e) =>
             NoteTranscriptChanged(items, e);
