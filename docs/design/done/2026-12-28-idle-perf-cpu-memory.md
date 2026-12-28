@@ -74,6 +74,11 @@ claim 变化仍在同一拍（1 s）送达；读数内容与刷新频率不变�
 - `pwsh -File build.ps1 -Dev -Fast -NoKill -NoElevate -OutDir artifacts\evidence\2026-12-28-perf\bin-after`：`Build succeeded`，**0 Warning / 0 Error**。
 - `dotnet test … --filter "MemoryGuardCompactTests|LeaderSessionCloseTests"`：**32 passed / 0 failed**（含新增
   `CommitTriggerRisesAboveThePostCompactBase` 与 `Watch_PollsTheFileStamp_AndFiresOnlyOnChange`）。
+- `pwsh -File scripts/agent/probe.ps1 shot fold -NoBuild -Full`：**36/37**（两次独立运行一致）。
+  唯一红项 `thought.end.chase round=1`（`已渲染帧=0px / frames=23 landed=True reclaimed=False`），
+  round=2 / 3 通过；该断言是会话流「思考结束追帧」的滚动采样，与本轮改动的
+  `MemoryGuard` / claim 轮询 / 内存读数无交集。本机未保留改动前的同场景基线，**未验证**它是否本来就在红；
+  已作为独立现象记录，不据此声称探针全绿。
 
 ### 4.2 压缩回路 A/B（同场景、同 102 s）
 
