@@ -93,7 +93,7 @@ public partial class MainWindowViewModel
             Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
         if (runtime is null) return SendDispatchResult.Rejected;
         if (runtime.IsSuperagent)
-            return await SendSuperagentAsync(text).ConfigureAwait(true)
+            return await SendSuperagentAsync(text, images).ConfigureAwait(true)
                 ? SendDispatchResult.Sent
                 : SendDispatchResult.Rejected;
         if (runtime.Controller is not { } controller) return SendDispatchResult.Rejected;

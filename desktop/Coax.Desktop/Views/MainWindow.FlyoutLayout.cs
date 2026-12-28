@@ -1274,7 +1274,7 @@ public partial class MainWindow : Window
             AttachExclusive(host, view);
             view.IsVisible = true;
             terminal.Terminal.Visible = true;
-            terminal.Terminal.EnsureStarted();
+            terminal.Terminal.EnsureStartedAsync();
             if (view.GetVisualDescendants().OfType<TerminalPanel>().FirstOrDefault() is { } panel)
                 panel.Visible = true;
             return;
@@ -1324,7 +1324,7 @@ public partial class MainWindow : Window
             if (view.GetVisualDescendants().OfType<TerminalPanel>().FirstOrDefault() is { } panel)
                 panel.Visible = active;
             // PTY 等页签真正显示再起：右栏关着或在别的页签上时，不该在后台拉起 shell。
-            if (active) row.Terminal.EnsureStarted();
+            if (active) row.Terminal.EnsureStartedAsync();
         }
         // 别的工作区的页签视图留在缓存里（切回去要原样挂回），但先脱离当前可见的面板。
         foreach (var child in host.Children.OfType<ContentControl>().ToList())

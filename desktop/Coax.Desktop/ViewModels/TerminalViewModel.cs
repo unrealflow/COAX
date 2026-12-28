@@ -390,8 +390,20 @@ public partial class TerminalViewModel : ObservableObject
     public static bool ControlRendering { get; } =
         Environment.GetEnvironmentVariable("COAX_TERMINAL_LEGACY") != "1";
 
-    /// <summary>控件模式下 <see cref="EnsureStarted"/> 先起的宿主连接，等面板 Attach 时取走。</summary>
+    /// <summary>控件模式下 <see cref="EnsureStarted"/> / <see cref="EnsureStartedAsync"/> 先起的宿主连接，等面板 Attach 时取走。</summary>
     private Services.TerminalHostPtyConnection? _controlConnection;
+
+    /// <summary>控件模式启动请求在途（1 = 后台正在拉宿主 / 附着 PTY）。</summary>
+    private int _startInFlight;
+
+    /// <summary>启动代号：页签关闭 / 重启 / 分离后在途的异步结果作废。</summary>
+    private int _startEpoch;
+
+    /// <summary>控件模式的连接已就绪（UI 线程回调）：面板收到后取连接挂载。</summary>
+    public event Action? ControlConnectionReady;
+
+    /// <summary>取证：最近一次异步启动从请求到连接就绪的耗时（毫秒；0 = 还没量到）。</summary>
+    public double ControlStartMs { get; private set; }
 
     /// <summary>控件模式重启后请求面板重新 AttachConnection（宿主已换新一代 conpty）。</summary>
     public event Action? ControlRestartRequested;
@@ -728,6 +740,8 @@ public partial class TerminalViewModel : ObservableObject
         if (Running) return;
         if (ControlRendering)
         {
+            // 异步启动已在途：结果由 ControlConnectionReady 交给面板，这里不再起第二条连接。
+            if (Volatile.Read(ref _startInFlight) == 1) return;
             // 控件路径：PTY 先起来，连接留给面板 Attach；这里不启输出泵，避免两个读者抢同一条流。
             _controlConnection ??= StartControlSession(shellOverride);
             return;
@@ -749,6 +763,75 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 非阻塞启动（UI 入口用）：控件模式下把「拉宿主 / 附着 PTY / ConPTY 拉起」整段放到后台线程，
+    /// 主线程只翻一个「Starting…」状态；连接就绪后经 <see cref="ControlConnectionReady"/> 交给面板。
+    /// 这样点「新建终端」不再把窗口主线程交给宿主握手（右侧面板不会跟着卡住）。
+    /// </summary>
+    public void EnsureStartedAsync(string? shellOverride = null)
+    {
+        if (Running) return;
+        if (!ControlRendering)
+        {
+            EnsureStarted(shellOverride);
+            return;
+        }
+        if (Interlocked.Exchange(ref _startInFlight, 1) == 1) return;
+        StatusText = "Starting terminal…";
+        var epoch = Volatile.Read(ref _startEpoch);
+        // 标题 / 选项都在 UI 线程取好：后台只做「拉宿主 + 附着」这段真耗时。
+        var title = ScreenTitle;
+        var clock = Stopwatch.StartNew();
+        _ = Task.Run(() =>
+        {
+            Services.TerminalHostPtyConnection? connection = null;
+            string? error = null;
+            try
+            {
+                connection = AttachControlSession(BuildStartOptions(shellOverride), title);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            _post(() => CompleteControlStart(connection, error, epoch, clock.Elapsed));
+        });
+    }
+
+    /// <summary>异步启动落地（UI 线程）：成功时把连接挂上并通知面板，失败只写状态。</summary>
+    private void CompleteControlStart(Services.TerminalHostPtyConnection? connection, string? error, int epoch,
+        TimeSpan elapsed)
+    {
+        Interlocked.Exchange(ref _startInFlight, 0);
+        if (epoch != Volatile.Read(ref _startEpoch))
+        {
+            // 页签已关 / 重启 / 分离：这条连接不该再挂到本页签上。
+            connection?.Dispose();
+            return;
+        }
+        if (connection is null)
+        {
+            StatusText = "Start failed: " + (error ?? "unknown");
+            return;
+        }
+        ApplyControlAttachment(connection);
+        _controlConnection = connection;
+        ControlStartMs = elapsed.TotalMilliseconds;
+        ControlConnectionReady?.Invoke();
+    }
+
+    /// <summary>面板取走已就绪的控件连接（取走后由面板 AttachConnection）。</summary>
+    public Services.TerminalHostPtyConnection? TryTakeControlConnection()
+    {
+        var connection = _controlConnection;
+        _controlConnection = null;
+        return connection;
+    }
+
+    /// <summary>控件模式启动请求是否在途（面板据此等 <see cref="ControlConnectionReady"/> 而不是同步起）。</summary>
+    public bool ControlStartPending => Volatile.Read(ref _startInFlight) == 1;
+
+
+    /// <summary>
     /// P4/A1 控件模式启动：从会话表取得宿主与一条控件读端；宿主不在时启动，已分离时复用并回放日志。
     /// 返回的连接由面板 <c>AttachConnection</c>；失败返回 null，原因写在 <see cref="StatusText"/>。
     /// </summary>
@@ -762,31 +845,45 @@ public partial class TerminalViewModel : ObservableObject
         }
         try
         {
-            var options = BuildStartOptions(shellOverride);
-            ControlMode = true;
-            Running = true;
-            StatusText = TrustNotice is null ? "Connected (ConPTY)" : "Restricted mode: fell back to the default shell";
-            OnPropertyChanged(nameof(ShellText));
-            OnPropertyChanged(nameof(TrustNotice));
-            if (_sessionId.Length > 0)
-            {
-                var lease = _sessions.Attach(_sessionId, ScreenTitle, _cwd, options);
-                _ptySession = lease.Session;
-                _detached = false;
-                // 独立宿主在首次启动时生成 nonce：重挂接沿用会话里那一个，OSC 133 标记才认得出。
-                if (_history is { } history && lease.Nonce is { Length: > 0 } nonce) history.Nonce = nonce;
-                return new Services.TerminalHostPtyConnection(lease.Session, lease.Reader, lease.Journal);
-            }
-            // 无会话 id（单测 / 直接构造）：退回「本机宿主 + 控件直读」的旧路径。
-            if (!_host.IsRunning) _host.StartForControl(options);
-            _ptySession = new LocalPtySession(_host);
-            return new Services.TerminalHostPtyConnection(_ptySession, _host.OutputStream ?? Stream.Null);
+            var connection = AttachControlSession(BuildStartOptions(shellOverride), ScreenTitle);
+            ApplyControlAttachment(connection);
+            return connection;
         }
         catch (Exception ex)
         {
             StatusText = "Start failed: " + ex.Message;
             return null;
         }
+    }
+
+    /// <summary>
+    /// 控件模式附着（不碰可观察状态，可在后台线程跑）：宿主不在时拉起，已分离时复用并回放日志。
+    /// 返回的连接由面板 <c>AttachConnection</c>；失败抛异常，原因由调用方写进状态。
+    /// </summary>
+    private Services.TerminalHostPtyConnection AttachControlSession(TerminalStartOptions options, string title)
+    {
+        if (_sessionId.Length > 0)
+        {
+            var lease = _sessions.Attach(_sessionId, title, _cwd, options);
+            // 独立宿主在首次启动时生成 nonce：重挂接沿用会话里那一个，OSC 133 标记才认得出。
+            if (_history is { } history && lease.Nonce is { Length: > 0 } nonce) history.Nonce = nonce;
+            return new Services.TerminalHostPtyConnection(lease.Session, lease.Reader, lease.Journal);
+        }
+        // 无会话 id（单测 / 直接构造）：退回「本机宿主 + 控件直读」的旧路径。
+        if (!_host.IsRunning) _host.StartForControl(options);
+        return new Services.TerminalHostPtyConnection(new LocalPtySession(_host), _host.OutputStream ?? Stream.Null);
+    }
+
+    /// <summary>控件模式连接就绪：在 UI 线程把会话 / 状态落到 VM 上。</summary>
+    private void ApplyControlAttachment(Services.TerminalHostPtyConnection connection)
+    {
+        _ptySession = connection.Session;
+        ControlMode = true;
+        Running = true;
+        StatusText = TrustNotice is null ? "Connected (ConPTY)" : "Restricted mode: fell back to the default shell";
+        OnPropertyChanged(nameof(ShellText));
+        OnPropertyChanged(nameof(TrustNotice));
+        _detached = false;
     }
 
     /// <summary>
@@ -997,6 +1094,8 @@ public partial class TerminalViewModel : ObservableObject
         ResetRenderCaches();
         Running = false;
         _controlConnection = null;
+        // 在途的异步启动作废：旧一代的结果不能落到重启后的页签上。
+        Interlocked.Increment(ref _startEpoch);
         if (ControlMode)
         {
             // 控件模式：屏幕缓冲在控件里，旧一代 conpty 退出后由面板重新 attach（§6.5 实施约束 2）。
@@ -1029,6 +1128,7 @@ public partial class TerminalViewModel : ObservableObject
         _ptySession = null;
         Running = false;
         _controlConnection = null;
+        Interlocked.Increment(ref _startEpoch);
         _hiddenTimer?.Stop();
         _hiddenDirty = false;
         StatusText = "Detached (the process keeps running; reopen to reconnect)";
@@ -1041,6 +1141,7 @@ public partial class TerminalViewModel : ObservableObject
         _ptySession = null;
         Running = false;
         _controlConnection = null;
+        Interlocked.Increment(ref _startEpoch);
         _hiddenTimer?.Stop();
         _hiddenDirty = false;
     }

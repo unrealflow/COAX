@@ -465,6 +465,49 @@ public partial class MainWindow
                 $"busyBeforeStop={busy} cancelRow={afterStop.CancelRow} busyAfter={afterStop.Busy}");
             SuperagentProbeInjection.Client.Block = false;
 
+            // ───────── SA4b：图片附件直接进模型 + 输入框 @图片路径只读预览 ─────────
+            var imagePath = Path.Combine(dir, "90-super-image.png");
+            await File.WriteAllBytesAsync(imagePath, Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="));
+            var imageToken = "@" + imagePath.Replace('\\', '/');
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "preview " + imageToken);
+            await Task.Delay(200);
+            var preview = await Dispatcher.UIThread.InvokeAsync(() => (
+                Count: vm.PathPreviews.Count, Pending: vm.PendingImages.Count, Text: vm.InputText));
+            var previewStrip = await Dispatcher.UIThread.InvokeAsync(() =>
+                FindNamed<ItemsControl>("ComposerPathPreviews") is { } strip &&
+                strip.IsEffectivelyVisible && strip.ItemCount > 0);
+            Check("SA4b/path-preview",
+                preview.Count == 1 && preview.Pending == 0 && preview.Text.Contains(imageToken) && previewStrip,
+                $"previews={preview.Count} pending={preview.Pending} stripVisible={previewStrip} text='{preview.Text}'");
+            await ShotAsync(dir, "90-super-path-preview");
+
+            await Dispatcher.UIThread.InvokeAsync(async () => await vm.AddImageAttachmentAsync(imagePath));
+            var attached = await Dispatcher.UIThread.InvokeAsync(() => (
+                Pending: vm.PendingImages.Count, Previews: vm.PathPreviews.Count));
+            var stripAfterAttach = await Dispatcher.UIThread.InvokeAsync(() =>
+                FindNamed<ItemsControl>("ComposerPathPreviews")?.IsEffectivelyVisible ?? false);
+            var assistantsBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+                superRuntime?.Rows.OfType<AssistantRow>().Count() ?? -1);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "probe-super-image");
+            await Dispatcher.UIThread.InvokeAsync(() => vm.SendCommand.Execute(null));
+            var imageReplied = await SuperagentProbeWaitAsync(() =>
+                _vm?.ChatSurface is { Busy: false } s &&
+                s.Rows.OfType<AssistantRow>().Count() > assistantsBefore, 30000);
+            var imageTurn = await Dispatcher.UIThread.InvokeAsync(() => (
+                Pending: vm.PendingImages.Count,
+                UserImages: superRuntime?.Rows.OfType<UserRow>()
+                    .LastOrDefault(u => u.Text == "probe-super-image")?.Images.Count ?? -1,
+                ClientImages: SuperagentProbeInjection.Client.LastUserImageCount));
+            Check("SA4b/image",
+                attached.Pending == 1 && attached.Previews == 0 && !stripAfterAttach && imageReplied &&
+                imageTurn.Pending == 0 && imageTurn.UserImages == 1 && imageTurn.ClientImages == 1,
+                $"attached={attached.Pending} previewsAfterAttach={attached.Previews} " +
+                $"stripAfterAttach={stripAfterAttach} replied={imageReplied} " +
+                $"pendingAfterSend={imageTurn.Pending} userImages={imageTurn.UserImages} " +
+                $"clientImages={imageTurn.ClientImages}");
+            await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "");
+
             // ───────── SA5：回报图标三态（短窗口观察窗） ─────────
             // 回到工作区会话表面：会话行图标只在工作区页签上显示。
             await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSessionTabCommand.Execute(tab));
@@ -487,7 +530,7 @@ public partial class MainWindow
                 MainWindowViewModel.SuperagentTouchInput(DateTimeOffset.UtcNow));
             var cancelled = await SuperagentProbeWaitAsync(() => SuperagentProbeGlyph(vm, localId) == "⊘", 8000);
             var cancelledTip = await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeTip(vm, localId));
-            Check("SA5/cancelled", cancelled && cancelledTip.Contains("已取消回报", StringComparison.Ordinal),
+            Check("SA5/cancelled", cancelled && cancelledTip.Contains("Report cancelled", StringComparison.Ordinal),
                 $"glyph='{await Dispatcher.UIThread.InvokeAsync(() => SuperagentProbeGlyph(vm, localId))}' " +
                 $"tip='{cancelledTip}'");
 

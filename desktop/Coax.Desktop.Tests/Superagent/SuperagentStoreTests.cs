@@ -130,6 +130,52 @@ public sealed class SuperagentStoreTests : IDisposable
     }
 
     [Fact]
+    public void Images_Round_Trip_And_Unreferenced_Files_Are_Pruned()
+    {
+        var store = new SuperagentStore(_root);
+        var bytes = new byte[] { 1, 2, 3, 4, 5 };
+        var saved = store.Images.Save(bytes, "image/png", 4, 2);
+
+        store.SaveSession([
+            new SuperagentTurn("看图", "收到", [], DateTimeOffset.UtcNow, Images: [saved]),
+        ]);
+
+        var loaded = Assert.Single(store.LoadTurns());
+        var image = Assert.Single(loaded.Images!);
+        Assert.Equal(saved.File, image.File);
+        Assert.Equal("image/png", image.MimeType);
+        Assert.Equal(bytes.LongLength, image.Bytes);
+        Assert.Equal(4, image.Width);
+        Assert.Equal(2, image.Height);
+        Assert.Equal(bytes, store.Images.Read(image));
+        Assert.True(File.Exists(store.Images.Resolve(image)));
+
+        // 新快照不再引用这张图：保存时从侧车目录清掉，旧回合正文照常保留。
+        store.SaveSession([new SuperagentTurn("纯文本", "ok", [], DateTimeOffset.UtcNow.AddMinutes(1))]);
+        Assert.False(File.Exists(store.Images.Resolve(image)));
+        Assert.Null(Assert.Single(store.LoadTurns()).Images);
+    }
+
+    [Fact]
+    public void TrimTurnImages_Drops_Oldest_Beyond_Retained_Budget()
+    {
+        var perImage = SuperagentStore.MaxRetainedImageBytes / 2 + 1;
+        var older = new SuperagentTurn("旧", "", [],
+            DateTimeOffset.UtcNow.AddMinutes(-2),
+            Images: [new SuperagentTurnImage("a.png", "image/png", perImage, 1, 1)]);
+        var newer = new SuperagentTurn("新", "", [],
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            Images: [new SuperagentTurnImage("b.png", "image/png", perImage, 1, 1)]);
+
+        var kept = SuperagentStore.TrimTurnImages([older, newer]);
+        Assert.Equal(2, kept.Count);
+        Assert.Null(kept[0].Images);
+        Assert.NotNull(kept[1].Images);
+        // 旧回合本身保留，只丢图。
+        Assert.Equal("旧", kept[0].Prompt);
+    }
+
+    [Fact]
     public void Notified_Keys_Are_Deduplicated_Across_Instances()
     {
         var store = new SuperagentStore(_root);

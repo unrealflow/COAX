@@ -6,7 +6,7 @@ namespace Coax.Desktop.Services.Superagent;
 
 /// <summary>
 /// Super agent 的全局行为约定：<c>~/.chatacp/AGENT.md</c>（<c>CHATACP_HOME</c> 可重定向）。
-/// 装配 system 提示时追加在硬约束之后；文件缺失或读取失败按「没有全局约定」处理。
+/// 装配 system 提示时放在最高优先级，优先于内置提示；文件缺失或读取失败按「没有全局约定」处理。
 /// system 只在会话播种时发送，所以文件改动在「新会话」或换模型后生效。
 /// </summary>
 public static class SuperagentInstructions

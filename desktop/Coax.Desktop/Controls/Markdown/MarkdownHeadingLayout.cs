@@ -10,10 +10,10 @@ internal static class MarkdownHeadingLayout
     {
         MdHeading heading => heading.Level switch
         {
-            1 or 2 => (4, 2),
-            3 => (3, 2),
-            4 => (3, 1),
-            _ => (2, 1),
+            1 or 2 => (6, 3),
+            3 => (5, 3),
+            4 => (4, 2),
+            _ => (4, 2),
         },
         MdImage => (2, 2),
         _ => (0, 0),
@@ -21,10 +21,6 @@ internal static class MarkdownHeadingLayout
 
     internal static int ClampLevel(int level) => Math.Clamp(level, 1, 6);
 
-    internal static FontWeight HeadingWeight(int level) => level switch
-    {
-        1 or 2 or 3 or 4 => FontWeight.SemiBold,
-        5 => FontWeight.Medium,
-        _ => FontWeight.Normal,
-    };
+    /// <summary>参考端所有标题同为 600，层级靠字号。</summary>
+    internal static FontWeight HeadingWeight(int level) => FontWeight.SemiBold;
 }

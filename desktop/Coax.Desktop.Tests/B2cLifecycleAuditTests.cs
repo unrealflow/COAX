@@ -49,19 +49,24 @@ public sealed class B2cLifecycleAuditTests
         var getResult = new Regex(@"\.GetAwaiter\(\)\.GetResult\(\)", RegexOptions.Compiled);
         var taskWait = new Regex(@"(?<!Monitor)\.Wait\(", RegexOptions.Compiled);
         var waitAll = new Regex(@"Task\.Wait(All|Any)\(", RegexOptions.Compiled);
-        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // 白名单按「文件 + 行内容片段」登记：行号随无关改动位移，内容片段只在同步等待本身被改写时失配。
+        var allowed = new (string File, string Snippet)[]
         {
-            "desktop/Coax.Desktop/Services/PtyHostServer.cs:52",
-            "desktop/Coax.Desktop/Services/CoaxCli.cs:233",
-            "desktop/Coax.Desktop/Views/MainWindow.Evidence.cs:2773",
+            ("desktop/Coax.Desktop/Services/PtyHostServer.cs",
+                "AcceptLoopAsync(pipeName, cts.Token).GetAwaiter().GetResult()"),
+            ("desktop/Coax.Desktop/Services/CoaxCli.cs",
+                "response.Content.ReadAsStringAsync().GetAwaiter().GetResult()"),
+            ("desktop/Coax.Desktop/Views/MainWindow.Evidence.cs",
+                "qpReady.Wait(TimeSpan.FromSeconds(20))"),
             // 退出期有界等待：Dispose 取消延后清理后最多等 2 s，超时留给进程回收。
-            "desktop/Coax.Desktop/Services/TurnHistoryService.cs:222",
-            "desktop/Coax.Desktop/Services/PtyHostClient.cs:376",
-            "desktop/Coax.Desktop/Services/CoaxCli.cs:234",
-            "desktop/Coax.Desktop/Services/CoaxCli.cs:235",
-            "desktop/Coax.AcpHost/Program.cs:72",
+            ("desktop/Coax.Desktop/Services/TurnHistoryService.cs",
+                "task.Wait(TimeSpan.FromSeconds(2))"),
+            ("desktop/Coax.Desktop/Services/PtyHostClient.cs",
+                "public bool WaitForExit(int milliseconds) => _exit.Wait(Math.Max(0, milliseconds))"),
+            ("desktop/Coax.AcpHost/Program.cs",
+                "accept.GetAwaiter().GetResult()"),
         };
-        var hits = new List<string>();
+        var hits = new List<(string File, int Line, string Code)>();
         foreach (var baseDir in roots)
         {
             if (!Directory.Exists(baseDir)) continue;
@@ -76,11 +81,16 @@ public sealed class B2cLifecycleAuditTests
                 {
                     var code = StripComment(lines[i]);
                     if (!getResult.IsMatch(code) && !taskWait.IsMatch(code) && !waitAll.IsMatch(code)) continue;
-                    hits.Add($"{relative}:{i + 1}");
+                    hits.Add((relative, i + 1, code.Trim()));
                 }
             }
         }
-        var unexpected = hits.Where(hit => !allowed.Contains(hit)).ToList();
+        var unexpected = hits
+            .Where(hit => !allowed.Any(entry =>
+                string.Equals(entry.File, hit.File, StringComparison.OrdinalIgnoreCase)
+                && hit.Code.Contains(entry.Snippet, StringComparison.OrdinalIgnoreCase)))
+            .Select(hit => $"{hit.File}:{hit.Line}")
+            .ToList();
         Assert.True(unexpected.Count == 0, "仍有未登记的同步等待：\n" + string.Join("\n", unexpected));
     }
 

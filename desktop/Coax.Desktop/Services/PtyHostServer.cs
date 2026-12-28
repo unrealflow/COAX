@@ -128,7 +128,6 @@ public static class PtyHostServer
                                     $"{parkedAt.ToUnixTimeMilliseconds()} {PtyHostProtocol.B64(title)} " +
                                     $"{PtyHostProtocol.B64(cwd)}");
                 }
-                WriteLine(pipe, PtyFrame.End.ToString());
                 break;
             }
             case PtyControl.Kill:
@@ -163,9 +162,6 @@ public static class PtyHostServer
                     hosted.Fanout.Detach();
                 }
                 WriteLine(pipe, "OK");
-                // 显式清空（取证运行退出清理）：没有会话了就让宿主直接退出，
-                // 不再拖到 30 分钟空闲超时，否则探针的 -Wait 会被子进程树卡住。
-                try { _runCts?.Cancel(); } catch (ObjectDisposedException) { /* 正在退出 */ }
                 break;
             }
             case PtyControl.Tail:
@@ -183,6 +179,15 @@ public static class PtyHostServer
             default:
                 WriteLine(pipe, PtyFrame.Error + " unknown " + verb);
                 break;
+        }
+        // 应答统一以终止行结束：客户端按 "." 判断应答完整（只写一行内容再关流会被当成断流）。
+        WriteLine(pipe, PtyFrame.End.ToString());
+        // 显式清空（取证运行退出清理）：没有会话了就让宿主直接退出，
+        // 不再拖到 30 分钟空闲超时，否则探针的 -Wait 会被子进程树卡住。
+        // 放在终止行之后：先让客户端拿到完整应答，再收掉宿主。
+        if (verb == PtyControl.KillAll)
+        {
+            try { _runCts?.Cancel(); } catch (ObjectDisposedException) { /* 正在退出 */ }
         }
     }
 

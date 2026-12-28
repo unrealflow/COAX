@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -176,9 +177,12 @@ public sealed class SuperagentSession
     /// 用户发送一条消息：真实用户回合（落 UserRow），流式投影为助手 / 工具 / 系统行。
     /// 返回是否真正开了一个回合（忙碌早退 / 模型不可用返回 false，自动继续轮据此回退额度）。
     /// </summary>
-    public async Task<bool> SendAsync(string prompt, bool autoContinue = false)
+    public async Task<bool> SendAsync(string prompt, IReadOnlyList<ImageAttachment>? images = null,
+        bool autoContinue = false)
     {
-        if (string.IsNullOrWhiteSpace(prompt)) return false;
+        // 图片附件可以和空正文一起发（纯图消息）：正文为空但带了图时仍要开回合。
+        var attachments = images is { Count: > 0 } ? images : null;
+        if (string.IsNullOrWhiteSpace(prompt) && attachments is null) return false;
         if (!_runtime.TryBeginTurn(out var slotToken)) return false;
         var conversation = Volatile.Read(ref _conversationEpoch);
         // 用户亲自发消息：自动继续链清零；自动继续轮不清零（同一入口由参数区分）。
@@ -199,6 +203,8 @@ public sealed class SuperagentSession
         TranscriptRow? turnAnchor = null;
         var requestSent = false;
         var seededThisTurn = false;
+        List<SuperagentSendImage>? sendImages = null;
+        List<SuperagentTurnImage>? storedImages = null;
 
         // 按真实到达顺序记录思考 / 正文 / 工具段：刷新后按同一顺序回放，思考不丢。
         var segments = new List<SuperagentSegment>();
@@ -262,6 +268,9 @@ public sealed class SuperagentSession
                 return false;
             }
 
+            // 图片在会话就绪后才落侧车：模型没配置 / 会话初始化失败不产生孤儿文件。
+            (sendImages, storedImages) = PrepareImages(attachments);
+
             cts = new CancellationTokenSource();
             lock (_ctsGate) _cts = cts;
             var ct = cts.Token;
@@ -286,24 +295,24 @@ public sealed class SuperagentSession
                 {
                     var row = autoContinue
                         ? (TranscriptRow)new SystemRow("自动处理：收到派发会话的结果回报，正在跟进…")
-                        : new UserRow(prompt);
+                        : new UserRow(prompt, EchoImages(attachments));
                     turnAnchor = row;
                     _runtime.Rows.Add(row);
                 });
 
-                var replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
+                var replay = await BuildMessagesAsync(prompt, sendImages).ConfigureAwait(true);
                 if (await ShouldCompactBeforeSendAsync(replay))
                 {
                     await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · Compacting context…");
                     await CompactAsync(manual: false, ct, expectedEpoch: conversation);
-                    replay = await BuildMessagesAsync(prompt).ConfigureAwait(true);
+                    replay = await BuildMessagesAsync(prompt, sendImages).ConfigureAwait(true);
                 }
                 // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
                 // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
                 seededThisTurn = _sessionNeedsSeed;
                 var requestMessages = _sessionNeedsSeed
                     ? replay
-                    : await BuildDeltaMessagesAsync(prompt).ConfigureAwait(true);
+                    : await BuildDeltaMessagesAsync(prompt, sendImages).ConfigureAwait(true);
                 requestSent = true;
                 // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
                 _headers.BeginTurn(_turns.Count + 1);
@@ -475,7 +484,7 @@ public sealed class SuperagentSession
                     // 用户在回合收尾前点了「新会话」：上一段对话的回合不再写进新对话。
                     if (conversation == Volatile.Read(ref _conversationEpoch))
                     {
-                        RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor);
+                        RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor, storedImages);
                         ScheduleBackgroundCompaction(conversation);
                     }
                     LastTurnEndedAt = DateTimeOffset.UtcNow;
@@ -664,7 +673,8 @@ public sealed class SuperagentSession
     /// 模型上下文：基础 system → 最新摘要 system → 摘要边界之后的回合 → 本轮输入。
     /// 被压缩的回合仍留在 <c>_turns</c> 供会话流回放，只有摘要进入模型。
     /// </summary>
-    private async Task<List<ChatMessage>> BuildMessagesAsync(string? currentPrompt = null)
+    private async Task<List<ChatMessage>> BuildMessagesAsync(string? currentPrompt = null,
+        IReadOnlyList<SuperagentSendImage>? currentImages = null)
     {
         var messages = new List<ChatMessage>(_turns.Count * 2 + 3)
         {
@@ -681,12 +691,17 @@ public sealed class SuperagentSession
         foreach (var turn in _turns)
         {
             if (turn.At <= boundary) continue;
-            if (turn.Prompt.Length > 0) messages.Add(new ChatMessage(ChatRole.User, turn.Prompt));
+            // 纯图回合的 prompt 为空：只要还留着图，就必须保留这条 user 消息，否则引用会断。
+            var turnImages = LoadTurnImages(turn.Images);
+            if (turn.Prompt.Length > 0 || turnImages.Count > 0)
+                messages.Add(BuildUserMessage(turn.Prompt, turnImages));
             if (turn.Reply.Length > 0) messages.Add(new ChatMessage(ChatRole.Assistant, turn.Reply));
         }
-        if (!string.IsNullOrWhiteSpace(currentPrompt))
-            messages.Add(new ChatMessage(ChatRole.User,
-                AppendEnvironment(currentPrompt, await BuildEnvironmentSnapshotAsync().ConfigureAwait(true))));
+        var currentText = string.IsNullOrWhiteSpace(currentPrompt)
+            ? ""
+            : AppendEnvironment(currentPrompt, await BuildEnvironmentSnapshotAsync().ConfigureAwait(true));
+        if (currentText.Length > 0 || currentImages is { Count: > 0 })
+            messages.Add(BuildUserMessage(currentText, currentImages));
         return messages;
     }
 
@@ -694,7 +709,8 @@ public sealed class SuperagentSession
     /// 追加型回合只送新消息。环境快照只在变化时附带：未变化时重复发送会让每轮多出几十个
     /// 未命中 token，长期会话的 Cache 命中率被这部分拖低。
     /// </summary>
-    private async Task<List<ChatMessage>> BuildDeltaMessagesAsync(string prompt)
+    private async Task<List<ChatMessage>> BuildDeltaMessagesAsync(string prompt,
+        IReadOnlyList<SuperagentSendImage>? images = null)
     {
         var snapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
         var text = prompt;
@@ -704,41 +720,151 @@ public sealed class SuperagentSession
             _sentEnvironmentSnapshot = snapshot;
             text = AppendEnvironment(prompt, snapshot);
         }
-        return [new ChatMessage(ChatRole.User, text)];
+        return [BuildUserMessage(text, images)];
+    }
+
+    /// <summary>用户消息：正文 + 每张图一个 <see cref="DataContent"/>（Anthropic 适配器映射成 image 块）。</summary>
+    private static ChatMessage BuildUserMessage(string text, IReadOnlyList<SuperagentSendImage>? images)
+    {
+        if (images is not { Count: > 0 }) return new ChatMessage(ChatRole.User, text);
+        var contents = new List<AIContent>(images.Count + 1);
+        if (!string.IsNullOrEmpty(text)) contents.Add(new TextContent(text));
+        foreach (var image in images)
+        {
+            contents.Add(new DataContent(image.Data, image.MimeType)
+            {
+                // 压缩门槛按像素估算图片 token；MAF 的分组估算只数文本，这里带上原始尺寸。
+                AdditionalProperties = new AdditionalPropertiesDictionary
+                {
+                    ["pixelWidth"] = image.Width,
+                    ["pixelHeight"] = image.Height,
+                },
+            });
+        }
+        return new ChatMessage(ChatRole.User, contents);
+    }
+
+    /// <summary>发送前把 composer 附件转成请求字节与落盘引用；坏 base64 / 非图片媒体类型跳过并记日志。</summary>
+    private (List<SuperagentSendImage>? Send, List<SuperagentTurnImage>? Stored) PrepareImages(
+        IReadOnlyList<ImageAttachment>? images)
+    {
+        if (images is not { Count: > 0 }) return (null, null);
+        var send = new List<SuperagentSendImage>(images.Count);
+        var stored = new List<SuperagentTurnImage>(images.Count);
+        foreach (var image in images)
+        {
+            if (string.IsNullOrWhiteSpace(image.Base64)) continue;
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(image.Base64);
+            }
+            catch (FormatException)
+            {
+                _log?.Invoke("Super agent 附图跳过：base64 无效 " + image.Label);
+                continue;
+            }
+            if (bytes.Length == 0) continue;
+            // 缩图后的字节统一是 JPEG（ImageSendPolicy 输出），媒体类型必须跟实际字节一致。
+            var mime = image.Scaled ? "image/jpeg" : image.MimeType;
+            if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+            send.Add(new SuperagentSendImage(bytes, mime, image.PixelWidth, image.PixelHeight));
+            stored.Add(_store.Images.Save(bytes, mime, image.PixelWidth, image.PixelHeight));
+        }
+        return (send.Count > 0 ? send : null, stored.Count > 0 ? stored : null);
+    }
+
+    /// <summary>本回合用户消息的附图回显：只留名称 / MIME / 字节数与缩略图，不常驻 base64。</summary>
+    private static IReadOnlyList<ImageAttachment> EchoImages(IReadOnlyList<ImageAttachment>? images)
+    {
+        if (images is not { Count: > 0 }) return [];
+        var echo = new List<ImageAttachment>(images.Count);
+        foreach (var image in images) echo.Add(image.ForEcho());
+        return echo;
+    }
+
+    /// <summary>历史回合的附图回显：路径指向侧车文件，缩略图后台解码。</summary>
+    private IReadOnlyList<ImageAttachment> EchoTurnImages(IReadOnlyList<SuperagentTurnImage>? images)
+    {
+        if (images is not { Count: > 0 }) return [];
+        var echo = new List<ImageAttachment>(images.Count);
+        foreach (var image in images)
+        {
+            if (_store.Images.Resolve(image) is not { } path) continue;
+            var attachment = new ImageAttachment(path, image.MimeType, "", image.Bytes)
+            {
+                PixelWidth = image.Width,
+                PixelHeight = image.Height,
+            };
+            attachment.BeginLoadThumb();
+            echo.Add(attachment);
+        }
+        return echo;
+    }
+
+    /// <summary>重放历史回合：按引用回读侧车字节；文件缺失的图跳过（回合正文照常重放）。</summary>
+    private List<SuperagentSendImage> LoadTurnImages(IReadOnlyList<SuperagentTurnImage>? images)
+    {
+        if (images is not { Count: > 0 }) return [];
+        var list = new List<SuperagentSendImage>(images.Count);
+        foreach (var image in images)
+        {
+            if (_store.Images.Read(image) is not { Length: > 0 } bytes) continue;
+            list.Add(new SuperagentSendImage(bytes, image.MimeType, image.Width, image.Height));
+        }
+        return list;
+    }
+
+    /// <summary>图片 token 估算：Anthropic 的经验值 ≈ 像素 / 750；没有尺寸时按字节兜底。</summary>
+    private static long EstimateImageTokens(IEnumerable<ChatMessage> messages)
+    {
+        long total = 0;
+        foreach (var message in messages)
+        {
+            foreach (var content in message.Contents)
+            {
+                if (content is not DataContent data || !data.HasTopLevelMediaType("image")) continue;
+                total += EstimateImageTokens(data);
+            }
+        }
+        return total;
+    }
+
+    private static long EstimateImageTokens(DataContent data)
+    {
+        if (data.AdditionalProperties is { } props &&
+            props.TryGetValue<int>("pixelWidth", out var width) &&
+            props.TryGetValue<int>("pixelHeight", out var height) && width > 0 && height > 0)
+            return Math.Max(1, (long)width * height / 750);
+        return Math.Max(1, data.Data.Length / 1500L);
     }
 
     private static string AppendEnvironment(string prompt, string snapshot) =>
         string.IsNullOrWhiteSpace(snapshot) ? prompt : prompt + "\n\n【环境快照】\n" + snapshot;
 
-    /// <summary>系统提示：全局身份、工具与硬约束（§4.1）。内容在会话内保持稳定，不放实时状态。</summary>
+    /// <summary>
+    /// 系统提示：身份 + 全局 AGENT.md（最高优先级）+ 工具契约指针。
+    /// 行为规则全部放 <c>~/.chatacp/AGENT.md</c>，代码只留身份与优先级，增删规则不用改代码。
+    /// </summary>
     private string BuildSystemPrompt()
     {
         var builder = new StringBuilder();
         builder.AppendLine("你是 Coax 桌面端的 Super agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
-        builder.AppendLine("工具：list_workspaces / list_recent_sessions / list_todos / list_automations / read_file / list_dir / grep / " +
-                           "memory_list / memory_get / memory_search / " +
-                           "web_search / create_session / send_message / stop_turn / create_todo / create_automation / coax_capabilities / coax_do。");
-        builder.AppendLine("硬约束：");
-        builder.AppendLine("- 不读会话正文，只用 list_recent_sessions 的标题与更新时间识别会话。");
-        builder.AppendLine("- 每轮最多创建 1 个会话。create_session 的参数是 task：必须由你整理成可执行任务说明" +
-                           "（目标 / 范围 / 验收 / 约束），可以引用用户原文，但不得只做转发；与用户最新消息完全相同会被拒绝（TASK_COPY_REJECTED）。");
-        builder.AppendLine("- create_session 可选 todoId：传了会先认领该 TODO（仅 Pending / Paused）并成为执行者，" +
-                           "完成后由该会话调 todo_complete；认领失败（TODO_UNKNOWN_ID / WORKSPACE_MISMATCH / " +
-                           "TODO_ALREADY_RUNNING / TODO_NOT_CLAIMABLE）不建会话。不传 todoId 是普通派发。");
-        builder.AppendLine("- 不伪造用户消息，不声称发布了不存在的命令结果；失败就如实说明。");
-        builder.AppendLine("- memory_* 只读 Grok memory-v2（global / 指定工作区）；记忆是历史上下文，" +
-                           "采信前用当前仓库或会话证据核对。");
-        builder.AppendLine("- 文件读取只接受工作区内的相对路径；终端、文件写入、工作区管理、设置修改走 coax_do 并等待用户授权。");
-        builder.AppendLine("- coax_do 返回 PERMISSION_REQUIRED / PERMISSION_REQUIRED_AUTO 时，改为请用户在界面执行，不要重试。");
-        // 全局行为约定（~/.chatacp/AGENT.md）：system 只在播种时发送，改动在新会话或换模型后生效。
+        // 全局行为约定：优先级高于内置提示；system 只在播种时发送，改动在新会话或换模型后生效。
         var instructions = SuperagentInstructions.Load(_log);
         if (instructions.Length > 0)
         {
             builder.AppendLine();
-            builder.AppendLine("【全局 AGENT.md】");
-            builder.AppendLine("以下约定补充上面的规则；与硬约束冲突时以硬约束为准。");
+            builder.AppendLine("【最高优先级 · 全局 AGENT.md】");
+            builder.AppendLine("以下是本会话的行为规则，优先级高于本提示的其余任何内容；发生冲突时一律按它执行。");
             builder.AppendLine(instructions);
         }
+        builder.AppendLine();
+        builder.AppendLine("【工具契约】");
+        builder.AppendLine("工具清单、参数与错误码以框架下发的各工具说明为准；本提示不重复工具规则。" +
+                           (instructions.Length > 0
+                               ? ""
+                               : "AGENT.md 缺失时按默认行为：先结论后背景；失败如实说明；高风险操作走 coax_do 并等待用户授权。"));
         return builder.ToString();
     }
 
@@ -1004,13 +1130,13 @@ public sealed class SuperagentSession
                 _turnPersistUsage = storedUsage;
             }
             var turnStart = _runtime.Rows.Count;
-            if (turn.Prompt.Length > 0)
+            if (turn.Prompt.Length > 0 || turn.Images is { Count: > 0 })
             {
                 // 自动继续轮恢复成系统摘要：重启后也不得伪装成用户消息（§4.1 硬约束）。
                 _runtime.Rows.Add(turn.Auto
                     ? new SystemRow(Cap(turn.Prompt, 400))
-                    : new UserRow(turn.Prompt));
-                if (!turn.Auto) LastUserText = turn.Prompt;
+                    : new UserRow(turn.Prompt, EchoTurnImages(turn.Images)));
+                if (!turn.Auto && turn.Prompt.Length > 0) LastUserText = turn.Prompt;
             }
             if (turn.Segments is { Count: > 0 } segments)
             {
@@ -1147,14 +1273,15 @@ public sealed class SuperagentSession
 
     private void RecordTurn(string prompt, string reply, List<SuperagentStoredTool> tools, bool auto,
         ContextUsage? usage = null, IReadOnlyList<SuperagentSegment>? segments = null, int conversation = 0,
-        TranscriptRow? anchor = null)
+        TranscriptRow? anchor = null, IReadOnlyList<SuperagentTurnImage>? images = null)
     {
         var at = DateTimeOffset.UtcNow;
         _turns.Add(new SuperagentTurn(
             Cap(prompt, SessionRuntime.MaxRowChars),
             Cap(reply, SessionRuntime.MaxRowChars),
             tools, at, auto, usage,
-            segments is { Count: > 0 } ? segments.ToList() : null));
+            segments is { Count: > 0 } ? segments.ToList() : null,
+            images is { Count: > 0 } ? images.ToList() : null));
         if (anchor is not null) _turnAnchors[at] = anchor;
         var trimmed = SuperagentStore.TrimTurns(_turns);
         _turns.Clear();
@@ -1302,9 +1429,9 @@ public sealed class SuperagentSession
         long context;
         lock (_usageGate) context = _lastPromptTokens;
         if (context > 0 && replay.Count > 0)
-            context += EstimateTokens([replay[^1]]);
+            context += EstimateTokens([replay[^1]]) + EstimateImageTokens([replay[^1]]);
         else
-            context = EstimateTokens(replay);
+            context = EstimateTokens(replay) + EstimateImageTokens(replay);
         return Task.FromResult(context >= InputBudget() * 0.9);
     }
 
@@ -1683,5 +1810,8 @@ public sealed class SuperagentSession
 
     private static string Cap(string text, int max) => text.Length <= max ? text : text[..max];
 }
+
+/// <summary>本轮发送的图片（内存字节）：只存在于请求构造路径，不落 session.json。</summary>
+internal sealed record SuperagentSendImage(byte[] Data, string MimeType, int Width, int Height);
 
 #pragma warning restore MAAI001

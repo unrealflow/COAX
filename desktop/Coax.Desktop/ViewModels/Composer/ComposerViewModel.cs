@@ -94,6 +94,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         _host.NotifyCanSendChanged();
         RefreshSlashCommands();
         RefreshMentions(value);
+        RefreshPathPreviews(value);
     }
 
     /// <summary>当前会话的模型文案（不再落窗口字段：模型元信息以会话为准）。</summary>
@@ -128,6 +129,7 @@ public sealed partial class ComposerViewModel : ObservableObject
         OnPropertyChanged(nameof(PendingImages));
         OnPropertyChanged(nameof(HasPendingImages));
         OnPropertyChanged(nameof(ImageCountText));
+        RefreshPathPreviews(InputText);
     }
 
     public void SaveTo(WorkspaceState s)
@@ -668,6 +670,17 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     public string ImageCountText => PendingImages.Count == 0 ? "" : $"{(PendingImages.Count == 1 ? "1 image" : PendingImages.Count + " images")}";
 
+    /// <summary>
+    /// 输入文本里 <c>@图片路径</c> 的只读预览：与待发附件分开，发送内容仍是路径文本。
+    /// 文本里删掉路径即消失；点缩略图走与附件相同的灯箱。
+    /// </summary>
+    public ObservableCollection<ImageAttachment> PathPreviews { get; } = [];
+
+    public bool HasPathPreviews => PathPreviews.Count > 0;
+
+    private readonly Dictionary<string, ImageAttachment?> _pathPreviewCache = new(StringComparer.OrdinalIgnoreCase);
+    private string _pathPreviewKey = "";
+
     /// <summary>命令行/取证口：直接把图片加进待发送队列（不等读盘完成，队列在后台线程补齐）。</summary>
     public void AddImageAttachment(string path) => _ = AddImageAttachmentAsync(path);
 
@@ -716,6 +729,7 @@ public sealed partial class ComposerViewModel : ObservableObject
             target.Add(attachment);
             attachment.BeginLoadThumb();
             if (!ReferenceEquals(target, PendingImages)) return;
+            RefreshPathPreviews(InputText);
             OnPropertyChanged(nameof(HasPendingImages));
             OnPropertyChanged(nameof(ImageCountText));
             OnPropertyChanged(nameof(CanSend));
@@ -790,6 +804,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (image is null) return;
         PendingImages.Remove(image);
+        RefreshPathPreviews(InputText);
         OnPropertyChanged(nameof(HasPendingImages));
         OnPropertyChanged(nameof(ImageCountText));
         OnPropertyChanged(nameof(CanSend));
@@ -800,10 +815,93 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (PendingImages.Count == 0) return;
         PendingImages.Clear();
+        RefreshPathPreviews(InputText);
         OnPropertyChanged(nameof(HasPendingImages));
         OnPropertyChanged(nameof(ImageCountText));
         OnPropertyChanged(nameof(CanSend));
         _host.NotifyCanSendChanged();
+    }
+
+    /// <summary>
+    /// 按输入文本里的 <c>@图片路径</c> 重建只读预览。缓存按绝对路径复用 <see cref="ImageAttachment"/>（缩略图
+    /// 只解码一次）；已作为待发附件的同一路径不重复出 chip。发送内容不经过这里。
+    /// </summary>
+    private void RefreshPathPreviews(string? text)
+    {
+        var tokens = ImagePathTokens(text);
+        var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var image in PendingImages)
+            if (!string.IsNullOrEmpty(image.FilePath)) pending.Add(image.FilePath);
+        // 附件增删 / 切工作区也要重建：同一段文本在「已附加 / 已移除」或不同 Cwd 下解析结果不同。
+        var key = _host.Cwd + "\u0002" + string.Join('\n', tokens) + "\u0001" +
+                  string.Join('\n', pending.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+        if (string.Equals(key, _pathPreviewKey, StringComparison.Ordinal)) return;
+        _pathPreviewKey = key;
+        PathPreviews.Clear();
+        foreach (var token in tokens)
+        {
+            if (PathPreviews.Count >= MaxImages) break;
+            // 已作为附件排队的同一路径不再出预览 chip；附件移除后 key 变化会重新走这里。
+            if (pending.Contains(token)) continue;
+            if (!_pathPreviewCache.TryGetValue(token, out var preview))
+            {
+                preview = BuildPathPreview(token);
+                _pathPreviewCache[token] = preview;
+            }
+            if (preview is not null && !PathPreviews.Contains(preview)) PathPreviews.Add(preview);
+        }
+        OnPropertyChanged(nameof(HasPathPreviews));
+    }
+
+    /// <summary>从输入文本提取 <c>@token</c> 并解析成存在的图片绝对路径（去重、保持出现顺序）。</summary>
+    private List<string> ImagePathTokens(string? text)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrEmpty(text) || text.IndexOf('@') < 0) return list;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '@') continue;
+            // 只认行首 / 空白 / 左括号之后的 @，避免邮箱等正文被当成路径。
+            if (i > 0 && !char.IsWhiteSpace(text[i - 1]) && text[i - 1] != '(') continue;
+            var start = i + 1;
+            var end = start;
+            while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
+            if (end == start) continue;
+            var token = text[start..end].TrimEnd('"', '\'', ')', ']', '}', ',', ';', '.');
+            if (token.Length > 2 && ResolvePreviewPath(token) is { } full &&
+                !list.Contains(full, StringComparer.OrdinalIgnoreCase))
+                list.Add(full);
+            i = end;
+        }
+        return list;
+    }
+
+    private string? ResolvePreviewPath(string token)
+    {
+        try
+        {
+            var raw = token.Replace('/', Path.DirectorySeparatorChar);
+            var full = Path.GetFullPath(Path.IsPathRooted(raw) ? raw : Path.Combine(_host.Cwd, raw));
+            if (ImageMimeOf(full) is null) return null;
+            var info = new FileInfo(full);
+            if (!info.Exists || info.Length > SessionMemoryBudget.ImageFileBytes) return null;
+            return full;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static ImageAttachment? BuildPathPreview(string full)
+    {
+        var mime = ImageMimeOf(full);
+        if (mime is null) return null;
+        var info = new FileInfo(full);
+        if (!info.Exists || info.Length > SessionMemoryBudget.ImageFileBytes) return null;
+        var preview = new ImageAttachment(full, mime, "", info.Length);
+        preview.BeginLoadThumb();
+        return preview;
     }
 
     /// <summary>

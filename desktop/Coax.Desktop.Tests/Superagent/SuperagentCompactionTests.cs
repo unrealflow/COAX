@@ -124,7 +124,7 @@ public sealed class SuperagentCompactionTests : IDisposable
         var host = new FakeSuperagentToolHost(_workspace);
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var restarted = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [Model], clientFactory: _ => _client);
+            catalog: () => [ModelLarge], clientFactory: _ => _client);
 
         Assert.Contains(runtime.Rows, row => row is CompactionRow { Pending: false });
         _client.Requests.Clear();

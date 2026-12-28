@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -104,9 +105,13 @@ internal sealed class SuperagentProbeChatClient : IChatClient
     /// <summary>首轮回复前的延迟：让探针能观察到忙碌态再收到助手行。</summary>
     public int DelayMs { get; set; } = 600;
 
+    /// <summary>最近一次请求里最后一条 user 消息的图片块数量（探针断言多模态直传）。</summary>
+    public int LastUserImageCount { get; private set; }
+
     public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
         ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
+        LastUserImageCount = CountImages(messages);
         if (Block) await Task.Delay(Timeout.Infinite, cancellationToken);
         else await Task.Delay(DelayMs, cancellationToken);
         return new ChatResponse(new ChatMessage(ChatRole.Assistant, ProbeReply));
@@ -116,12 +121,20 @@ internal sealed class SuperagentProbeChatClient : IChatClient
         IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        LastUserImageCount = CountImages(messages);
         if (Block) await Task.Delay(Timeout.Infinite, cancellationToken);
         else await Task.Delay(DelayMs / 2, cancellationToken);
         // 先交付一段思考，停顿后再给正文：真实宿主可观察到回合中途的思考行。
         yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent(ProbeThought)]);
         if (!Block) await Task.Delay(DelayMs / 2, cancellationToken);
         yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent(ProbeReply)]);
+    }
+
+    private static int CountImages(IEnumerable<ChatMessage> messages)
+    {
+        var last = messages.LastOrDefault(message => message.Role == ChatRole.User);
+        return last?.Contents.OfType<DataContent>()
+                   .Count(content => content.HasTopLevelMediaType("image")) ?? 0;
     }
 
     public const string ProbeThought = "探针思考：先确认工作区状态。";

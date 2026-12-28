@@ -181,12 +181,14 @@ public sealed class SuperagentTools
             AIFunctionFactory.Create(CreateSessionAsync, "create_session",
                 "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
                 "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
+                "task 必须保留用户要求的完整交付与范围，不得降级为最小切片或 MVP。" +
                 "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete；" +
                 "不传则是普通派发。"),
             AIFunctionFactory.Create(SendMessageAsync, "send_message", "向已打开的会话追加一条用户消息并发送。"),
             AIFunctionFactory.Create(StopTurnAsync, "stop_turn", "停止会话正在进行的回合（等价 Chat 停止按钮）。"),
             AIFunctionFactory.Create(CreateTodoAsync, "create_todo",
                 "新建一条工作区 TODO（origin=agent，默认 Pending，order 追加末尾）。title 与 body 至少一项；" +
+                "title / body / acceptance 必须保留用户要求的完整交付与范围，不得改写成最小切片、MVP 或分期缩水版。" +
                 "checksJson 是 JSON 数组，元素 {kind:\"command\",command,expectExit?} 或 " +
                 "{kind:\"fileContains\",path,pattern,expect?:\"present\"|\"absent\"}。"),
             AIFunctionFactory.Create(CreateAutomationAsync, "create_automation",

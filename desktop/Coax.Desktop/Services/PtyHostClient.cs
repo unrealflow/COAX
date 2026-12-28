@@ -146,14 +146,17 @@ public sealed class PtyHostClient
         catch (Exception) { return null; }
     }
 
-    /// <summary>读控制应答直到 "." 终止行；超时 / 超长 / 断流都返回 null（T-05）。</summary>
+    /// <summary>
+    /// 读控制应答直到 "." 终止行。超时 / 超长返回 null（T-05）；对端不写终止行直接关流时，
+    /// 已读到的内容按完整应答返回（旧构建的宿主以断流结束应答，不能因此判成握手失败）。
+    /// </summary>
     internal static string? ReadControlReply(Stream pipe, int timeoutMs)
     {
         var sb = new StringBuilder();
         while (true)
         {
-            var line = ReadLineBounded(pipe, MaxLineChars, timeoutMs);
-            if (line is null) return null;
+            var line = ReadLineBounded(pipe, MaxLineChars, timeoutMs, out var eof);
+            if (line is null) return eof && sb.Length > 0 ? sb.ToString() : null;
             if (line == ".") return sb.ToString();
             sb.Append(line).Append('\n');
         }
@@ -177,8 +180,12 @@ public sealed class PtyHostClient
     }
 
     /// <summary>带超时与单行上限的行读取（客户端控制命令 / 附着握手用，T-05）。</summary>
-    internal static string? ReadLineBounded(Stream stream, int maxChars, int timeoutMs)
+    internal static string? ReadLineBounded(Stream stream, int maxChars, int timeoutMs) =>
+        ReadLineBounded(stream, maxChars, timeoutMs, out _);
+
+    internal static string? ReadLineBounded(Stream stream, int maxChars, int timeoutMs, out bool eof)
     {
+        eof = false;
         var sb = new StringBuilder(64);
         var one = new byte[1];
         while (true)
@@ -189,7 +196,11 @@ public sealed class PtyHostClient
                 RecordHostFault(fault ?? "read-fault");
                 return null;
             }
-            if (n == 0) return sb.Length == 0 ? null : sb.ToString();
+            if (n == 0)
+            {
+                eof = true;
+                return sb.Length == 0 ? null : sb.ToString();
+            }
             var value = one[0];
             if (value == '\n') return sb.ToString();
             if (value == '\r') continue;

@@ -373,7 +373,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     }
 
     /// <summary>Super 发送入口：真实用户回合，由 <see cref="SuperagentSession"/> 消费。返回是否开了回合。</summary>
-    private async Task<bool> SendSuperagentAsync(string text)
+    private async Task<bool> SendSuperagentAsync(string text, IReadOnlyList<ImageAttachment>? images = null)
     {
         if (_superSession is not { } session) return false;
         if (!session.Available)
@@ -381,15 +381,12 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             ShowToast("Super agent model is not configured: check the model and key in ~/.grok/config.toml or .dsh/settings.yaml");
             return false;
         }
-        if (Composer.HasPendingImages)
-        {
-            Composer.ClearPendingImages();
-            ShowToast("Super sessions do not support images yet; pending images were ignored");
-        }
+        // 附件与工作区会话同一口径：图片进 Super 的多模态 message（Anthropic image 块），发送后清空待发队列。
+        if (Composer.HasPendingImages) Composer.ClearPendingImages();
         InputText = "";
         if (_superRuntime is { } runtime) runtime.DraftText = "";
         // 用户亲自发消息的清零由 SuperagentSession 在开回合时回调 _superAutoContinue（见 EnsureSuperRuntime）。
-        return await session.SendAsync(text).ConfigureAwait(true);
+        return await session.SendAsync(text, images).ConfigureAwait(true);
     }
 
     /// <summary>Super 模型菜单的数据源：目录项映射成 ACP 模型条目（只用于显示名与选中回读）。</summary>
@@ -538,17 +535,20 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             claimedTodo = item;
         }
 
-        if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(path).ConfigureAwait(true) is null)
+        // 目标工作区按需建驻留状态（运行时由建会话时的 EnsureServicesStarted 一并建）；不切当前视图。
+        if (!string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase))
+            WorkspaceLauncher.Remember(path);
+        if (WorkspaceStateFor(path, create: true) is not { } state)
         {
             if (claimedTodo is not null) SuperagentBoundTodoLifecycle.Rollback(store, claimedTodo.Id);
             return new SuperagentSessionDispatch(null, "WORKSPACE_NOT_FOUND", "工作区不可进入：" + path);
         }
 
-        var state = _state;
         var title = TruncateTitle(task);
-        // 与用户点击工作区新建完全同一条路径：真实用户回合由 autoRunPrompt 发出（host.IsActive 已为 true）。
+        // 后台工作区不在前台：CreateAsync 的 autoRunPrompt 闸门（host.IsActive）不会放行，
+        // 因此建好会话后自己发首回合。
         var runtime = await SessionController.CreateAsync(SessionHost, state,
-            loadSessionId: null, title: title, autoRunPrompt: task,
+            loadSessionId: null, title: title,
             sessionControllers: _sessionControllers).ConfigureAwait(true);
         if (runtime is null)
         {
@@ -559,10 +559,18 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         }
 
         _superCreateSessionCount++;
+        try
+        {
+            await runtime.Controller!.SendAsync(task.Trim()).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            AddLog($"派发会话首回合发送失败（{runtime.LocalId}）：{ex.Message}", "superagent");
+        }
         if (claimedTodo is not null)
         {
             runtime.BoundTodoId = claimedTodo.Id;
-            // CreateAsync 返回时首回合已经结束：立刻按「回合结束」口径回收一次，条目不能停在 Running。
+            // 首回合已经结束：立刻按「回合结束」口径回收一次，条目不能停在 Running。
             // 后续 OnTurnEnded 看到 BoundTodoId=null 不再回收（幂等）。
             ReclaimBoundTodo(runtime);
         }
@@ -572,9 +580,12 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         // 派发会话跟踪：每个助手回合结束开 5 分钟观察窗（结果回报）。
         TrackDispatchedSession(state, runtime, title);
         if (_superRuntime is { } super && !super.Replaying)
+        {
+            var workspaceLabel = WorkspaceLauncher.DisplayName(path);
             super.Rows.Add(new SystemRow(claimedTodo is not null
-                ? $"Created: {WorkspaceName} · {created.Title} ({created.LocalId}, runs TODO {claimedTodo.ShortId})"
-                : $"Created: {WorkspaceName} · {created.Title} ({created.LocalId})"));
+                ? $"Created: {workspaceLabel} · {created.Title} ({created.LocalId}, runs TODO {claimedTodo.ShortId})"
+                : $"Created: {workspaceLabel} · {created.Title} ({created.LocalId})"));
+        }
         return new SuperagentSessionDispatch(created, null, null);
     }
 

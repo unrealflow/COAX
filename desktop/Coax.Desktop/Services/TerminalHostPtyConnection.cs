@@ -29,6 +29,9 @@ public sealed class TerminalHostPtyConnection : IPtyConnection
     /// <summary>读端（宿主泵线程分发出来的输出）。</summary>
     public Stream ReaderStream => _reader;
 
+    /// <summary>这条连接背后的会话（VM 记下来做写入 / 结束 / 分离）。</summary>
+    public IPtySession Session => _session;
+
     /// <summary>写端（conpty 输入）。</summary>
     public Stream WriterStream => _session.WriterStream;
 

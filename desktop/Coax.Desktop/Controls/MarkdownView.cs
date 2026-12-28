@@ -2231,6 +2231,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public SelectionEntry? Entry { get; } = entry;
         public double X;
         public double Y;
+        /// <summary>行内代码底色区域（TextLayout 本地坐标）；Render 时画在文字下面。</summary>
+        public readonly List<Rect> CodeChips = [];
     }
 
     private BlockLayout BuildBlock(MdBlock block, double width)
@@ -2262,11 +2264,40 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             null, false, out var source);
         layout.Source = source;
         var item = new TextItem(block, text, EntryOf(block));
+        CollectCodeChips(item, model);
         layout.Items.Add(item);
         layout.Height = text.Height;
         // 只把单行段落当作可收缩块；折行段落 / 其余块按可用宽度铺满。
         layout.ContentWidth = text.TextLines.Count <= 1 ? text.WidthIncludingTrailingWhitespace : -1;
         return layout;
+    }
+
+    /// <summary>行内代码的底色区域：参考端 code chip（12% 前景 + 1/5px padding）。</summary>
+    private static void CollectCodeChips(TextItem item, InlineModel model)
+    {
+        foreach (var segment in model.Segments)
+        {
+            if (segment.Source is not { Style: MdInlineStyle.Code, IsFileRef: false }) continue;
+            if (segment.LayoutLength <= 0) continue;
+            foreach (var rect in item.Layout.HitTestTextRange(segment.LayoutStart, segment.LayoutLength))
+            {
+                if (rect.Width > 0) item.CodeChips.Add(rect);
+            }
+        }
+    }
+
+    /// <summary>行内代码 chip 底：垂直按行内文字收窄（code 字号 + 2），左右各 2px。</summary>
+    private void DrawCodeChips(DrawingContext context, TextItem item, Point origin)
+    {
+        if (item.CodeChips.Count == 0) return;
+        var height = Math.Max(4, _style.InlineCode + 2);
+        foreach (var rect in item.CodeChips)
+        {
+            var h = Math.Min(height, Math.Max(4, rect.Height - 1));
+            var chip = new Rect(rect.X - 4, rect.Center.Y - h / 2, rect.Width + 8, h);
+            if (chip.Width <= 0) continue;
+            context.DrawRectangle(_style.Fg12, null, chip.Translate(new Vector(origin.X, origin.Y)), 4, 4);
+        }
     }
 
     private BlockLayout BuildHeading(MdHeading block, double width)
@@ -2276,14 +2307,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var level = MarkdownHeadingLayout.ClampLevel(block.Level);
         var size = _style.Headings[level - 1];
         var weight = MarkdownHeadingLayout.HeadingWeight(level);
-        var brush = level switch { 5 => _style.Muted, 6 => _style.Muted65, _ => _style.Fg };
-        _ = brush;
+        // 参考端：全部标题用前景色，权重 600；层级只靠字号区分。
         var text = BuildTextLayout(model, width, size, new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN,
-            TextWrapping.Wrap, brush, false, out var source);
+            TextWrapping.Wrap, _style.Fg, false, out var source);
         layout.Source = source;
         var item = new TextItem(block, text, EntryOf(block));
+        CollectCodeChips(item, model);
         layout.Items.Add(item);
-        layout.Height = text.Height;
+        // h2 下方 1px 分隔线，与参考端一致。
+        layout.Height = text.Height + (level == 2 ? 4 : 0);
         return layout;
     }
 
@@ -2292,7 +2324,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var layout = new BlockLayout(block, BlockKind.List);
         var model = _models[block];
         var indent = block.Indent * 4.0;
-        var markerWidth = 16.0;
+        // 标记列 = 标记实际宽 + 6px 间隔（参考端 list-style 的视觉间隔），至少 16。
+        var markerWidth = Math.Max(16.0, Math.Ceiling(TextWidth(block.Marker, BaseFontSize, FontWeight.Normal)) + 6);
         var bodyWidth = Math.Max(1, width - indent - markerWidth);
         var marker = BuildTextLayout(BuildModel([MdInline.TextRun(block.Marker)]), markerWidth, BaseFontSize,
             NormalTypeface(), BaseLineHeight, TextWrapping.NoWrap);
@@ -2300,6 +2333,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             null, false, out var source);
         layout.Source = source;
         var item = new TextItem(block, body, EntryOf(block));
+        CollectCodeChips(item, model);
         item.X = indent + markerWidth;
         layout.Items.Add(item);
         layout.Indent = indent;
@@ -2322,6 +2356,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var item = new TextItem(block, body, EntryOf(block));
         item.X = 13;
         item.Y = 2;
+        CollectCodeChips(item, model);
         layout.Items.Add(item);
         layout.Body = body;
         layout.BodyX = 13;
@@ -2336,7 +2371,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var layout = new BlockLayout(block, BlockKind.Code);
         var body = BuildCodeLayout(block, out var source);
         layout.Source = source;
-        const double headerHeight = 24;
+        const double headerHeight = 28;
         var bodyHeight = body.Height + 20;
         layout.Height = 2 + headerHeight + bodyHeight;
         layout.Body = body;
@@ -2352,7 +2387,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var label = block.Language.Length > 0 ? block.Language.ToUpperInvariant() : "CODE";
         layout.HintText = MakeFormatted(label, 10, FontWeight.SemiBold, _style.Muted);
         var buttonWidth = CopyButtonWidth();
-        layout.CopyButton = new Rect(width - buttonWidth - 8, 1 + (headerHeight - 18) / 2, buttonWidth, 18);
+        layout.CopyButton = new Rect(width - buttonWidth - 8, 1 + (headerHeight - 20) / 2, buttonWidth, 20);
         return layout;
     }
 
@@ -2444,7 +2479,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
         var rowTops = new List<double>(block.Rows.Count);
         var y = 0d;
-        var cellWidth = Math.Max(1, columnWidth - 16);
+        const double cellPadX = 10;
+        var cellWidth = Math.Max(1, columnWidth - cellPadX * 2);
         for (var r = 0; r < block.Rows.Count; r++)
         {
             var row = block.Rows[r];
@@ -2456,14 +2492,22 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 var model = _models[TableCellKey(block, r, c)];
                 var size = row.IsHeader ? _style.TableHead : _style.TableCell;
                 var weight = row.IsHeader ? FontWeight.SemiBold : FontWeight.Normal;
+                var alignment = c < block.Alignments.Count ? block.Alignments[c] switch
+                {
+                    MdTableAlign.Center => TextAlignment.Center,
+                    MdTableAlign.Right => TextAlignment.Right,
+                    _ => TextAlignment.Left,
+                } : TextAlignment.Left;
                 var text = BuildTextLayout(model, cellWidth, size,
-                    new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN, TextWrapping.Wrap, _style.Fg);
+                    new Typeface(_style.Ui, FontStyle.Normal, weight), double.NaN, TextWrapping.Wrap, _style.Fg,
+                    alignment: alignment);
                 var entry = EntryOf(block, r, c);
                 var item = new TextItem(block, text, entry)
                 {
-                    X = c * columnWidth + 8,
+                    X = c * columnWidth + cellPadX,
                     Y = y + 5,
                 };
+                CollectCodeChips(item, model);
                 rowCells.Add(item);
                 layout.Cells.Add(item);
                 layout.Items.Add(item);
@@ -2639,11 +2683,17 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     // ─────────────────────────── 排版构造 ───────────────────────────
 
     private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
-        double lineHeight, TextWrapping wrap, IBrush? fallback = null, bool noWrap = false) =>
-        BuildTextLayout(model, width, size, typeface, lineHeight, wrap, fallback, noWrap, out _);
+        double lineHeight, TextWrapping wrap, IBrush? fallback = null, bool noWrap = false,
+        TextAlignment alignment = TextAlignment.Left) =>
+        BuildTextLayout(model, width, size, typeface, lineHeight, wrap, fallback, noWrap, alignment, out _);
 
     private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
-        double lineHeight, TextWrapping wrap, IBrush? fallback, bool noWrap, out ModelRunSource source)
+        double lineHeight, TextWrapping wrap, IBrush? fallback, bool noWrap, out ModelRunSource source) =>
+        BuildTextLayout(model, width, size, typeface, lineHeight, wrap, fallback, noWrap, TextAlignment.Left, out source);
+
+    private TextLayout BuildTextLayout(InlineModel model, double width, double size, Typeface typeface,
+        double lineHeight, TextWrapping wrap, IBrush? fallback, bool noWrap, TextAlignment alignment,
+        out ModelRunSource source)
     {
         var entries = new List<SourceEntry>(model.Segments.Count);
         var offset = 0;
@@ -2664,7 +2714,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
         var paragraph = new GenericTextParagraphProperties(
             new GenericTextRunProperties(typeface, size, null, fallback ?? _style.Fg),
-            TextAlignment.Left,
+            alignment,
             wrap,
             lineHeight,
             0);
@@ -2706,9 +2756,13 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         switch (style)
         {
             case MdInlineStyle.Bold:
-                weight = FontWeight.SemiBold;
+                weight = FontWeight.Bold;
                 break;
             case MdInlineStyle.Italic:
+                fontStyle = FontStyle.Italic;
+                break;
+            case MdInlineStyle.BoldItalic:
+                weight = FontWeight.Bold;
                 fontStyle = FontStyle.Italic;
                 break;
             case MdInlineStyle.Strikethrough:
@@ -2717,10 +2771,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             case MdInlineStyle.Code:
                 familyTypeface = new Typeface(_style.Mono, FontStyle.Normal, FontWeight.Normal);
                 runSize = _style.InlineCode;
+                // 参考端行内代码用 VS Code textPreformat 暖色（#cc9962），底为 12% 前景 chip。
                 if (inline is not { IsFileRef: true }) brush = _style.InlineCodeFg;
                 break;
             case MdInlineStyle.Link:
-                decorations = TextDecorations.Underline;
+                // 参考端链接无下划线，靠链接色区分；悬停下划线在纯 TextLayout 里做不到。
                 if (inline is not { IsFileRef: true }) brush = _style.Link;
                 break;
             case MdInlineStyle.ImageAlt:
@@ -2728,7 +2783,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 break;
         }
         var effective = new Typeface(familyTypeface.FontFamily,
-            style == MdInlineStyle.Italic ? FontStyle.Italic : fontStyle,
+            style is MdInlineStyle.Italic or MdInlineStyle.BoldItalic ? FontStyle.Italic : fontStyle,
             weight);
         var properties = new GenericTextRunProperties(effective, Math.Max(1, runSize), decorations, brush);
         _runPropsCache[key] = properties;
@@ -2947,6 +3002,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 break;
             case BlockKind.Heading:
                 DrawTextBlock(context, layout, y, null);
+                if (layout.Block is MdHeading { Level: 2 })
+                {
+                    var lineY = y + layout.Items[0].Layout.Height + 2;
+                    context.DrawLine(_style.Line70Pen, new Point(0, lineY), new Point(width, lineY));
+                }
                 break;
             case BlockKind.List:
                 DrawList(context, layout, y);
@@ -2981,9 +3041,28 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private void DrawTextBlock(DrawingContext context, BlockLayout layout, double y, IBrush? background)
     {
         var item = layout.Items[0];
+        var origin = new Point(item.X, y + item.Y);
+        DrawCodeChips(context, item, origin);
         DrawSelection(context, layout, item, y);
-        item.Layout.Draw(context, new Point(item.X, y + item.Y));
+        item.Layout.Draw(context, origin);
+        DrawHoverUnderline(context, item, origin);
         _ = background;
+    }
+
+    /// <summary>悬停链接下划线：参考端只在 hover 时加下划线，正文 Info 保持无下划线。</summary>
+    private void DrawHoverUnderline(DrawingContext context, TextItem item, Point origin)
+    {
+        if (_hoverLink is not { } link || item.Entry?.Model is not { } model) return;
+        var pen = new Pen(_style.Link, 1);
+        foreach (var segment in model.Segments)
+        {
+            if (!ReferenceEquals(segment.Source, link) || segment.LayoutLength <= 0) continue;
+            foreach (var rect in item.Layout.HitTestTextRange(segment.LayoutStart, segment.LayoutLength))
+            {
+                var y = origin.Y + rect.Bottom - 1;
+                context.DrawLine(pen, new Point(origin.X + rect.X, y), new Point(origin.X + rect.Right, y));
+            }
+        }
     }
 
     private void DrawList(DrawingContext context, BlockLayout layout, double y)
@@ -2998,16 +3077,22 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             _ = brush;
         }
         var item = layout.Items[0];
+        var origin = new Point(item.X, y + item.Y);
+        DrawCodeChips(context, item, origin);
         DrawSelection(context, layout, item, y);
-        item.Layout.Draw(context, new Point(item.X, y + item.Y));
+        item.Layout.Draw(context, origin);
+        DrawHoverUnderline(context, item, origin);
     }
 
     private void DrawQuote(DrawingContext context, BlockLayout layout, double y)
     {
         var bodyHeight = Math.Max(1, layout.Height - 4);
         context.FillRectangle(_style.Accent, new Rect(0, y, 3, layout.Height));
+        var origin = new Point(layout.BodyX, y + layout.BodyY);
+        DrawCodeChips(context, layout.Items[0], origin);
         DrawSelection(context, layout, layout.Items[0], y);
-        layout.Body!.Draw(context, new Point(layout.BodyX, y + layout.BodyY));
+        layout.Body!.Draw(context, origin);
+        DrawHoverUnderline(context, layout.Items[0], origin);
         _ = bodyHeight;
     }
 
@@ -3044,11 +3129,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         context.DrawRectangle(_style.ToolBg, _style.ToolPen, outer, _style.Radius, _style.Radius);
         using (context.PushClip(new RoundedRect(outer, _style.Radius)))
         {
-            var header = new Rect(1, y + 1, width - 2, 22);
+            var header = new Rect(1, y + 1, width - 2, 28);
             context.FillRectangle(_style.Fg08, header);
             context.DrawLine(_style.Line70Pen, new Point(1, header.Bottom), new Point(width - 1, header.Bottom));
             if (layout.HintText is { } hint)
-                context.DrawText(hint, new Point(10, y + 6));
+                context.DrawText(hint, new Point(10, y + 8));
             DrawCopyButton(context, layout, y, _hoverLayout == layout);
             if (layout.Body is { } body)
             {
@@ -3146,7 +3231,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 ? (layout.RowTops.Length > 1 ? layout.RowTops[1] : layout.Height - 2)
                 : 0;
             if (headerHeight > 0)
-                context.FillRectangle(_style.Fg07, new Rect(1, y + 1, outer.Width - 2, headerHeight - 1));
+                context.FillRectangle(_style.Fg12, new Rect(1, y + 1, outer.Width - 2, headerHeight - 1));
             var offset = layout.HOffset;
             for (var r = 0; r < layout.RowTops.Length; r++)
             {
@@ -3165,8 +3250,11 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             }
             foreach (var cell in layout.Cells)
             {
+                var origin = new Point(cell.X - offset, y + 1 + cell.Y);
+                DrawCodeChips(context, cell, origin);
                 DrawSelection(context, layout, cell, y);
-                cell.Layout.Draw(context, new Point(cell.X - offset, y + 1 + cell.Y));
+                cell.Layout.Draw(context, origin);
+                DrawHoverUnderline(context, cell, origin);
             }
         }
         DrawHorizontalBar(context, layout, y, width, y + layout.Height - 7);
@@ -3268,6 +3356,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     }
 
     private BlockLayout? _hoverLayout;
+    private MdInline? _hoverLink;
     private int _activeButton = -1;
     private BlockLayout? _barLayout;
     private bool _barVertical;
@@ -3501,7 +3590,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private void UpdateHover(Point local)
     {
         var previous = _hoverLayout;
+        var previousLink = _hoverLink;
         _hoverLayout = null;
+        _hoverLink = null;
         if (_visibleButtons.Count > 0)
         {
             foreach (var (layout, rect) in _visibleButtons)
@@ -3522,9 +3613,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
                 }
             }
         }
-        var hand = _hoverLayout is not null ||
-                   TryHitInlineTarget(local, out _) ||
-                   TryHitImage(local, out _);
+        var hasTarget = TryHitInlineTarget(local, out var hoverTarget);
+        if (hasTarget) _hoverLink = hoverTarget;
+        var hand = _hoverLayout is not null || hasTarget || TryHitImage(local, out _);
         if (hand != _handActive)
         {
             _handActive = hand;
@@ -3534,7 +3625,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         // 离开复制按钮就复位「已复制 / 复制失败」，避免按钮长期停在反馈文案上。
         if (previous is { Feedback: not null } && !ReferenceEquals(previous, _hoverLayout))
             previous.Feedback = null;
-        if (!ReferenceEquals(previous, _hoverLayout)) InvalidateVisual();
+        if (!ReferenceEquals(previous, _hoverLayout) || !ReferenceEquals(previousLink, _hoverLink))
+            InvalidateVisual();
     }
 
     private void OnReleased(object? sender, PointerReleasedEventArgs e)
@@ -4186,8 +4278,8 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         public double ChatLine = 20.8;
         public double Code = 12;
         public double InlineCode = 12;
-        public double TableCell = 12.5;
-        public double TableHead = 12;
+        public double TableCell = 11.7;
+        public double TableHead = 11.5;
         public double[] Headings = [17, 15, 13.5, 13, 12.5, 12];
         public IBrush Fg = Brushes.Gainsboro;
         public IBrush Muted = Brushes.Gray;

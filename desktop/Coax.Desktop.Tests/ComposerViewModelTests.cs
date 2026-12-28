@@ -126,6 +126,41 @@ public sealed class ComposerViewModelTests
     }
 
     [Fact]
+    public async Task Image_Path_In_Input_Shows_A_ReadOnly_Preview()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        var path = Path.Combine(Path.GetTempPath(), "coax-preview-" + Guid.NewGuid().ToString("N") + ".png");
+        await File.WriteAllBytesAsync(path, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="));
+        try
+        {
+            var token = "@" + path.Replace('\\', '/');
+            composer.InputText = "看看 " + token + " 这张";
+            var preview = Assert.Single(composer.PathPreviews);
+            Assert.Equal(path, preview.FilePath);
+            Assert.True(composer.HasPathPreviews);
+            // 发送语义不变：@路径 留在文本里，且没有进待发附件。
+            Assert.Contains(token, composer.InputText);
+            Assert.Empty(composer.PendingImages);
+
+            // 同一路径作为附件排队时不再重复出预览 chip；移除附件后预览恢复。
+            await composer.AddImageAttachmentAsync(path);
+            Assert.Empty(composer.PathPreviews);
+            composer.RemoveImageCommand.Execute(composer.PendingImages[0]);
+            Assert.Single(composer.PathPreviews);
+
+            composer.InputText = "没有图片";
+            Assert.Empty(composer.PathPreviews);
+            Assert.False(composer.HasPathPreviews);
+        }
+        finally
+        {
+            DeleteWithRetry(path);
+        }
+    }
+
+    [Fact]
     public void InsertAtCaret_InsertsAtKnownCaretWithSeparators()
     {
         var host = new FakeHost();

@@ -165,7 +165,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         _host.Details.DetailsTab = 2;
         _host.Details.DetailsOpen = true;
         _host.TerminalOpen = true;
-        row.Terminal.EnsureStarted();
+        row.Terminal.EnsureStartedAsync();
     }
 
     /// <summary>按 profile 新建终端（页签条菜单 / 空态入口 / 右键菜单共用）。</summary>
@@ -177,7 +177,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         _host.Details.DetailsTab = 2;
         _host.Details.DetailsOpen = true;
         _host.TerminalOpen = true;
-        row.Terminal.EnsureStarted();
+        row.Terminal.EnsureStartedAsync();
     }
 
     public TerminalTabRow CreateTerminalTab(string? title = null, TerminalProfileConfig? profile = null,
@@ -372,7 +372,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
         if (_host.Details.DetailsTab == 2)
         {
             if (TerminalsList.FirstOrDefault(t => string.Equals(t.Id, ActiveTerminalIdValue, StringComparison.Ordinal))
-                is { } next) next.Terminal.EnsureStarted();
+                is { } next) next.Terminal.EnsureStartedAsync();
             else _host.Details.FocusNextOpenTab(2);
         }
         _host.Details.RefreshDetailsTabs();
@@ -429,7 +429,7 @@ public sealed partial class WorkbenchViewModel : ObservableObject, IPaneFreezabl
             _host.Details.DetailsTab = 2;
             _host.Details.DetailsOpen = true;
             _host.TerminalOpen = true;
-            row.Terminal.EnsureStarted();
+            row.Terminal.EnsureStartedAsync();
             _host.Details.RefreshDetailsTabs();
             return;
         }

@@ -31,6 +31,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private readonly IUiTimer _timer;
     private bool _frozen;
     private TodoAutopilot? _subscribed;
+    private readonly List<TodoAutopilot> _watched = [];
 
     public TodoPageViewModel(TodoStore store, Func<TodoAutopilot?> autopilot,
         Action<string>? openSession = null, Action? close = null,
@@ -118,6 +119,17 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         // 运行时重建后 _autopilot() 已是新实例：退订必须用订阅时的那个。
         if (_subscribed is { } autopilot) autopilot.Changed -= OnAutopilotChanged;
         _subscribed = null;
+        // 其它工作区的调度器由 Start 按需建运行时后才存在：一并退订，避免页面关闭后仍收事件。
+        foreach (var watched in _watched) watched.Changed -= OnAutopilotChanged;
+        _watched.Clear();
+    }
+
+    /// <summary>订阅其它工作区的调度器：Start 之后聚合列表要跟着 Pending → Running / Done 刷新。</summary>
+    private void Watch(TodoAutopilot autopilot)
+    {
+        if (ReferenceEquals(autopilot, _subscribed) || _watched.Contains(autopilot)) return;
+        autopilot.Changed += OnAutopilotChanged;
+        _watched.Add(autopilot);
     }
 
     private volatile bool _dirty;
@@ -511,7 +523,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (autopilot is null)
         {
             PhaseText = settings.Enabled ? "Autopilot: workspace runtime not started" : "Autopilot: off";
-            PhaseHint = "Start an agent or open this page to host the scheduler in the workspace runtime.";
+            PhaseHint = "The workspace runtime is unavailable; see the error log.";
             IdleText = "";
             return;
         }
@@ -548,7 +560,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         if (_autopilot() is not { } autopilot)
         {
-            StatusText = "Workspace runtime not started: start an agent first";
+            StatusText = "Workspace runtime unavailable: see the error log";
             return;
         }
         autopilot.TakeoverNow();
@@ -690,7 +702,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     /// <summary>
     /// 直接启动某条 TODO：在它所属工作区立即交给自动驾驶（跳过空闲阈值与队列顺序）；
-    /// 自动驾驶关闭时只跑这一条。未打开的工作区没有运行时，提示先切过去。
+    /// 自动驾驶关闭时只跑这一条。目标工作区没有运行时由窗口侧按需建一份，不要求先切过去。
     /// </summary>
     [RelayCommand]
     private async Task StartTodoAsync(TodoRowViewModel? row)
@@ -710,10 +722,11 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         if (autopilot is null)
         {
             StatusText = row.IsCurrentWorkspace
-                ? "Workspace runtime not started: start an agent first"
-                : $"Workspace \"{row.WorkspaceLabel}\" is not open: switch to it first";
+                ? "Workspace runtime unavailable: see the error log"
+                : $"Could not start the runtime for workspace \"{row.WorkspaceLabel}\": see the error log";
             return;
         }
+        Watch(autopilot);
         var error = await autopilot.StartTodoAsync(row.Id);
         StatusText = error ?? $"Start requested for {row.ShortId} (idle threshold skipped)";
         if (error is null) RefreshHeader();

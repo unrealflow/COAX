@@ -2014,6 +2014,78 @@ public partial class MainWindowViewModel
         DiffOpen = true;
     }
 
+    /// <summary>
+    /// Diff 标题栏「Open in Files」的可用性：当前这条 diff 的文件在磁盘上还能读到。
+    /// 删除 / 重命名后的旧路径拿不到正文，按钮置灰，原因写在 <see cref="DiffOpenInFilesHint"/> 里。
+    /// </summary>
+    public bool CanOpenDiffInFiles =>
+        SelectedDiffFile is { } entry && !entry.GitIsDeleted && DiffFileExists(entry.Path);
+
+    /// <summary>按钮的 tooltip：可用时给动作说明，不可用时给具体原因（置灰后仍可悬停读到）。</summary>
+    public string DiffOpenInFilesHint => SelectedDiffFile switch
+    {
+        null => "Open the diff file in the Files tab",
+        { GitIsDeleted: true } => "This file is deleted: nothing to open in the Files tab",
+        { } entry when !DiffFileExists(entry.Path) =>
+            "The file no longer exists on disk: nothing to open in the Files tab",
+        _ => "Open this file in the Files tab",
+    };
+
+    private static bool DiffFileExists(string path)
+    {
+        try
+        {
+            return File.Exists(path);
+        }
+        catch (Exception)
+        {
+            // 非法路径（历史回放里的怪字符串）按不可打开处理。
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Diff 覆盖层标题栏的「Open in Files」：收起 diff，右栏落到 Files 页签，
+    /// 文件树展开到该文件并选中，查看器打开同一份文件。
+    /// 落位走宿主的合并链（<c>OpenFileIn</c>）：先给查看器内容，再一次性改两个页签属性。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanOpenDiffInFiles))]
+    private void OpenDiffInFiles()
+    {
+        if (SelectedDiffFile is not { } entry) return;
+        var path = entry.Path;
+        if (!DiffFileExists(path))
+        {
+            // 禁用态之外的兜底（命令面板 / 快捷键也能触发）：给可见提示，不静默。
+            ShowToast($"Cannot open {entry.FileName} in the Files tab: the file no longer exists on disk");
+            NotifyDiffOpenInFilesState();
+            return;
+        }
+        if (FileOpenRequested is { } openInView)
+        {
+            openInView(path);
+            OpenFilesTab();
+        }
+        else
+        {
+            // 没有宿主订阅（单测 / 探针自建 VM）时自己走同一条链路。
+            FileViewer.Open(path);
+            OpenFilesTab();
+        }
+        // 树是懒加载的：文件由 agent 刚写出、树又先于它加载时，行还不存在。
+        // RevealAndSelectFresh 会重扫该文件所在的那一层再定位；工作区外的路径只开查看器。
+        FileTree.RevealAndSelectFresh(path);
+        DiffOpen = false;
+        ShowToast("Opened " + entry.FileName + " in the Files tab");
+    }
+
+    private void NotifyDiffOpenInFilesState()
+    {
+        OnPropertyChanged(nameof(CanOpenDiffInFiles));
+        OnPropertyChanged(nameof(DiffOpenInFilesHint));
+        OpenDiffInFilesCommand.NotifyCanExecuteChanged();
+    }
+
     /// <summary>Diff 左栏的数据源覆盖（源代码管理打开时为该页的 git 变更集，null = agent 台账）。</summary>
     private ObservableCollection<ChangeEntry>? _diffFilesOverride;
 
@@ -2064,6 +2136,8 @@ public partial class MainWindowViewModel
     partial void OnSelectedDiffFileChanged(ChangeEntry? value)
     {
         foreach (var c in DiffFiles) c.IsSelected = ReferenceEquals(c, value);
+        // 文件在不在磁盘上决定「Open in Files」的可用性与原因文案，跟着选中项一起重算。
+        NotifyDiffOpenInFilesState();
         // F2: annotations belong to the file; drop the gutter range when switching files.
         _diffSelectionStart = 0;
         _diffSelectionEnd = 0;

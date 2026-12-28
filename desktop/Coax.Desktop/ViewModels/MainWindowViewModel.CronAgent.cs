@@ -1,3 +1,4 @@
+using System;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 
@@ -16,6 +17,24 @@ public partial class MainWindowViewModel
     /// <summary>注入到 <see cref="AutomationService.RunAgentPrompt"/>（每个工作区一份）。</summary>
     private void WireCronAgent(WorkspaceState state) =>
         state.Automation.RunAgentPrompt = (request, ct) => RunCronAgentTurnAsync(state, request, ct);
+
+    /// <summary>
+    /// 共享 cron 表里的每个真实工作区都要有驻留状态（<see cref="AutomationService"/> 是实例级的）：
+    /// 否则到点的作业会被 <c>OwnerFor</c> 当成「目标工作区未驻留」跳过。
+    /// 这里只建状态，不建运行时、不切当前视图。
+    /// </summary>
+    private void EnsureCronWorkspaceStates()
+    {
+        foreach (var job in AutomationService.AllJobs)
+        {
+            var workspace = job.Workspace;
+            if (string.IsNullOrWhiteSpace(workspace) || AutomationService.IsCrossWorkspaceTarget(workspace))
+                continue;
+            if (WorkspaceLauncher.Normalize(workspace) is not { } path) continue;
+            // 当前工作区直接命中 _state；已驻留复用；其余只建状态（WorkspaceStateFor 内部处理）。
+            WorkspaceStateFor(path, create: true);
+        }
+    }
 
     /// <summary>
     /// 注入到 <see cref="AutomationService.TurnFixPrompt"/>：turn 校验失败后回到原会话修一轮

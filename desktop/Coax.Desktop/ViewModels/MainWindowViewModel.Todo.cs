@@ -106,20 +106,13 @@ public sealed partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 按工作区取承载 TODO 调度器的运行时。只有已建立运行时的工作区才能直接启动；
-    /// 从未打开过的工作区没有运行时，返回 null 由页面提示先切换过去。
+    /// 按工作区取承载 TODO 调度器的运行时。未驻留的工作区在这里按需建状态与后台运行时，
+    /// 因此 Start 不要求先切到该工作区；建不起来时返回 null（页面提示运行时不可用）。
     /// </summary>
     internal TodoAutopilot? TodoAutopilotForWorkspace(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
-        if (string.Equals(path.TrimEnd('\\', '/'), _state.Cwd.TrimEnd('\\', '/'),
-                StringComparison.OrdinalIgnoreCase))
-            return _state.Runtime?.Autopilot;
-        var normalized = WorkspaceLauncher.Normalize(path);
-        if (normalized is null) return null;
-        return Host?.Residents.TryGetValue(normalized, out var resident) == true
-            ? resident.Runtime?.Autopilot
-            : null;
+        return EnsureWorkspaceRuntime(path)?.Autopilot;
     }
 
     /// <summary>按需建当前工作区的 TODO 页视图模型；首次打开页面才有实例。</summary>

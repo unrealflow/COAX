@@ -45,6 +45,10 @@ public partial class TerminalPanel : UserControl
     private bool _configured;
     private bool _attached;
     private bool _attachQueued;
+    /// <summary>已请求后台启动、等 VM 的连接就绪事件。</summary>
+    private bool _waitingStart;
+    /// <summary>后台启动迟迟未落地时的补试次数（成功挂载后归零）。</summary>
+    private int _startRetries;
     /// <summary>页签是否可见：隐藏时停光标动画与重绘，切回立即 Refresh（§11-12）。</summary>
     private bool _visible = true;
     private IBrush? _bellBrush;
@@ -121,6 +125,8 @@ public partial class TerminalPanel : UserControl
         {
             _vm.ControlRestartRequested -= OnControlRestartRequested;
             _vm.ControlInputRequested -= WriteControlInputAsync;
+            _vm.ControlConnectionReady -= OnControlConnectionReady;
+            _waitingStart = false;
             TerminalSettings.Changed -= ApplySettings;
         }
         _vm = DataContext as TerminalViewModel;
@@ -156,7 +162,12 @@ public partial class TerminalPanel : UserControl
     {
         base.OnDetachedFromVisualTree(e);
         // 页签关闭时 DataContext 先变 null：静态事件在这里解绑，避免已关页签留在 Changed 链上。
-        if (DataContext is null) TerminalSettings.Changed -= ApplySettings;
+        if (DataContext is null)
+        {
+            TerminalSettings.Changed -= ApplySettings;
+            if (_vm is not null) _vm.ControlConnectionReady -= OnControlConnectionReady;
+            _waitingStart = false;
+        }
     }
 
     private void Configure()
@@ -390,15 +401,54 @@ public partial class TerminalPanel : UserControl
             }, DispatcherPriority.Loaded);
             return;
         }
-        var connection = _vm.StartControlSession();
-        if (connection is null) return;
+        // 控件模式的拉起 / 附着是后台任务：连接就绪（同步起的或异步完成）后才在主线程挂控件，
+        // 点「新建终端」不再把窗口主线程交给宿主握手。
+        var connection = _vm.TryTakeControlConnection();
+        if (connection is null)
+        {
+            if (!_waitingStart)
+            {
+                _waitingStart = true;
+                _vm.ControlConnectionReady += OnControlConnectionReady;
+            }
+            _vm.EnsureStartedAsync();
+            ScheduleStartRetry();
+            return;
+        }
+        AttachConnection(connection, terminal);
+    }
+
+    /// <summary>后台启动完成（UI 线程）：回到同一条挂载路径。</summary>
+    private void OnControlConnectionReady()
+    {
+        // 一次启动只等一次：重启后重新订阅，避免同一面板堆多份回调。
+        if (_vm is not null) _vm.ControlConnectionReady -= OnControlConnectionReady;
+        _waitingStart = false;
+        EnsureAttached();
+    }
+
+    /// <summary>启动迟迟没有结果时补一次重试，避免面板永远停在空白（最多两拍）。</summary>
+    private void ScheduleStartRetry()
+    {
+        if (_startRetries >= 2) return;
+        _startRetries++;
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_attached || _attachQueued || _control is null) return;
+            EnsureAttached();
+        }, TimeSpan.FromSeconds(2), DispatcherPriority.Background);
+    }
+
+    private void AttachConnection(TerminalHostPtyConnection connection, XTerm.Terminal terminal)
+    {
         try
         {
-            _control.AttachConnection(connection);
+            _control!.AttachConnection(connection);
             // A1 暖附着：分离期间的日志已作为读端首块入队（由控件的读循环解析）；
             // 这里只把同一份文本喂给 OSC 133 文本源，让命令块 / quick fix 接上。
-            if (connection.ReplayText is { Length: > 0 } replay) _vm.FeedControlOutput(replay);
+            if (connection.ReplayText is { Length: > 0 } replay) _vm?.FeedControlOutput(replay);
             _attached = true;
+            _startRetries = 0;
             AttachCount++;
             RegisterSurface(terminal);
             SyncShellState();
@@ -407,7 +457,7 @@ public partial class TerminalPanel : UserControl
         }
         catch (Exception ex)
         {
-            _vm.StatusText = "Terminal initialization failed: " + ex.Message;
+            if (_vm is not null) _vm.StatusText = "Terminal initialization failed: " + ex.Message;
             _attached = false;
         }
     }

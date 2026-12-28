@@ -312,18 +312,13 @@ public partial class MainWindowViewModel
 
     // ───────────────────────────── 打开链 ─────────────────────────────
 
-    /// <summary>点提示行动作：TODO 页先切工作区再打开；回报文档先切工作区再走文件面板，找不到工作区退回系统默认应用。</summary>
+    /// <summary>点提示行动作：TODO 页直接打开（窗口级聚合视图，不切工作区）；回报文档走文件面板，先切工作区。</summary>
     private async Task OpenSuperagentNoticeAsync(SuperagentNoticeRow row)
     {
         switch (row.Action)
         {
             case SuperagentNoticeAction.Todo:
-                if (await ((ISuperagentToolHost)this).SuperagentEnterWorkspaceAsync(row.Target)
-                        .ConfigureAwait(true) is null)
-                {
-                    ShowToast("The workspace was removed; cannot open the TODO page");
-                    return;
-                }
+                // TODO 页列出所有工作区的条目，入口不需要先把窗口切到 row.Target。
                 OpenTodoPageCommand.Execute(null);
                 break;
 

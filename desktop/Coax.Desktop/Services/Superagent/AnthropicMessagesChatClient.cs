@@ -1212,6 +1212,19 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
                 case TextContent text when !string.IsNullOrEmpty(text.Text):
                     blocks.Add((JsonNode)new JsonObject { ["type"] = "text", ["text"] = text.Text });
                     break;
+                // 用户附图：MAF 的 DataContent 是内存字节，Anthropic 的 image 块要 base64 + media_type。
+                case DataContent data when !assistant && data.HasTopLevelMediaType("image") && data.Data.Length > 0:
+                    blocks.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "image",
+                        ["source"] = new JsonObject
+                        {
+                            ["type"] = "base64",
+                            ["media_type"] = data.MediaType ?? "image/png",
+                            ["data"] = Convert.ToBase64String(data.Data.Span),
+                        },
+                    });
+                    break;
                 case FunctionCallContent call when assistant:
                     blocks.Add((JsonNode)new JsonObject
                     {

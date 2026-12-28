@@ -593,7 +593,13 @@ public partial class MainWindowViewModel
         LoadAutoContinue();
     }
 
-    partial void OnDiffOpenChanged(bool value) => NotifyOverlayState();
+    partial void OnDiffOpenChanged(bool value)
+    {
+        NotifyOverlayState();
+        // 同一条目重复打开时 SelectedDiffFile 不变，不会发选中变更：覆盖层每次露出都重算
+        // 「Open in Files」的可用性，避免文件在此期间被删掉后按钮仍是旧态。
+        if (value && SelectedDiffFile is not null) NotifyDiffOpenInFilesState();
+    }
 
     // OverlayHost.IsHitTestVisible 绑在 OverlayHostInteractive 上：漏通知时弹层可见但整层
     // 不接收指针输入（主题菜单、新建 Worker 弹层都踩过），所以每个浮层开关都要回发一次。

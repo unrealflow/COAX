@@ -343,6 +343,13 @@ public partial class MainWindow : Window
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
+            // 右侧面板新建终端：点「+」的主线程阻塞、首屏与可输入耗时、新建窗口内的帧停顿。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_NEW_TERMINAL") == "1")
+            {
+                await RunNewTerminalProbeAsync(dir);
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
             // 终端 §1.1 指标：真实 PTY 键入回显 / 持续输出帧 / Ctrl+C / resize / 4 页签 / 搜索 / 内存 / 空闲 CPU。
             // 同一份探针文件也编译进改动前的工作树，两棵树跑同一段脚本得到前后对照。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_TERMINAL_METRICS") == "1")
@@ -365,6 +372,13 @@ public partial class MainWindow : Window
                         Path.Combine(dir, "53-file-open.probe.txt"),
                         "[FO-ERR] " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace));
                 }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+            // Diff 覆盖层「Open in Files」：写文件卡片 / 源代码管理两条入口 → 右栏 Files 页签。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_DIFF_FILES") == "1")
+            {
+                await RunDiffFilesProbeAsync(dir);
                 if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
                 return;
             }
@@ -1705,6 +1719,7 @@ public partial class MainWindow : Window
                     var bmpStatus = bmpTransfer.Items.Count > 0
                         ? await PasteDataIntoComposerAsync(_vm, composer, bmpTransfer) : "no-bitmap";
                     var bmpPasted = _vm.InputText;
+                    var bmpPreviews = _vm.PathPreviews.Count;
                     // 分支落盘的临时 PNG 用完即删，避免取证批次往 TEMP 留垃圾。
                     var bmpTemp = bmpPasted.TrimStart('@').Trim();
                     if (bmpTemp.Contains("coax-paste-", StringComparison.Ordinal) && File.Exists(bmpTemp))
@@ -1712,12 +1727,14 @@ public partial class MainWindow : Window
                     _vm.InputText = "";
                     var ok = synthetic.Length == 0 && syntheticText.Contains("pasted-text") &&
                              fileStatus.Length == 0 && filePasted.Contains("@README.md") &&
-                             bmpStatus.Length == 0 && bmpPasted.Contains("coax-paste-");
+                             bmpStatus.Length == 0 && bmpPasted.Contains("coax-paste-") &&
+                             bmpPreviews == 1;
                     File.WriteAllText(Path.Combine(dir, "23-paste.probe.txt"),
                         $"clipboardText='{clipboardText}'\nclipboardStatus='{paste}'\n" +
                         $"syntheticText='{syntheticText}'\nsyntheticStatus='{synthetic}'\n" +
                         $"fileText='{filePasted}'\nfileStatus='{fileStatus}'\n" +
                         $"bitmapText='{bmpPasted}'\nbitmapStatus='{bmpStatus}'\n" +
+                        $"bitmapPreviews={bmpPreviews}\n" +
                         $"mention(file)={_vm.MentionPath(Path.Combine(_vm.Cwd, "README.md"))}\n" +
                         $"mention(abs) ={_vm.MentionPath("C:\\Windows\\win.ini")}\n" +
                         $"clipboardError='{clipError}'\nassert={(ok ? "OK" : "FAIL")}\n");

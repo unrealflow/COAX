@@ -40,7 +40,9 @@ public sealed record SuperagentTurn(
     DateTimeOffset At,
     bool Auto = false,
     ContextUsage? Usage = null,
-    IReadOnlyList<SuperagentSegment>? Segments = null);
+    IReadOnlyList<SuperagentSegment>? Segments = null,
+    /// <summary>本回合用户附图（schema v4）：字节在侧车目录，重建模型上下文时按引用回读。</summary>
+    IReadOnlyList<SuperagentTurnImage>? Images = null);
 
 /// <summary>
 /// 一次上下文压缩（schema v3）：摘要覆盖 <see cref="FromAt"/>–<see cref="ToAt"/> 的回合，
@@ -75,8 +77,11 @@ public sealed record SuperagentSnapshot(
 /// </summary>
 public sealed class SuperagentStore
 {
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
     private const int MaxNoticeKeys = 500;
+
+    /// <summary>侧车图片保留预算（所有保留回合合计）：超出后从最旧回合开始丢图，回合正文仍保留。</summary>
+    public const long MaxRetainedImageBytes = 32L * 1024 * 1024;
 
     private static readonly object Gate = new();
 
@@ -91,9 +96,13 @@ public sealed class SuperagentStore
         Root = root;
         _readTurnsPath = Path.Combine(root, "session.json");
         _statePath = Path.Combine(root, "state.json");
+        Images = new SuperagentImageStore(root, Gate);
     }
 
     public string Root { get; }
+
+    /// <summary>附图侧车存储：发送时写、重放时读、保存快照时清理未引用文件。</summary>
+    public SuperagentImageStore Images { get; }
 
     public string SessionPath => _readTurnsPath;
 
@@ -179,9 +188,30 @@ public sealed class SuperagentStore
             var when = DateTimeOffset.TryParse(Str(turn, "at"), out var parsed) ? parsed : DateTimeOffset.UtcNow;
             var auto = turn["auto"] is JsonValue flag && flag.TryGetValue<bool>(out var isAuto) && isAuto;
             turns.Add(new SuperagentTurn(Str(turn, "prompt") ?? "", Str(turn, "reply") ?? "", tools, when, auto,
-                ReadUsage(turn["usage"] as JsonObject), ReadSegments(turn["segments"] as JsonArray)));
+                ReadUsage(turn["usage"] as JsonObject), ReadSegments(turn["segments"] as JsonArray),
+                ReadImages(turn["images"] as JsonArray)));
         }
         return turns;
+    }
+
+    /// <summary>schema v4 的附图引用；旧文件没有该字段时返回 null（按纯文本回合重放）。</summary>
+    private static List<SuperagentTurnImage>? ReadImages(JsonArray? array)
+    {
+        if (array is not { Count: > 0 }) return null;
+        var images = new List<SuperagentTurnImage>(array.Count);
+        foreach (var node in array)
+        {
+            if (node is not JsonObject image) continue;
+            var file = Str(image, "file") ?? "";
+            if (file.Length == 0) continue;
+            images.Add(new SuperagentTurnImage(
+                file,
+                Str(image, "mime") ?? "image/png",
+                Long(image, "bytes") ?? 0,
+                (int)Math.Clamp(Long(image, "width") ?? 0, int.MinValue, int.MaxValue),
+                (int)Math.Clamp(Long(image, "height") ?? 0, int.MinValue, int.MaxValue)));
+        }
+        return images.Count > 0 ? images : null;
     }
 
     private static List<SuperagentCompaction> ReadCompactions(JsonArray? array)
@@ -245,7 +275,7 @@ public sealed class SuperagentStore
         IReadOnlyList<SuperagentCompaction>? compactions = null, string? agentSessionJson = null,
         string? agentSessionModel = null)
     {
-        var trimmed = TrimTurns(turns);
+        var trimmed = TrimTurnImages(TrimTurns(turns));
         var array = new JsonArray();
         foreach (var turn in trimmed)
         {
@@ -267,6 +297,7 @@ public sealed class SuperagentStore
                 ["auto"] = turn.Auto,
                 ["usage"] = WriteUsage(turn.Usage),
                 ["segments"] = WriteSegments(turn.Segments),
+                ["images"] = WriteImages(turn.Images),
             });
         }
         lock (Gate)
@@ -297,6 +328,51 @@ public sealed class SuperagentStore
             };
             AtomicFile.WriteAllText(_readTurnsPath, root.ToJsonString(WriteOptions));
         }
+        // 落盘成功后清掉本快照不再引用的附图：只动 images 目录，回合正文按原有预算保留。
+        Images.Prune(ReferencedImageFiles(trimmed));
+    }
+
+    /// <summary>
+    /// 图片保留预算：从最新回合往前累加，超出 <see cref="MaxRetainedImageBytes"/> 的旧图丢掉（回合保留）。
+    /// 每回合最多 8 张，与 composer 的附件上限一致；旧 schema / 纯文本回合原样返回。
+    /// </summary>
+    internal static IReadOnlyList<SuperagentTurn> TrimTurnImages(IReadOnlyList<SuperagentTurn> turns)
+    {
+        if (turns.Count == 0) return turns;
+        long kept = 0;
+        var result = new List<SuperagentTurn>(turns.Count);
+        for (var i = turns.Count - 1; i >= 0; i--)
+        {
+            var turn = turns[i];
+            if (turn.Images is not { Count: > 0 } images)
+            {
+                result.Insert(0, turn);
+                continue;
+            }
+            var keep = new List<SuperagentTurnImage>(Math.Min(images.Count, 8));
+            foreach (var image in images)
+            {
+                if (keep.Count >= 8) break;
+                if (image.Bytes > 0 && kept + image.Bytes > MaxRetainedImageBytes) continue;
+                keep.Add(image);
+                kept += Math.Max(0, image.Bytes);
+            }
+            result.Insert(0, keep.Count == images.Count ? turn : turn with { Images = keep.Count > 0 ? keep : null });
+        }
+        return result;
+    }
+
+    /// <summary>本快照引用到的图片文件名（给 <see cref="SuperagentImageStore.Prune"/> 用）。</summary>
+    internal static HashSet<string> ReferencedImageFiles(IReadOnlyList<SuperagentTurn> turns)
+    {
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var turn in turns)
+        {
+            if (turn.Images is not { Count: > 0 } images) continue;
+            foreach (var image in images)
+                if (!string.IsNullOrWhiteSpace(image.File)) keep.Add(image.File);
+        }
+        return keep;
     }
 
     /// <summary>按 <see cref="SessionMemoryBudget"/> 口径保留最近若干回合（从尾部往前累加）。</summary>
@@ -479,6 +555,24 @@ public sealed class SuperagentStore
         "tool" => SuperagentSegmentKind.Tool,
         _ => null,
     };
+
+    private static JsonArray? WriteImages(IReadOnlyList<SuperagentTurnImage>? images)
+    {
+        if (images is not { Count: > 0 }) return null;
+        var array = new JsonArray();
+        foreach (var image in images)
+        {
+            array.Add((JsonNode)new JsonObject
+            {
+                ["file"] = image.File,
+                ["mime"] = image.MimeType,
+                ["bytes"] = image.Bytes,
+                ["width"] = image.Width,
+                ["height"] = image.Height,
+            });
+        }
+        return array;
+    }
 
     private static long? Long(JsonObject node, string name) =>
         node[name] is JsonValue value && value.TryGetValue<long>(out var number) ? number : null;

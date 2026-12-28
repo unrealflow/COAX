@@ -316,6 +316,9 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     {
         if (SuperagentAutomationCapability.Find(AutomationService.AllJobs, id, workspace) is not { } job)
             return Task.FromResult(SuperagentOutcome.Fail("AUTOMATION_NOT_FOUND", "没有匹配该 id 的自动化作业"));
+        // 作业目标工作区还没驻留时先补状态：FireNow 按实例分配 Owner，缺实例会当成「未驻留」失败。
+        if (!string.IsNullOrWhiteSpace(job.Workspace) && !AutomationService.IsCrossWorkspaceTarget(job.Workspace))
+            WorkspaceStateFor(job.Workspace, create: true);
         var fired = AutomationService.FireNow(job.Id, job.Workspace);
         return Task.FromResult(fired
             ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
@@ -363,8 +366,8 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowList(string? workspace, string? storage, string? filter)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        var entries = _workflows.Catalog();
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
+        var entries = runner.Catalog();
         var needle = filter?.Trim() ?? "";
         var rows = new System.Text.Json.Nodes.JsonArray();
         foreach (var entry in entries)
@@ -386,18 +389,18 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
             ["workflows"] = rows,
-            ["workspace"] = _state.Cwd,
+            ["workspace"] = state.Cwd,
         });
     }
 
     async Task<SuperagentOutcome> ISuperagentCommandHost.WorkflowRunAsync(
         string? workspace, string name, string? input)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
-        EnsureServicesStarted();
-        var result = await _workflows.RunAsync(id, string.IsNullOrWhiteSpace(input) ? null : input, false)
+        EnsureServicesStarted(state);
+        var result = await runner.RunAsync(id, string.IsNullOrWhiteSpace(input) ? null : input, false)
             .ConfigureAwait(true);
         if (result["error"] is not null)
             return SuperagentOutcome.Fail("WORKFLOW_RUN_FAILED", Json.StrOf(result, "message") ?? "运行失败");
@@ -407,10 +410,10 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     async Task<SuperagentOutcome> ISuperagentCommandHost.WorkflowWaitAsync(
         string? workspace, string name, int timeoutMs)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out _, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
-        var result = await _workflows.WaitAsync(id, Math.Clamp(timeoutMs, 1_000, 600_000)).ConfigureAwait(true);
+        var result = await runner.WaitAsync(id, Math.Clamp(timeoutMs, 1_000, 600_000)).ConfigureAwait(true);
         return result["error"] is not null
             ? SuperagentOutcome.Fail("WORKFLOW_WAIT_FAILED", Json.StrOf(result, "message") ?? "等待失败")
             : SuperagentOutcome.Ok(result);
@@ -418,10 +421,10 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowStop(string? workspace, string name)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out _, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
-        _workflows.Stop(id);
+        runner.Stop(id);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
             ["name"] = name,
@@ -431,13 +434,13 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowCreate(string? workspace, string name, string? storage)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
         var clean = name.Trim();
         if (clean.Length == 0) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "脚本名不能为空");
         try
         {
-            var result = _workflows.CreateIn(clean, string.IsNullOrWhiteSpace(storage) ? "auto" : storage.Trim());
-            RefreshWorkflows();
+            var result = runner.CreateIn(clean, string.IsNullOrWhiteSpace(storage) ? "auto" : storage.Trim());
+            if (ReferenceEquals(state, _state)) RefreshWorkflows();
             return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {
                 ["name"] = clean,
@@ -453,7 +456,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowImport(string? workspace, string path)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
         if (string.IsNullOrWhiteSpace(path)) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "path 不能为空");
         if (!System.IO.File.Exists(path)) return SuperagentOutcome.Fail("WORKFLOW_FILE_NOT_FOUND", "文件不存在：" + path);
         // 免费域没有审批卡：只允许导入已注册工作区内的脚本，避免模型把任意磁盘文件引入库并运行。
@@ -462,8 +465,8 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
                 "只允许导入已注册工作区内的脚本：" + path);
         try
         {
-            var result = _workflows.Import(path);
-            RefreshWorkflows();
+            var result = runner.Import(path);
+            if (ReferenceEquals(state, _state)) RefreshWorkflows();
             return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {
                 ["name"] = result.MetaName,
@@ -514,12 +517,12 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowExport(string? workspace, string name)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out _, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
         try
         {
-            var path = _workflows.Export(id);
+            var path = runner.Export(id);
             return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {
                 ["name"] = name,
@@ -535,15 +538,15 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
     SuperagentOutcome ISuperagentCommandHost.WorkflowRename(
         string? workspace, string name, string newName)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
         var clean = newName.Trim();
         if (clean.Length == 0) return SuperagentOutcome.Fail("WORKFLOW_BAD_ARGS", "新脚本名不能为空");
         try
         {
-            _workflows.Rename(id, name, clean);
-            RefreshWorkflows();
+            runner.Rename(id, name, clean);
+            if (ReferenceEquals(state, _state)) RefreshWorkflows();
             return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {
                 ["from"] = name,
@@ -558,13 +561,13 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowDelete(string? workspace, string name)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out var state, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
         try
         {
-            _workflows.Delete(id);
-            RefreshWorkflows();
+            runner.Delete(id);
+            if (ReferenceEquals(state, _state)) RefreshWorkflows();
             return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
             {
                 ["name"] = name,
@@ -579,12 +582,12 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.WorkflowValidate(string? workspace, string name, bool deep)
     {
-        if (EnsureWorkflowWorkspace(workspace) is { } error) return error;
-        if (ResolveWorkflowId(name) is not { } id)
+        if (!TryResolveWorkflowTarget(workspace, out _, out var runner, out var error)) return error!;
+        if (ResolveWorkflowId(runner, name) is not { } id)
             return SuperagentOutcome.Fail("WORKFLOW_NOT_FOUND", "没有匹配该名称的脚本：" + name);
         try
         {
-            var diagnostics = _workflows.Validate(id, deep);
+            var diagnostics = runner.Validate(id, deep);
             return diagnostics.Ok
                 ? SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
                 {
@@ -600,25 +603,52 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
         }
     }
 
-    private SuperagentOutcome? EnsureWorkflowWorkspace(string? workspace)
+    /// <summary>
+    /// 工作流命令的目标：显式工作区按路径取（必要时建驻留状态与后台运行时），省略时用当前工作区；
+    /// 全程不切当前视图。运行时不可用时返回 false 并给出错误。
+    /// </summary>
+    private bool TryResolveWorkflowTarget(string? workspace,
+        out WorkspaceState state, out WorkflowRunner runner, out SuperagentOutcome? error)
     {
-        if (string.IsNullOrWhiteSpace(workspace)) return null;
-        var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
-        if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
-        return string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase)
-            ? null
-            : SuperagentOutcome.Fail("WORKSPACE_NOT_ACTIVE", "工作流按当前工作区操作：先切到该工作区");
+        state = _state;
+        error = null;
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
+            if (path is null)
+            {
+                error = SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+                runner = null!;
+                return false;
+            }
+            if (WorkspaceStateFor(path, create: true) is not { } target)
+            {
+                error = SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不可进入：" + workspace);
+                runner = null!;
+                return false;
+            }
+            state = target;
+        }
+        if (EnsureWorkspaceRuntime(state) is not { } runtime)
+        {
+            error = SuperagentOutcome.Fail("WORKSPACE_RUNTIME_UNAVAILABLE",
+                "工作区运行时不可用：" + WorkspaceLauncher.DisplayName(state.Cwd));
+            runner = null!;
+            return false;
+        }
+        runner = runtime.Workflows;
+        return true;
     }
 
-    private string? ResolveWorkflowId(string name)
+    private static string? ResolveWorkflowId(WorkflowRunner runner, string name)
     {
         var clean = name.Trim();
         if (clean.Length == 0) return null;
-        var entry = _workflows.Catalog().FirstOrDefault(candidate =>
+        var entry = runner.Catalog().FirstOrDefault(candidate =>
             string.Equals(candidate.Stem, clean, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(candidate.ScriptFile, clean, StringComparison.OrdinalIgnoreCase));
         if (entry is null) return null;
-        try { return _workflows.Select(entry.Stem).WorkflowId; }
+        try { return runner.Select(entry.Stem).WorkflowId; }
         catch (Exception) { return null; }
     }
 
@@ -751,17 +781,18 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.TodoOpen(string? workspace)
     {
+        // TODO 页是窗口级聚合视图：显式工作区只用于校验与回执，页面列出所有工作区的条目，不切工作区。
+        var path = _state.Cwd;
         if (!string.IsNullOrWhiteSpace(workspace))
         {
-            var path = ((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace);
-            if (path is null) return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
-            if (!string.Equals(WorkspaceLauncher.Normalize(_state.Cwd), path, StringComparison.OrdinalIgnoreCase))
-                return SuperagentOutcome.Fail("WORKSPACE_NOT_ACTIVE", "TODO 页按当前工作区打开：先切到该工作区");
+            if (((ISuperagentToolHost)this).SuperagentResolveWorkspace(workspace) is not { } resolved)
+                return SuperagentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+            path = resolved;
         }
         ShowMainPanel(MainPanel.Todo);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {
-            ["workspace"] = _state.Cwd,
+            ["workspace"] = path,
             ["opened"] = true,
         });
     }

@@ -161,6 +161,34 @@ public sealed class AnthropicMessagesChatClientTests
     }
 
     [Fact]
+    public async Task User_Image_Content_Becomes_Base64_Image_Block()
+    {
+        var stub = new StubHandler(_ => JsonResponse(ToolResponse));
+        using var client = new AnthropicMessagesChatClient(TestModel(), stub);
+        var bytes = new byte[] { 1, 2, 3, 4 };
+
+        await client.GetResponseAsync([
+            new ChatMessage(ChatRole.User, new List<AIContent>
+            {
+                new TextContent("看这张图"),
+                new DataContent(bytes, "image/png"),
+            }),
+        ]);
+
+        var body = JsonNode.Parse(stub.RequestBody!)!;
+        var blocks = body["messages"]!.AsArray()[0]!["content"]!.AsArray();
+        Assert.Equal(2, blocks.Count);
+        Assert.Equal("text", blocks[0]!["type"]!.GetValue<string>());
+        var image = blocks[1]!;
+        Assert.Equal("image", image["type"]!.GetValue<string>());
+        Assert.Equal("base64", image["source"]!["type"]!.GetValue<string>());
+        Assert.Equal("image/png", image["source"]!["media_type"]!.GetValue<string>());
+        Assert.Equal(Convert.ToBase64String(bytes), image["source"]!["data"]!.GetValue<string>());
+        // 缓存断点仍落在最后一块：同一条 user 消息里文本与图片共用前缀。
+        Assert.Equal("ephemeral", image["cache_control"]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Base_Url_With_V1_Is_Not_Duplicated()
     {
         var stub = new StubHandler(_ => JsonResponse(ToolResponse));

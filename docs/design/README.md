@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-25。目录按状态划分，135 篇文档：待实现 1 篇、已完成 113 篇、废弃 21 篇。
+> 最后整理：2026-12-28。目录按状态划分，142 篇文档：待实现 2 篇、已完成 119 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 1 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 109 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 119 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -35,12 +35,17 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（113）
+## 3. 已完成（117）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-28-superagent-image-and-path-preview.md` | Super agent 图片直读 + 输入框只读预览：composer 附件按 Anthropic `image` 块（base64）随 user 消息发送，用户气泡回显缩略图；图片字节落 `superagent\images\` 侧车、`session.json` schema v4 记引用，重启/换模型重播种按引用回读；粘贴仍插 `@路径`，任何 `@图片路径` 出只读缩略图 chip（点击灯箱），Super 与 Agent 输入框同口径 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 与 `-Probe` 均 0 warning / 0 error；Superagent + Composer + B1c 定向 290/290；`probe.ps1 shot superagent -Full` 23/23（SA4b：`previews=1 / stripVisible=True / clientImages=1`），截图 `90-super-path-preview.png`；真实多模态模型未调用 |
+| `done/2026-12-28-markdown-chatacp-parity.md` | Markdown 渲染对齐 ChatACP：`_` 不再当强调标记（`create_session` / `TODO_UNKNOWN_ID` 原样显示）、`*` 支持嵌套与三连强调、反斜杠转义与硬换行、GFM 表格 1+ 短横线分隔 + 左/中/右对齐、连续引用合并；行内代码改 textPreformat 暖色 + 12% 前景 chip + 等宽，链接默认无下划线、悬停加下划线，h2 加分隔线，列表标记留 6px 间隔 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `MarkdownAlignmentParserTests` 9 条，`--filter FullyQualifiedName~Markdown` 74/74 通过；隐藏桌面 mock 截图对照 `%TEMP%\coax-md-review\final-agent-md.png`、`v4-blocks.png`、`v3-line1.png`；悬停下划线样式已编译、隐藏桌面无法注入鼠标未目视确认 |
+| `done/2026-12-25-diff-open-in-files.md` | Diff 覆盖层标题栏新增 **Open in Files**：收起 diff → 右栏 Files 页签 → 文件树展开选中该文件 → 查看器打开同一份文件；Write 工具卡片与源代码管理行两条入口共用同一命令；删除 / 重命名后的旧路径置灰并给 tooltip 原因，绕过置灰时 toast 提示且不静默 | 已完成（2026-12-25 归档）：新探针 `COAX_PROBE_DIFF_FILES=1`（`probe.ps1 shot diff-files`）6/6 绿，截图 72a–72e；`source-control` / `keys` 探针回归；`build.ps1 -Dev -Fast` 0 warning / 0 error |
 | `done/2026-12-25-inline-row-editors.md` | TODO / 自动化 / 通知渠道：`Edit` 在条目下方就地展开同一份表单；`New` 直接落一条默认条目（TODO 空条目 / 自动化停用任务 / 通知停用渠道）并滚进视口进入编辑；右侧新建 / 编辑抽屉整体删除；新增 `CollapsiblePanel`（惰性构建、160 ms 高度 + 透明度过渡、收起后移出可视树）；顺手修 `FeishuChannelStore.Upsert` 对已有渠道保存必抛「node already has a parent」 | 已完成（2026-12-25 归档）：隔离 mock 实例三页逐页截图（New TODO 长列表滚到新行并展开、New Task 停用默认作业、New Channel 停用默认渠道、`✕`/`Cancel` 收起、渠道保存 246 B → 431 B）；动画用临时 20 s 时长抓中间帧后恢复 160 ms 复测；`build.ps1 -Dev -Fast` 0 warning / 0 error；TODO 行内 Save 未在宿主点到、导入 / 设置抽屉保持原样 |
 | `done/2026-12-25-file-tab-hover-contrast.md` | File 页签 hover 文字消失：根因是原 `:pointerover` 把前景设为 `CoaxAccent`（暗主题深色 `#3E4452`）叠在 Semi hover 灰底上；改为基态 `CoaxMuted`、hover/pressed `CoaxFg`、active `CoaxFg`，并把模板根 `PART_ContentPresenter` 背景三态置透明 | 已完成（2026-12-25 归档）：`22-hover.probe.txt` 实测 before `#ABB2BF` → after `#CCCCCC`、`tpl-bg` 透明；局部放大 `docs/evidence/2026-12-25-sidebar-visual/file-tab-hover-after.png`；`build.ps1 -Dev -Fast` 0/0；整轮 `--shot` 启动无异常、`err.txt` 0 |
+| `done/2026-12-25-new-terminal-async-start.md` | 右侧面板新建终端卡顿：`NewTerminalTabCommand` 在 UI 线程同步跑 `StartControlSession`（宿主握手超时 8 s + ConPTY 附着），面板一起冻结；改为 `EnsureStartedAsync` 后台启动 + 「Starting terminal…」占位 + `ControlConnectionReady` 交给面板 attach | 已完成（2026-12-25 归档）：新探针 `COAX_PROBE_NEW_TERMINAL=1` 同口径前后对照，点击主线程耗时 8051 ms → 12.5 ms（中位），新建窗口 ≥100 ms 帧 3 → 0，首屏与键入回显三轮全 True；4 个单测 + 110 个终端/工作台用例通过；`build.ps1 -Dev -Fast` 0/0；遗留：独立 PTY 宿主本机不可达（首屏固定 ~8 s）另记 |
+| `done/2026-12-25-pty-host-handshake.md` | 独立 PTY 宿主客户端 `PING` 恒失败：宿主对 `PING` / `KILL` / `KILLALL` / `TAIL` 只写一行内容就关流（只有 `LIST` 写 `.` 终止行），而 B3-2 后的 `ReadControlReply` 等终止行，EOF 后返回 `null` → `EnsureStarted` 恒 `False`、每次 attach 退回进程内宿主；宿主侧改为所有控制应答统一以 `.` 结束，客户端对「已读内容 + 断流」按完整应答收 | 已完成（2026-12-25 归档）：外部进程对同一管道连续 `PING` 全 `OK` 证明宿主与管道健康，临时诊断两侧时间戳显示宿主回包、客户端拿 `null`；修复后 `hostEnsure=True ms=815`、`HostDiagnostics` 五处全 `remote pid=…`、首屏 8086–8190 ms → 643–751 ms、`startSessionMs` 8100.6 → 10.8；`PtyClientRobustnessTests` 11/11、终端/工作台/本地端点 124/124、`build.ps1 -Dev -Fast -Probe` 0/0；遗留：`newterm.assert.ui-thread-block` 现红（控件实体化 21–31 ms，另立事项） |
 | `done/2026-12-25-coax-sidebar-visual-refresh.md` | 左栏视觉对齐参考稿：实底方块品牌标记、胶囊过滤框 + 放大镜、42 高导航药丸（中性激活底）、分隔线 + 全大写 `WORKSPACE` 标题（右侧「新建工作区」入口）、工作区行卡片化、会话缩进、底部读数行；分组 `+` / 工作区 `+` / 会话 `×` 三个行尾图标同列（中心 x=257.5，1440×900 像素实测） | 已完成（2026-12-25 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；静默 mock `--shot` 改前/改后各 115 PNG、`err.txt` 0；亮色主题、折叠 rail、角标 / 未读态、搜索框 focus 态未复核；本轮按用户口径只做编译检查，未跑单测 |
 | `done/2026-12-25-worker-transcript-parity.md` | Worker / Subagent 会话面板与主 Chat 面板对标：行投影收敛为 `TranscriptProjection`（工具气泡名 / 输入段 / Diff / 输出全文 / 图片 / read 行区间 / 引用站点与主面板同一实现），多帧合并收敛为 `GrokToolCallMerge`；`WorkerPool` 与子代理时间线保留合并帧供面板取用；worker 槽位旁观改为文本并尾行、工具按 `toolCallId` 原地更新 | 已完成（2026-12-25 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `WorkerTranscriptParityTests` 10 条，`Transcript` 组 86 条、`Row*` / `SessionStreamViewModelTests` 组 77 条、Subagent / Worker 组 30 条全绿；面板骨架与只读 / 进程级停止等差异按文档保留 |
 | `done/2026-12-24-coax-ui-english.md` | 界面文案英文化：COAX 自身界面 chrome（标签 / 按钮 / 菜单 / 工具提示 / 占位符 / 空态 / 状态行 / 错误提示 / toast / 面板标题 / 设置项 / 对话框标题）全部改英文并统一术语；提示词、会话流正文、系统行、日志、MCP 工具描述与用户数据保持中文，设置过滤保留中文别名 | 已完成（2026-12-24 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；desktop 全量单测 1540 / 0；新增 `UiEnglishGuardTests`（XAML 注释外无 CJK + 展示文案文件无 CJK）；mock `-Shot` 截图留证 |

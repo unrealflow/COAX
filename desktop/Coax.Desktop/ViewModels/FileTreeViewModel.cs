@@ -535,6 +535,8 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         finally
         {
             node.IsLoading = false;
+            // 目录装载是异步的：先前落空的定位请求在这一层装好后重试一次（文件面板「定位到文件」）。
+            if (_pendingReveal is { } pending && RevealAndSelect(pending)) _pendingReveal = null;
         }
     }
 
@@ -943,6 +945,41 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         Reveal(rel, selectFile: true);
         return SelectedNode is not null &&
                string.Equals(SelectedNode.FullPath, fullPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>上一次没定位成功的请求：目录还在异步枚举时，<see cref="Expand"/> 装好后重试。</summary>
+    private string? _pendingReveal;
+
+    /// <summary>
+    /// 定位并选中一个文件，容忍「树里还没有这一行」：目录缓存比磁盘旧（agent / 外部工具刚写出文件）时
+    /// 重扫该文件所在的那一层再定位；那一层自己还在异步装载时记下请求，装好后由
+    /// <see cref="Expand"/> 补一次。工作区外的路径不展开、不重扫。
+    /// </summary>
+    public bool RevealAndSelectFresh(string fullPath)
+    {
+        if (RevealAndSelect(fullPath))
+        {
+            _pendingReveal = null;
+            return true;
+        }
+        var rel = RelOf(fullPath);
+        if (rel.Length == 0 || rel.StartsWith("..", StringComparison.Ordinal)) return false;
+        var parentRel = Path.GetDirectoryName(rel)?.Replace('\\', '/') ?? "";
+        if (parentRel.Length > 0)
+        {
+            var parent = Rows.FirstOrDefault(r => r.IsDir &&
+                string.Equals(r.RelPath, parentRel, StringComparison.OrdinalIgnoreCase));
+            if (parent is not null)
+            {
+                parent.ChildrenLoaded = false;
+                LoadChildren(parent);
+                parent.IsExpanded = true;
+                RebuildVisible();
+                if (RevealAndSelect(fullPath)) return true;
+            }
+        }
+        _pendingReveal = fullPath;
+        return false;
     }
 
     /// <summary>行已选中：宿主据此把该行滚进视野。</summary>

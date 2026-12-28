@@ -916,6 +916,8 @@ public partial class MainWindowViewModel
         {
             // loopback 服务（宿主工具桥 + MCP）只在真正起 agent 时才绑端口（EnsureServicesStarted）：
             // 空工作区只需要界面，切过去不该顺手起两个监听。运行时也是按需建的，没建就跳过列表预热。
+            // cron 作业按工作区归属：先把作业目标工作区的状态备好，否则到点会按「未驻留」跳过。
+            EnsureCronWorkspaceStates();
             if (_cronHost is not null) _cronHost.Start();
             else _automation.StartScheduler();
             if (_state.Runtime is not null)

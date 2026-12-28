@@ -1251,33 +1251,62 @@
             </ScrollViewer>
           </Border>
           <!-- 图片附件：发送前可见、可单张移除；发送时转成 ACP image content block。 -->
-          <ItemsControl Grid.Row="2" ItemsSource="{Binding PendingImages}" Margin="0,0,0,4"
-                        IsVisible="{Binding HasPendingImages}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <WrapPanel />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:ImageAttachment">
-                <Border Classes="card" Padding="6,3" Margin="0,0,6,4">
-                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
-                    <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
-                            ToolTip.Tip="Click to preview" Click="OnPendingImageClick"
-                            IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
-                      <Image Source="{Binding Thumb, Converter={x:Static cx:UiNativeConverter.Instance}}" Width="26" Height="26" Stretch="UniformToFill" />
-                    </Button>
-                    <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
-                    <TextBlock Text="{Binding Label}" FontSize="{DynamicResource CoaxFsCaption}" VerticalAlignment="Center" />
-                    <TextBlock Classes="toolKind" Text="{Binding MetaText}" VerticalAlignment="Center" />
-                    <Button Classes="miniBtn" Content="Remove"
-                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveImageCommand}"
-                            CommandParameter="{Binding}" />
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <StackPanel Grid.Row="2" Spacing="{StaticResource CoaxSpaceXs}">
+            <ItemsControl ItemsSource="{Binding PendingImages}" Margin="0,0,0,4"
+                          IsVisible="{Binding HasPendingImages}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ImageAttachment">
+                  <Border Classes="card" Padding="6,3" Margin="0,0,6,4">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                      <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
+                              ToolTip.Tip="Click to preview" Click="OnPendingImageClick"
+                              IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
+                        <Image Source="{Binding Thumb, Converter={x:Static cx:UiNativeConverter.Instance}}" Width="26" Height="26" Stretch="UniformToFill" />
+                      </Button>
+                      <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
+                      <TextBlock Text="{Binding Label}" FontSize="{DynamicResource CoaxFsCaption}" VerticalAlignment="Center" />
+                      <TextBlock Classes="toolKind" Text="{Binding MetaText}" VerticalAlignment="Center" />
+                      <Button Classes="miniBtn" Content="Remove"
+                              Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveImageCommand}"
+                              CommandParameter="{Binding}" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <!-- 输入文本里的 @图片路径：只读预览（agent 收到的仍是路径文本，不生成 image block）。 -->
+            <ItemsControl ItemsSource="{Binding PathPreviews}" Margin="0,0,0,4"
+                          AutomationProperties.AutomationId="ComposerPathPreviews"
+                          IsVisible="{Binding HasPathPreviews}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ImageAttachment">
+                  <Border Classes="card" Padding="6,3" Margin="0,0,6,4"
+                          ToolTip.Tip="Preview only — the agent receives the path text">
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                      <Button Classes="iconBtn thumbBtn" Width="30" Height="30" Padding="0"
+                              ToolTip.Tip="Click to preview" Click="OnPendingImageClick"
+                              IsVisible="{Binding Thumb, Converter={x:Static conv:ObjectConverters.IsNotNull}}">
+                        <Image Source="{Binding Thumb, Converter={x:Static cx:UiNativeConverter.Instance}}" Width="26" Height="26" Stretch="UniformToFill" />
+                      </Button>
+                      <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconImage}" />
+                      <TextBlock Text="{Binding Label}" FontSize="{DynamicResource CoaxFsCaption}" VerticalAlignment="Center" />
+                      <TextBlock Classes="toolKind" Text="preview" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
           <TextBox Grid.Row="3" x:Name="ComposerInput" AutomationProperties.AutomationId="ComposerInput" Classes="composerInput"
                    Text="{Binding InputText}" IsEnabled="{Binding ComposerInputEnabled}"
                    GotFocus="OnComposerFocusChanged" LostFocus="OnComposerFocusChanged"
@@ -3511,12 +3540,17 @@
               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
               Classes.shown="{Binding DiffOpen}">
       <DockPanel>
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
           <TextBlock Grid.Column="0" Classes="overlayTitle" Text="{Binding DiffTitle}" />
-          <Button Grid.Column="1" Classes="miniBtn" Content="{Binding DiffViewToggleText}"
+          <Button Grid.Column="1" Classes="miniBtn" Content="Open in Files"
+                  ToolTip.Tip="{Binding DiffOpenInFilesHint}"
+                  ToolTip.ShowOnDisabled="True"
+                  IsEnabled="{Binding CanOpenDiffInFiles}"
+                  Command="{Binding OpenDiffInFilesCommand}" />
+          <Button Grid.Column="2" Classes="miniBtn" Content="{Binding DiffViewToggleText}"
                   ToolTip.Tip="Full file, including unchanged lines; review by hunk to see changes only"
                   Command="{Binding ToggleDiffFullFileCommand}" />
-          <Button Grid.Column="2" Classes="iconBtn" ToolTip.Tip="Close"
+          <Button Grid.Column="3" Classes="iconBtn" ToolTip.Tip="Close"
                   Command="{Binding CloseOverlaysCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconX}" />
           </Button>

@@ -31,16 +31,22 @@ internal sealed class AutomationTaskTracker
         lock (_gate) _tasks.Add(task);
         _ = task.ContinueWith(t =>
         {
-            lock (_gate) _tasks.Remove(t);
+            // 先通知再摘除：观察 Count==0 的调用方要能看到已记录的异常（单测按这个次序断言）。
             if (t.IsFaulted)
             {
                 var ex = t.Exception?.GetBaseException();
-                if (ex is not null) _onFaulted(ex);
+                if (ex is not null)
+                {
+                    try { _onFaulted(ex); }
+                    catch (Exception) { /* 日志回调失败不影响跟踪 */ }
+                }
             }
             else if (t.IsCanceled)
             {
-                _onCanceled();
+                try { _onCanceled(); }
+                catch (Exception) { /* 同上 */ }
             }
+            lock (_gate) _tasks.Remove(t);
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 

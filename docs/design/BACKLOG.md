@@ -238,6 +238,23 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | 冲突与普通修改同形 | `ChangeTracker.SideLetter()` 只映射 `A/D/?`，`UU` 落到 `M`（`:334-346`）；无徽标无计数无解决入口，右键暂存即让 git 认为冲突已解决，带 `<<<<<<<` 的文件会被提交。SCM-07 | 未开始 |
 | >500 变更不可见 | `MaxEntries=500`（`SourceControlService.cs:74`）且无过滤框，第 501 个文件不在模型里，唯一出路是「暂存所有」。SCM-12 | 未开始 |
 
+## 2.23 新建终端探针 `newterm.assert.ui-thread-block`（2026-12-25）
+
+来源：`done/2026-12-25-pty-host-handshake.md` §5、`done/2026-12-25-new-terminal-async-start.md` §5。
+独立宿主握手修好后这条断言反而常红：两次读数 `medianMs=21.4 / maxMs=30.7` 与 `medianMs=23.6 / maxMs=24.5`
+（阈值中位 ≤16、上限 50，见 `desktop/Coax.Desktop/Views/MainWindow.NewTerminalProbe.cs` 的
+`newterm.assert.ui-thread-block` 行）；宿主改造前同一条也出现过 `medianMs=22.4`，与握手无关。
+
+口径：`blockMs` 量的是一次 `NewTerminalTabCommand.Execute` 在 UI 线程上的同步占用。异步化后命令不再等 PTY，
+剩下的 12–31 ms 是点「+」时 `TerminalPanel` + XTerm 控件实例化的一次性成本——`WorkbenchViewModel.NewTerminalTab`
+在命令内把 `DetailsOpen` / `TerminalOpen` / `DetailsTab` 一并切到终端页，面板随之实体化；探针的预热轮只暖首次
+字体 / 控件初始化，每个新面板仍各付一次。机器负载会让读数落在 12–31 ms 之间。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 预热 / 复用面板 | 保留一个已实体化的 `TerminalPanel`（或按页签预创建，`MainWindow.TerminalParityProbe.cs` 的 17b 已有同思路），点击时复用控件、只换 `BoundViewModel` | 未开始（2026-12-25 只登记，未改代码、未重跑探针） |
+| 按真实分布重定阈值 | 用同探针多轮读数定门槛（例如中位 ≤32 ms、上限 50 ms），并在读数行写明采样条件；定门槛前先确认探针自身不在被测区间里引入 GC | 未开始（2026-12-25 只登记，未改代码、未重跑探针） |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 
 | 项 | 来源 | 需要的证据 | 状态 |

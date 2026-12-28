@@ -1131,6 +1131,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public Func<Task<string?>>? FilePicker { get => Composer.FilePicker; set => Composer.FilePicker = value; }
     public ObservableCollection<ImageAttachment> PendingImages => Composer.PendingImages;
     public bool HasPendingImages => Composer.HasPendingImages;
+    /// <summary>输入文本里 @图片路径 的只读预览（与待发附件分开）。</summary>
+    public ObservableCollection<ImageAttachment> PathPreviews => Composer.PathPreviews;
+    public bool HasPathPreviews => Composer.HasPathPreviews;
     public string ImageCountText => Composer.ImageCountText;
     public IAsyncRelayCommand AttachCommand => Composer.AttachCommand;
     public IAsyncRelayCommand AttachImageCommand => Composer.AttachImageCommand;
@@ -1653,7 +1656,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     TerminalTabRow IDetailsTabsHost.CreateTerminalTab(string? title, TerminalProfileConfig? profile,
         IReadOnlyList<string>? restoreLines, string? tabId, string? tabColor, string? tabIcon) =>
         Workbench.CreateTerminalTab(title, profile, restoreLines, tabId, tabColor, tabIcon);
-    void IDetailsTabsHost.EnsureTerminalStarted(TerminalTabRow row) => row.Terminal.EnsureStarted();
+    void IDetailsTabsHost.EnsureTerminalStarted(TerminalTabRow row) => row.Terminal.EnsureStartedAsync();
     void IDetailsTabsHost.CloseTerminalTab(string? id) => Workbench.CloseTerminalTabCommand.Execute(id);
     void IDetailsTabsHost.ForceCloseTerminalTab(TerminalTabRow row) => Workbench.ForceCloseTerminalTab(row);
     void IDetailsTabsHost.CloseAllTerminalTabs() => Workbench.CloseAllTerminalTabs();
@@ -2088,12 +2091,18 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>C-13：共享自动化表变更（具名处理器，关窗时可按同一引用退订）。</summary>
     private void OnAutomationSharedChanged()
     {
-        Post(() =>
-        {
-            RefreshAutomationBadge();
-            RefreshAutomationTurnMarker();
-            if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
-        });
+        // 共享表可能在调度线程变更：先回 UI 备好目标工作区状态，再刷新页面。
+        if (_ui.CheckAccess()) SyncAutomationShared();
+        else Post(SyncAutomationShared);
+    }
+
+    /// <summary>共享 cron 表变更后的 UI 收尾：补目标工作区状态 + 角标 / 页面刷新。</summary>
+    private void SyncAutomationShared()
+    {
+        EnsureCronWorkspaceStates();
+        RefreshAutomationBadge();
+        RefreshAutomationTurnMarker();
+        if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
     }
 
     /// <summary>

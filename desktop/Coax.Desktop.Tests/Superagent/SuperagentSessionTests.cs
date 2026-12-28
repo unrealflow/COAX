@@ -507,6 +507,109 @@ public sealed class SuperagentSessionTests : IDisposable
         Assert.StartsWith("重启后的问题", request.Last(message => message.Role == ChatRole.User).Text);
     }
 
+    [Fact]
+    public async Task Image_Attachment_Is_Sent_As_DataContent_And_Persisted_With_The_Turn()
+    {
+        var png = TinyPng();
+        var path = Path.Combine(_workspace, "shot.png");
+        await File.WriteAllBytesAsync(path, png);
+        var image = new ImageAttachment(path, "image/png", Convert.ToBase64String(png), png.LongLength)
+        {
+            PixelWidth = 1,
+            PixelHeight = 1,
+        };
+        var store = new SuperagentStore(_storeRoot);
+        var (session, runtime, client) = CreateRecordingSession("key-image-a", store);
+
+        Assert.True(await session.SendAsync("看图", [image]));
+
+        // 用户行回显缩略图，但 base64 不进行对象。
+        var user = Assert.Single(runtime.Rows.OfType<UserRow>());
+        Assert.Single(user.Images);
+        Assert.Equal("", user.Images[0].Base64);
+
+        // 模型请求里是文本 + DataContent（Anthropic 适配器再映射成 image 块）。
+        var request = Assert.Single(client.Requests);
+        var contents = Assert.Single(request, message => message.Role == ChatRole.User).Contents;
+        var data = Assert.Single(contents.OfType<DataContent>());
+        Assert.Equal("image/png", data.MediaType);
+        Assert.Equal(png, data.Data.ToArray());
+
+        // 落盘：回合带引用，字节在侧车目录。
+        await WaitForPersistedImagesAsync(store);
+        var turn = Assert.Single(store.LoadSnapshot().Turns);
+        var stored = Assert.Single(turn.Images!);
+        Assert.True(File.Exists(store.Images.Resolve(stored)));
+        Assert.Equal(png, store.Images.Read(stored));
+    }
+
+    [Fact]
+    public async Task Restored_Image_Turn_Shows_Thumbnail_And_Replays_The_Image()
+    {
+        var png = TinyPng();
+        var path = Path.Combine(_workspace, "shot-restore.png");
+        await File.WriteAllBytesAsync(path, png);
+        var image = new ImageAttachment(path, "image/png", Convert.ToBase64String(png), png.LongLength)
+        {
+            PixelWidth = 1,
+            PixelHeight = 1,
+        };
+        var store = new SuperagentStore(_storeRoot);
+        var (first, _, _) = CreateRecordingSession("key-image-b1", store);
+        Assert.True(await first.SendAsync("看图", [image]));
+        await WaitForPersistedImagesAsync(store);
+
+        // 换模型 Key 恢复：_sessionNeedsSeed 为 true，历史整段重放，图片按侧车引用回读。
+        var (restored, runtime, client) = CreateRecordingSession("key-image-b2", store);
+        var user = Assert.Single(runtime.Rows.OfType<UserRow>());
+        Assert.Single(user.Images);
+
+        Assert.True(await restored.SendAsync("继续"));
+        var replay = Assert.Single(client.Requests);
+        var data = replay.Where(message => message.Role == ChatRole.User)
+            .SelectMany(message => message.Contents)
+            .OfType<DataContent>()
+            .ToList();
+        Assert.Single(data);
+        Assert.Equal(png, data[0].Data.ToArray());
+    }
+
+    private static byte[] TinyPng() => Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+
+    private (SuperagentSession Session, SessionRuntime Runtime, RecordingChatClient Client) CreateRecordingSession(
+        string key, SuperagentStore store)
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel(key, "图像模型", "model-image", "http://127.0.0.1:1",
+            "sk-test", null, 100_000, 1_000,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var client = new RecordingChatClient();
+        var session = new SuperagentSession(runtime, ui, host, tools, store,
+            catalog: () => [model], clientFactory: _ => client);
+        return (session, runtime, client);
+    }
+
+    private static async Task WaitForPersistedImagesAsync(SuperagentStore store)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(store.SessionPath) &&
+                File.ReadAllText(store.SessionPath).Contains("\"images\"", StringComparison.Ordinal))
+                return;
+            await Task.Delay(20);
+        }
+    }
+
     /// <summary>每次调用都回一条正文 + usage：覆盖 MAF 把 UsageContent 随 update 透传的链路。</summary>
     private sealed class UsageChatClient : IChatClient
     {

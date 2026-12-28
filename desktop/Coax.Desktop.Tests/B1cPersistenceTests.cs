@@ -419,7 +419,7 @@ public sealed class B1cPersistenceTests : IDisposable
         await Task.WhenAll(tasks);
 
         var root = JsonNode.Parse(File.ReadAllText(store.SessionPath))!.AsObject();
-        Assert.Equal(3, root["v"]!.GetValue<int>());
+        Assert.Equal(SuperagentStore.SchemaVersion, root["v"]!.GetValue<int>());
         Assert.Equal(20, root["__rev"]!.GetValue<long>());
         Assert.Single(store.LoadTurns());
         Assert.Empty(Directory.GetFiles(dir, "*.tmp-*"));

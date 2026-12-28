@@ -37,6 +37,33 @@ public sealed class PtyClientRobustnessTests
     }
 
     [Fact]
+    public void ReadControlReply_Stops_At_Terminator_Line()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("OK\n.\nleftover\n"));
+        Assert.Equal("OK\n", PtyHostClient.ReadControlReply(stream, 1000));
+    }
+
+    /// <summary>
+    /// 宿主只写一行内容就关流（旧构建：PING / KILL / KILLALL / TAIL 不带 "." 终止行）时，应答按完整处理；
+    /// 曾把所有控制命令读成 null，`EnsureStarted()` 于是每次超时并回退进程内宿主。
+    /// </summary>
+    [Fact]
+    public void ReadControlReply_Accepts_Reply_Ended_By_Stream_Close()
+    {
+        var before = PtyHostClient.HostFaultsForTest;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("OK\n"));
+        Assert.Equal("OK\n", PtyHostClient.ReadControlReply(stream, 1000));
+        Assert.Equal(before, PtyHostClient.HostFaultsForTest);
+    }
+
+    [Fact]
+    public void ReadControlReply_Returns_Null_On_Empty_Stream()
+    {
+        using var stream = new MemoryStream();
+        Assert.Null(PtyHostClient.ReadControlReply(stream, 1000));
+    }
+
+    [Fact]
     public void ReadLineBounded_Rejects_Overlong_Line()
     {
         var before = PtyHostClient.HostFaultsForTest;

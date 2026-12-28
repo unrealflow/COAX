@@ -9,6 +9,8 @@ public enum MdInlineStyle
     Normal,
     Bold,
     Italic,
+    /// <summary>`***x***`：粗体 + 斜体。</summary>
+    BoldItalic,
     Strikethrough,
     Code,
     Link,
@@ -123,11 +125,25 @@ public sealed class MdTableRow(bool isHeader, IReadOnlyList<IReadOnlyList<MdInli
     public IReadOnlyList<IReadOnlyList<MdInline>> Cells { get; } = cells;
 }
 
-public sealed class MdTable(IReadOnlyList<MdTableRow> rows, int columns, int startLine) : MdBlock(startLine)
+/// <summary>表格列对齐（GFM 分隔行的 `:` 标记）。</summary>
+public enum MdTableAlign
+{
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+public sealed class MdTable(
+    IReadOnlyList<MdTableRow> rows, int columns, IReadOnlyList<MdTableAlign> alignments, int startLine)
+    : MdBlock(startLine)
 {
     public IReadOnlyList<MdTableRow> Rows { get; } = rows;
 
     public int Columns { get; } = columns;
+
+    /// <summary>每列对齐；长度可能小于 <see cref="Columns"/>，缺省为左对齐。</summary>
+    public IReadOnlyList<MdTableAlign> Alignments { get; } = alignments;
 }
 
 public sealed class MdImage(string alt, string source, int startLine) : MdBlock(startLine)
@@ -181,9 +197,11 @@ public sealed class MarkdownParser
     private readonly List<string> _fenceBody = [];
     private readonly List<string> _paragraph = [];
     private readonly List<string> _table = [];
+    private readonly List<string> _quoteLines = [];
     private List<string>? _math;
     private int _paragraphStartLine = -1;
     private int _tableStartLine = -1;
+    private int _quoteStartLine = -1;
     private int _fenceStartLine = -1;
     private int _mathStartLine = -1;
     private int _segmentStartLine;
@@ -229,6 +247,8 @@ public sealed class MarkdownParser
         _fenceBody.Clear();
         _paragraph.Clear();
         _table.Clear();
+        _quoteLines.Clear();
+        _quoteStartLine = -1;
         _math = null;
     }
 
@@ -278,6 +298,7 @@ public sealed class MarkdownParser
             var trimmed = line.TrimStart();
             if (trimmed.StartsWith("```", StringComparison.Ordinal))
             {
+                FlushQuote();
                 FlushParagraph();
                 FlushTable();
                 _fence = trimmed[3..].Trim();
@@ -287,6 +308,7 @@ public sealed class MarkdownParser
 
             if (trimmed.StartsWith("$$", StringComparison.Ordinal))
             {
+                FlushQuote();
                 FlushParagraph();
                 FlushTable();
                 var rest = trimmed[2..];
@@ -312,6 +334,7 @@ public sealed class MarkdownParser
 
             if (trimmed.Length == 0)
             {
+                FlushQuote();
                 FlushParagraph();
                 FlushTable();
                 continue;
@@ -319,6 +342,7 @@ public sealed class MarkdownParser
 
             if (trimmed.StartsWith('|') && trimmed.EndsWith('|') && trimmed.Length > 2)
             {
+                FlushQuote();
                 FlushParagraph();
                 if (_table.Count == 0) _tableStartLine = lineIndex;
                 _table.Add(line);
@@ -328,15 +352,36 @@ public sealed class MarkdownParser
             FlushTable();
             var indent = line.Length - trimmed.Length;
 
-            if (trimmed[0] == '#')
+            if (trimmed.StartsWith("> ", StringComparison.Ordinal) || trimmed == ">")
             {
                 FlushParagraph();
-                var level = trimmed.TakeWhile(c => c == '#').Count();
-                var body = trimmed[level..].Trim();
-                if (body.Length == 0) body = trimmed;
-                var inlines = ParseInlines(body);
-                Add(new MdHeading(level > 6 ? 6 : level, inlines, lineIndex));
+                FlushTable();
+                if (_quoteLines.Count == 0) _quoteStartLine = lineIndex;
+                _quoteLines.Add(trimmed.Length > 2 ? trimmed[2..] : "");
                 continue;
+            }
+
+            FlushQuote();
+
+            if (trimmed[0] == '#')
+            {
+                var level = trimmed.TakeWhile(c => c == '#').Count();
+                // 参考端口径：`#` 后必须有空格；`##标题` 按普通段落。
+                if (level <= 6 && level < trimmed.Length && (trimmed[level] == ' ' || trimmed[level] == '\t'))
+                {
+                    var body = trimmed[level..].Trim();
+                    // 去掉结尾的闭合井号：`## 标题 ##`。
+                    var hash = body.Length;
+                    while (hash > 0 && body[hash - 1] == '#') hash--;
+                    if (hash < body.Length && hash > 0 && (body[hash - 1] == ' ' || body[hash - 1] == '\t'))
+                        body = body[..hash].TrimEnd();
+                    if (body.Length > 0)
+                    {
+                        FlushParagraph();
+                        Add(new MdHeading(level, ParseInlines(body), lineIndex));
+                        continue;
+                    }
+                }
             }
 
             if (IsBullet(trimmed, out var bulletBody))
@@ -350,14 +395,6 @@ public sealed class MarkdownParser
             {
                 FlushParagraph();
                 AddListItem(marker, orderedBody, indent, lineIndex);
-                continue;
-            }
-
-            if (trimmed.StartsWith("> ", StringComparison.Ordinal) || trimmed == ">")
-            {
-                FlushParagraph();
-                var quote = trimmed.Length > 2 ? trimmed[2..] : "";
-                Add(new MdQuote(ParseInlines(quote), lineIndex));
                 continue;
             }
 
@@ -396,6 +433,7 @@ public sealed class MarkdownParser
         var tailTable = _table.Count > 0 && _tableStartLine >= 0;
         var tailParagraphStart = _paragraphStartLine;
         var tailTableStart = _tableStartLine;
+        FlushQuote();
         FlushParagraph();
         FlushTable();
         TailParagraphStartLine = tail ? tailParagraphStart : -1;
@@ -445,6 +483,21 @@ public sealed class MarkdownParser
         Add(new MdListItem(glyph, indent, isTask, done, ParseInlines(text), lineIndex));
     }
 
+    /// <summary>连续 `>` 行并成一个引用块，行间用硬换行，左竖条连续。</summary>
+    private void FlushQuote()
+    {
+        if (_quoteLines.Count == 0) return;
+        var inlines = new List<MdInline>();
+        for (var i = 0; i < _quoteLines.Count; i++)
+        {
+            if (i > 0) inlines.Add(MdInline.LineBreak);
+            inlines.AddRange(ParseInlines(_quoteLines[i]));
+        }
+        Add(new MdQuote(inlines, _quoteStartLine));
+        _quoteLines.Clear();
+        _quoteStartLine = -1;
+    }
+
     private void FlushParagraph()
     {
         if (_paragraph.Count == 0) return;
@@ -478,6 +531,9 @@ public sealed class MarkdownParser
         var columns = rows.Max(c => c.Count);
         if (columns == 0) return;
 
+        var alignments = hasSeparator
+            ? rows[1].Select(ParseAlign).Concat(Enumerable.Repeat(MdTableAlign.None, Math.Max(0, columns - rows[1].Count))).ToArray()
+            : [];
         var parsedRows = new List<MdTableRow>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
         {
@@ -490,31 +546,64 @@ public sealed class MarkdownParser
             }
             parsedRows.Add(new MdTableRow(i == 0, cells));
         }
-        Add(new MdTable(parsedRows, columns, _tableStartLine));
+        Add(new MdTable(parsedRows, columns, alignments, _tableStartLine));
     }
 
-    /// <summary>行内语法：`code`、**粗体**、*斜体* / _斜体_、~~删除线~~、[文本](链接)、![alt](src)（行内降级为 alt）、$…$。</summary>
+    /// <summary>
+    /// 行内语法，口径对齐 ChatACP 参考端：`code`、**粗体**、*斜体*（`_` 不参与强调）、~~删除线~~、
+    /// [文本](链接)、![alt](src)（行内降级为 alt）、$…$、反斜杠转义与硬换行。
+    /// 单词内的 `_` 一律按字面输出，标识符（create_session / TODO_UNKNOWN_ID）不会被强调吞掉。
+    /// </summary>
     public static IReadOnlyList<MdInline> ParseInlines(string text) => AppendInlines(text);
 
     private static List<MdInline> AppendInlines(string text)
     {
         var target = new List<MdInline>();
+        AppendInlineRange(text, 0, text.Length, MdInlineStyle.Normal, target);
+        return target;
+    }
+
+    private static void AppendInlineRange(string text, int start, int end, MdInlineStyle baseStyle, List<MdInline> target)
+    {
         var buffer = new System.Text.StringBuilder();
 
         void Flush()
         {
             if (buffer.Length == 0) return;
-            AddTextWithFileRefs(target, buffer.ToString());
+            AddTextWithFileRefs(target, buffer.ToString(), baseStyle);
             buffer.Clear();
         }
 
-        for (var i = 0; i < text.Length; i++)
+        for (var i = start; i < end; i++)
         {
+            var c = text[i];
+
+            // 反斜杠转义：标点按字面输出；行尾反斜杠按硬换行。
+            if (c == '\\' && i + 1 < end)
+            {
+                var next = text[i + 1];
+                if (next == '\n')
+                {
+                    Flush();
+                    target.Add(MdInline.LineBreak);
+                    i++;
+                    continue;
+                }
+                if (IsAsciiPunctuation(next))
+                {
+                    buffer.Append(next);
+                    i++;
+                    continue;
+                }
+                buffer.Append('\\');
+                continue;
+            }
+
             // 行内公式：TeX 原文交给排版层的可绘制 run（Unicode 上下标靠字体字形，缺字会渲染成点）。
-            if (text[i] == '$')
+            if (c == '$')
             {
                 var mathEnd = MarkdownSyntax.FindInlineMathEnd(text, i);
-                if (mathEnd > i)
+                if (mathEnd > i && mathEnd < end)
                 {
                     Flush();
                     target.Add(MdInline.Math(text[(i + 1)..mathEnd]));
@@ -523,25 +612,26 @@ public sealed class MarkdownParser
                 }
             }
 
-            if (text[i] == '`')
+            // 行内代码：不跨行；path:line 形态按文件引用处理。
+            if (c == '`')
             {
-                var end = text.IndexOf('`', i + 1);
-                if (end > i)
+                var close = text.IndexOf('`', i + 1, end - i - 1);
+                if (close > i && text.AsSpan(i + 1, close - i - 1).IndexOf('\n') < 0)
                 {
                     Flush();
-                    var code = text[(i + 1)..end];
+                    var code = text[(i + 1)..close];
                     target.Add(MdInline.TextRun(code, MdInlineStyle.Code, FileRefParser.LooksLikeFileRef(code)));
-                    i = end;
+                    i = close;
                     continue;
                 }
             }
 
-            if (text[i] == '!' && i + 1 < text.Length && text[i + 1] == '[' &&
-                TryParseImage(text[i..], out var alt, out _))
+            // 行内图片没有块级布局：显示 alt（对齐 GitHub 的降级行为）。
+            if (c == '!' && i + 1 < end && text[i + 1] == '[' &&
+                TryParseImage(text[i..end], out var alt, out _))
             {
-                // 行内图片没有块级布局：显示 alt（对齐 GitHub 的降级行为）。
-                var close = text.IndexOf(']', i + 2);
-                var paren = text.IndexOf(')', close + 2);
+                var close = text.IndexOf(']', i + 2, end - i - 2);
+                var paren = close > i ? text.IndexOf(')', close + 2, end - close - 2) : -1;
                 if (close > i && paren > close)
                 {
                     Flush();
@@ -551,48 +641,51 @@ public sealed class MarkdownParser
                 }
             }
 
-            if (text[i] == '*' && i + 1 < text.Length && text[i + 1] == '*')
+            if (c == '~' && i + 1 < end && text[i + 1] == '~')
             {
-                var end = text.IndexOf("**", i + 2, StringComparison.Ordinal);
-                if (end > i)
+                var close = text.IndexOf("~~", i + 2, end - i - 2, StringComparison.Ordinal);
+                if (close > i + 2)
                 {
                     Flush();
-                    target.Add(MdInline.TextRun(text[(i + 2)..end], MdInlineStyle.Bold));
-                    i = end + 1;
+                    AppendInlineRange(text, i + 2, close, MdInlineStyle.Strikethrough, target);
+                    i = close + 1;
                     continue;
                 }
             }
 
-            if (text[i] == '~' && i + 1 < text.Length && text[i + 1] == '~')
+            // 强调只用 `*`：`***` 粗斜体、`**` 粗体、`*` 斜体；`_` 保持字面（参考端口径）。
+            if (c == '*')
             {
-                var end = text.IndexOf("~~", i + 2, StringComparison.Ordinal);
-                if (end > i)
+                var run = 1;
+                while (i + run < end && text[i + run] == '*' && run < 3) run++;
+                var contentStart = i + run;
+                if (contentStart < end && text[contentStart] != ' ' && text[contentStart] != '\n')
                 {
-                    Flush();
-                    target.Add(MdInline.TextRun(text[(i + 2)..end], MdInlineStyle.Strikethrough));
-                    i = end + 1;
-                    continue;
+                    var close = FindEmphasisClose(text, contentStart, end, run);
+                    if (close > contentStart)
+                    {
+                        Flush();
+                        var add = run switch
+                        {
+                            1 => MdInlineStyle.Italic,
+                            2 => MdInlineStyle.Bold,
+                            _ => MdInlineStyle.BoldItalic,
+                        };
+                        AppendInlineRange(text, contentStart, close, CombineStyle(baseStyle, add), target);
+                        i = close + run - 1;
+                        continue;
+                    }
                 }
+                buffer.Append('*');
+                continue;
             }
 
-            if ((text[i] == '*' || text[i] == '_') && i + 1 < text.Length && text[i + 1] != ' ')
+            if (c == '[')
             {
-                var end = text.IndexOf(text[i], i + 1);
-                if (end > i + 1)
+                var close = text.IndexOf(']', i + 1, end - i - 1);
+                if (close > i && close + 1 < end && text[close + 1] == '(')
                 {
-                    Flush();
-                    target.Add(MdInline.TextRun(text[(i + 1)..end], MdInlineStyle.Italic));
-                    i = end;
-                    continue;
-                }
-            }
-
-            if (text[i] == '[')
-            {
-                var close = text.IndexOf(']', i + 1);
-                if (close > i && close + 1 < text.Length && text[close + 1] == '(')
-                {
-                    var paren = text.IndexOf(')', close + 2);
+                    var paren = text.IndexOf(')', close + 2, end - close - 2);
                     if (paren > close)
                     {
                         Flush();
@@ -606,32 +699,86 @@ public sealed class MarkdownParser
                 }
             }
 
-            buffer.Append(text[i]);
+            // 换行：硬换行（行尾两个空格）与普通换行都断行，参考端以 <br> 呈现。
+            if (c == '\n')
+            {
+                var trimmed = buffer.Length;
+                while (trimmed > 0 && buffer[trimmed - 1] == ' ') trimmed--;
+                if (trimmed < buffer.Length) buffer.Length = trimmed;
+                Flush();
+                target.Add(MdInline.LineBreak);
+                continue;
+            }
+
+            buffer.Append(c);
         }
 
         Flush();
-        return target;
+    }
+
+    /// <summary>从内容起点找强调闭合符；跳过转义与更长的一串星号。</summary>
+    private static int FindEmphasisClose(string text, int contentStart, int end, int run)
+    {
+        for (var j = contentStart; j + run <= end; j++)
+        {
+            if (text[j] != '*') continue;
+            if (IsEscaped(text, j)) continue;
+            var matches = 1;
+            while (matches < run && j + matches < end && text[j + matches] == '*') matches++;
+            if (matches < run)
+            {
+                j += matches - 1;
+                continue;
+            }
+            // 更长的一串星号属于外层强调，不作为本次闭合。
+            if (j + run < end && text[j + run] == '*') continue;
+            if (j > contentStart && (text[j - 1] == ' ' || text[j - 1] == '\n')) continue;
+            return j;
+        }
+        return -1;
+    }
+
+    private static bool IsEscaped(string text, int index)
+    {
+        var slashes = 0;
+        for (var k = index - 1; k >= 0 && text[k] == '\\'; k--) slashes++;
+        return slashes % 2 == 1;
+    }
+
+    private static bool IsAsciiPunctuation(char c) =>
+        c is >= '!' and <= '/' or >= ':' and <= '@' or >= '[' and <= '`' or >= '{' and <= '~';
+
+    private static MdInlineStyle CombineStyle(MdInlineStyle baseStyle, MdInlineStyle add)
+    {
+        if (baseStyle == MdInlineStyle.Strikethrough) return MdInlineStyle.Strikethrough;
+        var bold = baseStyle is MdInlineStyle.Bold or MdInlineStyle.BoldItalic ||
+                   add is MdInlineStyle.Bold or MdInlineStyle.BoldItalic;
+        var italic = baseStyle is MdInlineStyle.Italic or MdInlineStyle.BoldItalic ||
+                     add is MdInlineStyle.Italic or MdInlineStyle.BoldItalic;
+        if (bold && italic) return MdInlineStyle.BoldItalic;
+        if (bold) return MdInlineStyle.Bold;
+        return italic ? MdInlineStyle.Italic : baseStyle;
     }
 
     /// <summary>纯文本段按 <see cref="FileRefParser.Scan"/> 切开：命中段记为文件引用。</summary>
-    private static void AddTextWithFileRefs(List<MdInline> target, string text)
+    private static void AddTextWithFileRefs(List<MdInline> target, string text, MdInlineStyle style)
     {
         var spans = FileRefParser.Scan(text);
         if (spans.Count == 0)
         {
-            target.Add(MdInline.TextRun(text));
+            target.Add(MdInline.TextRun(text, style));
             return;
         }
 
         var cursor = 0;
         foreach (var span in spans)
         {
-            if (span.Start > cursor) target.Add(MdInline.TextRun(text[cursor..span.Start]));
+            if (span.Start > cursor) target.Add(MdInline.TextRun(text[cursor..span.Start], style));
             var value = text.Substring(span.Start, span.Length);
-            target.Add(MdInline.TextRun(value, MdInlineStyle.Normal, fileRef: true));
+            target.Add(MdInline.TextRun(value, style, fileRef: true));
             cursor = span.Start + span.Length;
         }
-        if (cursor < text.Length) target.Add(MdInline.TextRun(text[cursor..]));
+        if (cursor < text.Length) target.Add(MdInline.TextRun(text[cursor..], style));
     }
 
     private static List<string> SplitCells(string line)
@@ -662,12 +809,21 @@ public sealed class MarkdownParser
         return cells;
     }
 
+    /// <summary>GFM 分隔格：可选冒号 + 至少 1 个短横线；参考端同样按 1+ 容错。</summary>
     private static bool IsSeparatorCell(string cell)
     {
         var t = cell.Trim();
-        if (t.Length < 3) return false;
-        t = t.TrimStart(':').TrimEnd(':');
-        return t.Length >= 3 && t.All(c => c == '-');
+        if (t.Length == 0) return false;
+        var core = t.TrimStart(':').TrimEnd(':');
+        return core.Length >= 1 && core.All(c => c == '-');
+    }
+
+    private static MdTableAlign ParseAlign(string cell)
+    {
+        var t = cell.Trim();
+        var left = t.StartsWith(':');
+        var right = t.EndsWith(':');
+        return left && right ? MdTableAlign.Center : right ? MdTableAlign.Right : left ? MdTableAlign.Left : MdTableAlign.None;
     }
 
     private static bool TryParseImage(string line, out string alt, out string source)

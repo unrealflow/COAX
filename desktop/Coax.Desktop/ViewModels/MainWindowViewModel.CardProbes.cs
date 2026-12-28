@@ -38,7 +38,7 @@ public partial class MainWindowViewModel
 
         record.Text = "worker 思考：先看上下文，确认写入通道。";
         record.Status = "completed";
-        UpdateWorkerRow(row, record);
+        UpdateWorkerRow(row, record, Cwd, null);
 
         var sticky = WorkerThinkingFoldMode;
         WorkerThinkingFoldMode = FoldMode.Expanded;
@@ -53,7 +53,7 @@ public partial class MainWindowViewModel
         _workerTranscriptRows[later.Id] = laterRow;
         WorkerTranscript.Add(laterRow);
         later.Status = "completed";
-        UpdateWorkerRow(laterRow, later);
+        UpdateWorkerRow(laterRow, later, Cwd, null);
 
         // 首条记录直接以 completed 到达：必须沿用粘性档，不能落到默认 Collapsed。
         WorkerThinkingFoldMode = FoldMode.Expanded;
