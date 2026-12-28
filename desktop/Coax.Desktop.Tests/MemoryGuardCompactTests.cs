@@ -58,8 +58,33 @@ public sealed class MemoryGuardCompactTests
     }
 
     [Fact]
-    public void GapAndFragStillTrigger()
+    public void CommitTriggerRisesAboveThePostCompactBase()
     {
+        // 2026-12-28 空闲日志：priv 稳定在 480–510 MB，压缩每 45 s 一次、gcPause 8 s/h。
+        // 底座 490 MB 时提交触发线必须抬到 500 MB，否则整堆 gen2 会按固定 440 MB 线无限重复。
+        try
+        {
+            MemoryGuard.ResetCompactCooldownForTest();
+            MemoryGuard.SetCommitBaseMbForTest(490);
+            Assert.Equal(500, MemoryGuard.CommitTriggerMbForTest);
+            Assert.False(MemoryGuard.CompactDueForTest(499, 0, 0),
+                "flat private commit below base + slack must not schedule another compaction");
+            Assert.True(MemoryGuard.CompactDueForTest(500, 0, 0),
+                "real growth past base + slack still schedules compaction");
+            MemoryGuard.ResetCompactCooldownForTest();
+            // 空段 / 碎片单独超线时不受提交底座影响。
+            var gapMb = MemoryGuard.GapCompactBytesForTest / (1024 * 1024);
+            Assert.True(MemoryGuard.CompactDueForTest(400, gapMb, 0));
+        }
+        finally
+        {
+            MemoryPolicy.ResetForTest();
+            MemoryGuard.ResetCompactCooldownForTest();
+        }
+    }
+
+    [Fact]
+    public void GapAndFragStillTrigger()    {
         MemoryGuard.ResetCompactCooldownForTest();
         Assert.False(MemoryGuard.CompactDueForTest(0, 0, 0));
         var gapMb = MemoryGuard.GapCompactBytesForTest / (1024 * 1024);

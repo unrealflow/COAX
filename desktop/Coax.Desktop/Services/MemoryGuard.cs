@@ -243,6 +243,21 @@ public static class MemoryGuard
     private static int _compactNoGain;
     private static int _maintenanceNoGain;
 
+    /// <summary>
+    /// 专用提交底座（MB）：压缩后 5 s 仍保留的水平。提交超线触发改为「底座 + 余量」，
+    /// 压完立刻回弹的压缩不再被当成收益、也不会按固定硬上限每 30–45 s 重复整堆 gen2。
+    /// </summary>
+    private static long _commitBaseMb;
+    private static int _commitEvalPending;
+    private static long _commitEvalAt;
+    private static long _commitEvalPreMb;
+
+    /// <summary>提交触发相对底座留出的余量：小于它说明专用提交没有真的增长。</summary>
+    private const long CommitBaseSlackMb = 10;
+
+    /// <summary>压缩后 5 s 仍保留的专用提交降幅达到这个量才算真实收益。</summary>
+    private const long CommitKeptGainMb = 4;
+
     private static readonly long[] _slopeTicks = new long[MemoryPolicy.SlopeRingSize];
     private static readonly long[] _slopePrivate = new long[MemoryPolicy.SlopeRingSize];
     private static readonly long[] _slopeCommitted = new long[MemoryPolicy.SlopeRingSize];
@@ -719,6 +734,27 @@ public static class MemoryGuard
             Volatile.Write(ref _maintEvalPending, 0);
             StartTrace.Mark($"memory.gc.maint.eval gapGain={gain / Mb} noGain={_maintenanceNoGain}");
         }
+
+        // 压缩收益要等回弹后才能判定：压缩结束 5 s 仍低于压缩前 ≥4 MB 才算压住了；
+        // 立刻回弹的压缩只记录底座，不把瞬时降幅当作下次压缩的依据。
+        if (Volatile.Read(ref _commitEvalPending) == 1 && now >= _commitEvalAt)
+        {
+            var currentMb = Volatile.Read(ref _privateMb);
+            var keptMb = _commitEvalPreMb - currentMb;
+            if (keptMb >= CommitKeptGainMb)
+            {
+                Volatile.Write(ref _commitBaseMb, currentMb);
+            }
+            else
+            {
+                var previous = Volatile.Read(ref _commitBaseMb);
+                Volatile.Write(ref _commitBaseMb, Math.Max(previous, _commitEvalPreMb));
+            }
+            Volatile.Write(ref _commitEvalPending, 0);
+            StartTrace.Mark(
+                $"memory.commit.base base={Volatile.Read(ref _commitBaseMb)} kept={keptMb} " +
+                $"from={_commitEvalPreMb} now={currentMb}");
+        }
     }
 
     private static string GcStat()
@@ -989,7 +1025,7 @@ public static class MemoryGuard
     {
         // Commit overage is its own trigger: idle sessions can hold >440 MB with gap/frag clear
         // and no turn-finish event to set the pending flag.
-        if (Volatile.Read(ref _compactWanted) == 0 && PrivateMb >= CommitCompactMb)
+        if (Volatile.Read(ref _compactWanted) == 0 && PrivateMb >= CommitTriggerMb())
             MarkCompactWanted();
         if (Volatile.Read(ref _compactWanted) == 0) return;
         var snapshot = ReadSnapshot();
@@ -1033,7 +1069,20 @@ public static class MemoryGuard
     private static bool OverCompactThreshold(Snapshot snapshot) =>
         snapshot.GapBytes >= GapCompactBytes ||
         snapshot.FragBytes >= FragCompactBytes ||
-        snapshot.PrivateMb >= CommitCompactMb;
+        snapshot.PrivateMb >= CommitTriggerMb();
+
+    /// <summary>
+    /// 专用提交触发线：硬上限与「压缩后底座 + 余量」取大。
+    /// 空闲态专用提交稳定在硬上限之上时，整堆 gen2 压不下去、几秒内又回弹；
+    /// 没有这个余量，每次压缩都会因瞬时降幅被记为有收益，间隔退回 30 s 后无限重复。
+    /// </summary>
+    private static long CommitTriggerMb()
+    {
+        var baseline = Volatile.Read(ref _commitBaseMb);
+        return baseline > 0
+            ? Math.Max(CommitCompactMb, baseline + CommitBaseSlackMb)
+            : CommitCompactMb;
+    }
 
     private static bool CompactDue(Snapshot snapshot)
     {
@@ -1101,6 +1150,12 @@ public static class MemoryGuard
 
     internal static long CommitCompactMbForTest => CommitCompactMb;
 
+    /// <summary>单测：提交触发线（MB），已含压缩后底座的余量。</summary>
+    internal static long CommitTriggerMbForTest => CommitTriggerMb();
+
+    /// <summary>单测：设置压缩后底座（模拟一次压缩留下的专用提交水平）。</summary>
+    internal static void SetCommitBaseMbForTest(long mb) => Volatile.Write(ref _commitBaseMb, mb);
+
     internal static long BusyCompactPrivateMbForTest => BusyCompactPrivateMb;
 
     /// <summary>单测入口：回合中是否让路只取决于当前私有提交与兜底阈值。</summary>
@@ -1137,6 +1192,8 @@ public static class MemoryGuard
     {
         _compactPauseBackoff = 0;
         _compactNoGain = 0;
+        Volatile.Write(ref _commitBaseMb, 0);
+        Volatile.Write(ref _commitEvalPending, 0);
         Volatile.Write(ref _lastReliefTicks, Environment.TickCount64);
         Volatile.Write(ref _lastCompactTicks, 0);
         Volatile.Write(ref _bigRegionScans, 0);
@@ -1201,11 +1258,16 @@ public static class MemoryGuard
         Volatile.Write(ref _lastCompactGainMb, gain / Mb);
         Volatile.Write(ref _lastCompactPauseMs, (long)pauseMs);
         _lastCompactAtTicks = now;
+        // 收益判定留到 5 s 后（回弹后再看）：Sample 里写 memory.commit.base。
+        _commitEvalPreMb = before.PrivateMb;
+        _commitEvalAt = now + 5_000;
+        Volatile.Write(ref _commitEvalPending, 1);
         StartTrace.Mark(
             $"memory.gc.compact claim={before.PrivateMb}->{after.PrivateMb} " +
             $"gap={before.GapBytes / Mb}->{after.GapBytes / Mb} " +
             $"frag={before.FragBytes / Mb}->{after.FragBytes / Mb} " +
             $"priv={privateGain / Mb} gain={gain / Mb} {reason} loh={(loh ? 1 : 0)} " +
+            $"base={CommitTriggerMb()} " +
             $"backoff={_compactNoGain}+{_compactPauseBackoff} " +
             $"ms={clock.ElapsedMilliseconds} pause={pauseMs:0} " +
             $"gcc2={GC.CollectionCount(2) - gc2Before} gc={GcStat()}");

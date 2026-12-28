@@ -274,6 +274,8 @@ public sealed class LeaderSessionClaimStore
         int pollIntervalMs = 1000)
     {
         var gate = new object();
+        var file = FilePath(sessionId, cwd);
+        var stamp = new ClaimFileStamp(file);
         var last = Serialize(Read(sessionId, cwd));
         var alive = true;
 
@@ -282,6 +284,8 @@ public sealed class LeaderSessionClaimStore
             lock (gate)
             {
                 if (!alive) return;
+                // 每秒一次的轮询只读文件戳：claim 由 AtomicFile 整体替换，未变时不必读盘 + 解析 + 序列化。
+                if (!stamp.Changed()) return;
                 var claim = Read(sessionId, cwd);
                 var serialized = Serialize(claim);
                 if (string.Equals(serialized, last, StringComparison.Ordinal)) return;
@@ -297,6 +301,47 @@ public sealed class LeaderSessionClaimStore
             lock (gate) alive = false;
             timer.Dispose();
         });
+    }
+
+    /// <summary>
+    /// claim 文件的变更戳（存在性 + 最后写入时间 + 长度）。<see cref="FileInfo.Refresh"/> 只做一次 stat，
+    /// 不变时整轮轮询不产生读盘与 JSON 分配。
+    /// </summary>
+    private sealed class ClaimFileStamp
+    {
+        private readonly FileInfo _info;
+        private bool _exists;
+        private long _ticks;
+        private long _length;
+
+        public ClaimFileStamp(string file)
+        {
+            _info = new FileInfo(file);
+            _exists = _info.Exists;
+            _ticks = _exists ? _info.LastWriteTimeUtc.Ticks : 0;
+            _length = _exists ? _info.Length : 0;
+        }
+
+        public bool Changed()
+        {
+            try
+            {
+                _info.Refresh();
+                var exists = _info.Exists;
+                var ticks = exists ? _info.LastWriteTimeUtc.Ticks : 0;
+                var length = exists ? _info.Length : 0;
+                if (exists == _exists && ticks == _ticks && length == _length) return false;
+                _exists = exists;
+                _ticks = ticks;
+                _length = length;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 读不到戳时按「有变化」处理：下一轮照常读文件并按解析结果去重。
+                return true;
+            }
+        }
     }
 
     private static string Serialize(LeaderSessionClaim? claim) =>

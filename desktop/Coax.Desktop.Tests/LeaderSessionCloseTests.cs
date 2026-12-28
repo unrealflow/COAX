@@ -49,6 +49,37 @@ public sealed class LeaderSessionCloseTests
     }
 
     [Fact]
+    public void Watch_PollsTheFileStamp_AndFiresOnlyOnChange()
+    {
+        // 2026-12-28 空闲日志：7 个会话各挂一条 1 s 看护，旧实现每秒读盘 + 解析 + 重新序列化。
+        // 改成先看文件戳：文件未变时整轮没有读盘与 JSON 分配，变更仍在同一拍可达。
+        var root = TempRoot();
+        try
+        {
+            var store = NewStore(root);
+            const string cwd = @"D:\work\watch";
+            WriteClaim(store, cwd, new LeaderSessionOwner(SelfWindow, SelfPid, 1));
+            var callbacks = 0;
+            var lastOwner = "";
+            using var changed = new ManualResetEventSlim(false);
+            using var watch = store.Watch("sid-claim", cwd, claim =>
+            {
+                Interlocked.Increment(ref callbacks);
+                lastOwner = claim?.Owner?.WindowId ?? "";
+                changed.Set();
+            }, pollIntervalMs: 30);
+            Assert.Equal(1, Volatile.Read(ref callbacks)); // 初始回调
+            changed.Reset();
+            Thread.Sleep(250);
+            Assert.Equal(1, Volatile.Read(ref callbacks)); // 文件未变：不再回调
+            WriteClaim(store, cwd, new LeaderSessionOwner("w-other-000002", OtherLivePid, 2));
+            Assert.True(changed.Wait(3000), "claim 文件变化必须在下一次轮询送达");
+            Assert.Equal("w-other-000002", lastOwner);
+        }
+        finally { Cleanup(root); }
+    }
+
+    [Fact]
     public void CanClose_NoClaim_IsFalse()
     {
         var root = TempRoot();

@@ -46,6 +46,8 @@ public partial class MainWindow : Window
     /// <summary>左栏底部内存读数：5 s 刷新一次。</summary>
     private readonly DispatcherTimer _memoryReadoutTimer;
     private TextBlock? _memoryReadoutText;
+    /// <summary>上一次写进读数的专用字节（MB）：值没变就不重写文本，避免每 5 s 一次无意义的布局失效。</summary>
+    private long _memoryReadoutMb = -1;
     private bool _anchorActive;
     private bool _anchorPrepend;
     private double _anchorOffset;
@@ -789,6 +791,9 @@ public partial class MainWindow : Window
     {
         if (_memoryReadoutText is not { } text) return;
         var mb = MemoryGuard.PrivateMb;
+        // 5 s 一拍但读数只在真的变化时重写：同一 MB 值反复赋值会让文本重新测量、抬高 layouts。
+        if (mb == _memoryReadoutMb) return;
+        _memoryReadoutMb = mb;
         text.Text = mb > 0 ? $"MEMORY {mb:N0} MB" : "MEMORY —";
     }
 
