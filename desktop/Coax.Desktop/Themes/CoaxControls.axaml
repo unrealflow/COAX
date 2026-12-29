@@ -2107,6 +2107,40 @@
   <Style Selector=".noMotion Border.contextPopover">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
+  <!-- 按压反馈（≤100 ms）：行 / 页签 / 菜单 / 小按钮按下时轻微压暗并下沉 1 px；松开立即回弹。
+       与 iconBtn 的 scale(.94) 同一语义，只补此前没有 pressed 态的常用按钮类。 -->
+  <Style Selector="Button.rowBtn:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.chatTab:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.menuItem:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.chMenuItem:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.miniBtn:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.optionBtn:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.loadEarlier:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
+  <Style Selector="Button.paneTab:pressed">
+    <Setter Property="Opacity" Value="0.82" />
+    <Setter Property="RenderTransform" Value="translateY(1px)" />
+  </Style>
 </Styles>
 
 

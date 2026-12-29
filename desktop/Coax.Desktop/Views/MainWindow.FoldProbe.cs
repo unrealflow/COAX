@@ -3668,6 +3668,9 @@ public partial class MainWindow
         if (wheel)
         {
             await WheelAsync(+1, 3);
+            // 分格滚轮插值约 120 ms 收尾：等它落定后再量「输入后位置」，
+            // 否则把插值尾帧记成「流式追加导致的跳动」。
+            await Task.Delay(200);
             var afterWheel = await Dispatcher.UIThread.InvokeAsync(() => _scroll.Offset.Y);
             moved = entered.Offset - afterWheel;
         }

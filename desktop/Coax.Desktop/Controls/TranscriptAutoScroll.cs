@@ -58,6 +58,15 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>单帧 <c>dt</c> 上限（ChatACP <c>Math.min(100, rawDt)</c>）：长帧后不做一次性大跳。</summary>
     private const double MaxDtMs = 100;
 
+    /// <summary>一格鼠标滚轮的目标位移（px）。只对分格滚轮生效，触控板小数 delta 走原生。</summary>
+    internal const double WheelStepPx = 48;
+
+    /// <summary>滚轮插值的时间常数（ms）：约 55 ms 吃掉 63%，总延迟控制在 ~120 ms 内。</summary>
+    private const double WheelTauMs = 55;
+
+    /// <summary>滚轮插值重绘帧长（Render 优先级，与跟随共用 60 fps 基准）。</summary>
+    private const int WheelFrameMs = 16;
+
     /// <summary>指针按下后移动超过它才算拖动（px）；单击不触发滚动意图。</summary>
     private const double DragIntentPixels = 4;
 
@@ -335,12 +344,21 @@ public sealed class TranscriptAutoScroll : IDisposable
     private long _hydrationDueAt;
     private DispatcherTimer? _hydrationTimer;
 
+    /// <summary>滚轮插值：正在追赶的目标偏移与上一帧时间。</summary>
+    private readonly DispatcherTimer _wheelTimer;
+    private readonly Stopwatch _wheelClock = new();
+    private bool _wheelSmoothing;
+    private double _wheelTarget;
+    private long _wheelLastTicks;
+
     private TranscriptAutoScroll(ScrollViewer host)
     {
         _host = host;
         _paddingBaseBottom = host.Padding.Bottom;
         _followTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(FollowFrameMs), DispatcherPriority.Render,
             (_, _) => Tick());
+        _wheelTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(WheelFrameMs), DispatcherPriority.Render,
+            (_, _) => WheelTick());
         _host.ScrollChanged += OnScrollChanged;
         _host.AddHandler(InputElement.PointerWheelChangedEvent, OnWheel, RoutingStrategies.Tunnel, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -385,6 +403,8 @@ public sealed class TranscriptAutoScroll : IDisposable
         // 宿主控件可能被模板复用：把吸收收缩的留白还原，别把旧回合的空白留在新视图上。
         ResetShrinkReserve();
         _followTimer.Stop();
+        _wheelTimer.Stop();
+        _wheelSmoothing = false;
         CancelHydration();
         _host.ScrollChanged -= OnScrollChanged;
         _host.RemoveHandler(InputElement.PointerWheelChangedEvent, OnWheel);
@@ -507,6 +527,7 @@ public sealed class TranscriptAutoScroll : IDisposable
         CancelHydration();
         _hydrationRetried = false;
         _followTimer.Stop();
+        StopWheelSmoothing();
         _converge = 0;
         ResetShrinkReserve();
         var wasBrowsing = _mode == Mode.Browsing;
@@ -935,13 +956,13 @@ public sealed class TranscriptAutoScroll : IDisposable
             }
             return;
         }
+        // 模式先按原有语义收口（滚轮表达了明确意图），随后再决定是否给分格滚轮插值。
         if (e.Delta.Y > 0)
         {
             _wheelWantsFollow = false;
             Browse();               // 向上滚：永远算离开底部
-            return;
         }
-        if (e.Delta.Y < 0)
+        else if (e.Delta.Y < 0)
         {
             // 下滚只代表「想看更新的内容」。回到 following 必须真的看到最后一行；
             // 估算底距在虚拟化面板上不可信，先记下意图，等布局落定后的 ScrollChanged 再判。
@@ -956,6 +977,87 @@ public sealed class TranscriptAutoScroll : IDisposable
                 SetMode(Mode.Browsing);
             }
         }
+        if (TrySmoothWheel(e)) e.Handled = true;
+    }
+
+    /// <summary>
+    /// 分格滚轮插值：一格的位移摊到 ~120 ms 内追上，避免一帧跳一整格。
+    /// 精度滚动（小数 delta）、带修饰键、指针落在内层滚动容器（代码块 / 内嵌面板）时一律交给原生。
+    /// </summary>
+    private bool TrySmoothWheel(PointerWheelEventArgs e)
+    {
+        if (MotionOff) return false;
+        if (e.KeyModifiers != KeyModifiers.None) return false;
+        if (!IsNotchWheel(e.Delta.Y)) return false;
+        if (HasInnerScrollable(e.Source as Visual)) return false;
+        var max = MaxOffset;
+        if (max <= 1) return false;
+        var from = _wheelSmoothing ? _wheelTarget : _host.Offset.Y;
+        var target = WheelTargetFor(from, e.Delta.Y, max);
+        if (Math.Abs(target - _host.Offset.Y) < 0.5 && !_wheelSmoothing) return false;
+        _wheelTarget = target;
+        // 浏览态的上界就是「用户最后放下的位置」：滚轮本身就是用户在挪，必须同步上界，
+        // 否则 WriteOffset 会把插值帧全部夹回起点。
+        if (_mode == Mode.Browsing && (double.IsNaN(_browseCeiling) || target > _browseCeiling))
+            _browseCeiling = target;
+        if (!_wheelSmoothing)
+        {
+            _wheelSmoothing = true;
+            _wheelLastTicks = 0;
+            _wheelClock.Restart();
+            _wheelTimer.Start();
+        }
+        return true;
+    }
+
+    private void WheelTick()
+    {
+        if (_disposed || !_wheelSmoothing)
+        {
+            _wheelTimer.Stop();
+            _wheelSmoothing = false;
+            return;
+        }
+        var ticks = _wheelClock.Elapsed.Ticks;
+        var rawDt = _wheelLastTicks == 0 ? WheelFrameMs : (ticks - _wheelLastTicks) * 1000.0 / Stopwatch.Frequency;
+        _wheelLastTicks = ticks;
+        var dt = rawDt > 0 ? Math.Min(MaxDtMs, rawDt) : WheelFrameMs;
+        var current = _host.Offset.Y;
+        var k = 1 - Math.Exp(-dt / WheelTauMs);
+        var next = current + (_wheelTarget - current) * k;
+        if (Math.Abs(_wheelTarget - next) < 0.5)
+        {
+            WriteOffset(_wheelTarget, "wheel");
+            _wheelSmoothing = false;
+            _wheelTimer.Stop();
+            return;
+        }
+        WriteOffset(next, "wheel");
+    }
+
+    private void StopWheelSmoothing()
+    {
+        _wheelSmoothing = false;
+        _wheelTimer.Stop();
+    }
+
+    /// <summary>鼠标滚轮一格 ≈ |delta|=1；触控板是高频率小数 delta，交给原生（本来就连续）。</summary>
+    internal static bool IsNotchWheel(double deltaY) =>
+        Math.Abs(deltaY) >= 0.9 && Math.Abs(deltaY) <= 3.0;
+
+    /// <summary>Avalonia 的 <c>Delta.Y &gt; 0</c> 是向上滚：偏移应当减小。</summary>
+    internal static double WheelTargetFor(double baseOffset, double deltaY, double maxOffset) =>
+        Math.Clamp(baseOffset - deltaY * WheelStepPx, 0, Math.Max(0, maxOffset));
+
+    /// <summary>指针下方（宿主之前）还有别的 ScrollViewer：滚轮属于内层容器，不做插值。</summary>
+    private bool HasInnerScrollable(Visual? source)
+    {
+        for (var visual = source; visual is not null && !ReferenceEquals(visual, _host);
+             visual = visual.GetVisualParent())
+        {
+            if (visual is ScrollViewer) return true;
+        }
+        return false;
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -964,6 +1066,8 @@ public sealed class TranscriptAutoScroll : IDisposable
         _pointerStartTop = _host.Offset.Y;
         _pointerStartPoint = e.GetPosition(_host);
         _dragIntentRaised = false;
+        // 拖动滚动条 / 选中文本时滚轮插值必须让位：保持 1:1。
+        StopWheelSmoothing();
 
         // 滚动条上的按下（Thumb 拖动起点 / Track 翻页）本身就是滚动意图。若等到 4px
         // 拖动阈值才结束保护窗，按下与阈值之间的流式分片仍会执行 JumpToEnd，

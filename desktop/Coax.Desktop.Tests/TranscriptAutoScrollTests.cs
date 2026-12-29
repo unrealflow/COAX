@@ -9,6 +9,30 @@ namespace Coax.Desktop.Tests;
 public sealed class TranscriptAutoScrollTests
 {
     [Fact]
+    public void WheelTarget_UsesStepAndClampsAtBothEnds()
+    {
+        // Avalonia 的 Delta.Y > 0 是向上滚：偏移减小；一格 48 px，两端夹紧。
+        Assert.Equal(48, TranscriptAutoScroll.WheelStepPx);
+        Assert.Equal(52, TranscriptAutoScroll.WheelTargetFor(100, 1, 1000), 3);
+        Assert.Equal(148, TranscriptAutoScroll.WheelTargetFor(100, -1, 1000), 3);
+        Assert.Equal(0, TranscriptAutoScroll.WheelTargetFor(20, 1, 1000), 3);
+        Assert.Equal(1000, TranscriptAutoScroll.WheelTargetFor(990, -1, 1000), 3);
+        Assert.Equal(0, TranscriptAutoScroll.WheelTargetFor(0, 1, 0), 3);
+    }
+
+    [Fact]
+    public void NotchGate_LetsOnlyDiscreteMouseNotchesThrough()
+    {
+        // 触控板的小数 delta 走原生滚动，插值只作用于分格滚轮。
+        Assert.True(TranscriptAutoScroll.IsNotchWheel(1));
+        Assert.True(TranscriptAutoScroll.IsNotchWheel(-2));
+        Assert.True(TranscriptAutoScroll.IsNotchWheel(3));
+        Assert.False(TranscriptAutoScroll.IsNotchWheel(0.1));
+        Assert.False(TranscriptAutoScroll.IsNotchWheel(0));
+        Assert.False(TranscriptAutoScroll.IsNotchWheel(4));
+    }
+
+    [Fact]
     public void DetachedHost_StaticNotifyAndFollow_DoNotCreateBehavior()
     {
         var baseline = TranscriptAutoScroll.LiveCount;
