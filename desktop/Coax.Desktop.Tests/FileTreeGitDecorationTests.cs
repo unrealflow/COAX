@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 using Xunit;
 
@@ -125,7 +126,7 @@ public sealed class FileTreeGitDecorationTests
         var dir = NewRepo();
         try
         {
-            var vm = new FileTreeViewModel(dir);
+            var vm = new FileTreeViewModel(dir, new SynchronousUiDispatcher());
             vm.LoadRoots();
 
             Assert.True(await WaitForAsync(() => RowsMatch(vm,
@@ -171,7 +172,7 @@ public sealed class FileTreeGitDecorationTests
         var dir = NewRepo();
         try
         {
-            var vm = new FileTreeViewModel(dir);
+            var vm = new FileTreeViewModel(dir, new SynchronousUiDispatcher());
             vm.LoadRoots();
             Assert.True(await WaitForAsync(() => RowsMatch(vm,
                     rows => rows.Any(r => r.Name == "mod.txt" && r.HasStatus))),

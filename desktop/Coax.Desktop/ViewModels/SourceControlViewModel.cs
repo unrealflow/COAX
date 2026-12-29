@@ -5,10 +5,44 @@ using Coax.Desktop.Services;
 
 namespace Coax.Desktop.ViewModels;
 
-/// <summary>PF2: one row of the virtualized commit graph.</summary>
-public sealed record CommitGraphRow(int Index, string Text)
+/// <summary>提交行上的一个引用（HEAD / 远程分支 / 标签），渲染成小胶囊。</summary>
+public sealed record CommitRef(string Name, bool IsHead, bool IsTag);
+
+/// <summary>
+/// 提交图的一行：短哈希 + 标题 + 作者 + 引用列表。
+/// 不再渲染 <c>git log --graph</c> 的 ASCII 轨道（那是终端观感），对齐 VS Code 的提交列表形态。
+/// </summary>
+public sealed partial class CommitGraphRow : ObservableObject
 {
-    public string IndexText => (Index + 1).ToString();
+    public CommitGraphRow(int index, string hash, string shortHash, string subject, string author,
+        IReadOnlyList<CommitRef> refs)
+    {
+        Index = index;
+        Hash = hash;
+        ShortHash = shortHash;
+        Subject = subject;
+        Author = author;
+        Refs = refs;
+    }
+
+    public int Index { get; }
+
+    public string Hash { get; }
+
+    public string ShortHash { get; }
+
+    public string Subject { get; }
+
+    public string Author { get; }
+
+    public IReadOnlyList<CommitRef> Refs { get; }
+
+    public bool HasRefs => Refs.Count > 0;
+
+    public string Tip => ShortHash + " " + Subject + " — " + Author;
+
+    [ObservableProperty]
+    private bool _isSelected;
 }
 
 /// <summary>
@@ -21,7 +55,9 @@ public sealed record CommitGraphRow(int Index, string Text)
 /// </summary>
 public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 {
-    private readonly string _root;
+    private readonly string _workspaceRoot;
+    /// <summary>活动仓库根：默认等于工作区根；在「存储库」区块点另一个仓库时切过去。</summary>
+    private string _root;
     private readonly SemaphoreSlim _gitGate = new(1, 1);
     private readonly HashSet<ChangeEntry> _diffLoading = [];
 
@@ -62,7 +98,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private const string StagedGroupTitle = "Staged Changes";
     private const string UnstagedGroupTitle = "Changes";
 
-    /// <summary>Group expand state; kept across refreshes.</summary>
+    /// <summary>Group expand state; kept across refreshes and persisted with the layout.</summary>
     private bool _stagedGroupOpen = true;
     private bool _unstagedGroupOpen = true;
 
@@ -71,9 +107,16 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     /// <summary>提示浮层的代次：后台枚举回来时比对，丢弃已被取消 / 被新提示替换的结果。</summary>
     private int _promptGen;
 
-    public SourceControlViewModel(string root) => _root = root;
+    public SourceControlViewModel(string root)
+    {
+        _root = root;
+        _workspaceRoot = root;
+    }
 
-    /// <summary>本页对应的工作区根目录（探针与外部工具定位仓库用）。</summary>
+    /// <summary>本页当前显示的工作区根目录（探针与外部工具定位仓库用；不随活动仓库变化）。</summary>
+    public string WorkspaceRoot => _workspaceRoot;
+
+    /// <summary>活动仓库根目录：Changes / Graph / Git 操作都作用于它。</summary>
     public string Root => _root;
 
     /// <summary>
@@ -109,20 +152,23 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         FlatItems.Clear();
         TreeRows.Clear();
         CommitGraphRows.Clear();
-        CommitGraphVisible = false;
+        _graphLoadedFor = null;
+        SelectedCommit = null;
         _diffLoading.Clear();
         _loaded = false;
         _refreshDeferred = false;
         OnPropertyChanged(nameof(HasCommitGraph));
+        OnPropertyChanged(nameof(ShowGraphRows));
+        OnPropertyChanged(nameof(GraphEmptyText));
     }
 
-    public ObservableCollection<ChangeEntry> Changes { get; } = [];
+    public BulkObservableCollection<ChangeEntry> Changes { get; } = [];
 
     /// <summary>List-view rows: SourceControlGroupRow headers followed by ChangeEntry rows.</summary>
-    public ObservableCollection<object> FlatItems { get; } = [];
+    public BulkObservableCollection<object> FlatItems { get; } = [];
 
     /// <summary>树视图的扁平行序列（目录 + 文件，按层级缩进）。</summary>
-    public ObservableCollection<SourceControlNode> TreeRows { get; } = [];
+    public BulkObservableCollection<SourceControlNode> TreeRows { get; } = [];
 
     [ObservableProperty]
     private bool _isTreeView = true;
@@ -162,9 +208,15 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     public bool HasError => Error.Length > 0;
 
-    public bool ShowFlat => HasChanges && !IsTreeView;
+    /// <summary>列表 / 树区块始终占位（VS Code 的「Changes」组即使 0 条也显示标题与计数）。</summary>
+    public bool ShowFlat => !IsTreeView;
 
-    public bool ShowTree => HasChanges && IsTreeView;
+    public bool ShowTree => IsTreeView;
+
+    /// <summary>Changes 组展开且确实没有改动时，在组标题下给一行空态说明。</summary>
+    public bool ShowChangesEmptyHint => Changes.Count == 0 && _unstagedGroupOpen;
+
+    public string ChangesEmptyText => "No changes";
 
     public string ViewToggleTip => IsTreeView ? "View as List" : "View as Tree";
 
@@ -176,6 +228,58 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     public bool SortByPath => SortMode == "path";
 
     public bool SortByStatus => SortMode == "status";
+
+    // ── 三块可折叠区块（对齐 VS Code SCM：Changes / Repositories / Graph）──────────
+    // Changes、Staged Changes 两个组行由 FlatItems / TreeRows 生成（保留原面板的行能力），
+    // Repositories 与 Graph 是本页固定的两块。
+
+    /// <summary>工作区里发现的 Git 仓库（工作区根 + 嵌套仓库）。点行切换活动仓库。</summary>
+    public BulkObservableCollection<RepositoryRow> Repositories { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowRepositories))]
+    private bool _repositoriesExpanded = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RepositoriesEmptyText))]
+    private bool _repositoriesBusy;
+
+    public bool ShowRepositories => RepositoriesExpanded;
+
+    public bool HasRepositories => Repositories.Count > 0;
+
+    public string RepositoriesCountText => Repositories.Count.ToString();
+
+    public string RepositoriesEmptyText => RepositoriesBusy
+        ? "Scanning repositories…"
+        : "No Git repositories in this workspace";
+
+    /// <summary>提交图区块：展开状态 + 行集 + 加载 / 空态。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGraphContent))]
+    [NotifyPropertyChangedFor(nameof(ShowGraphRows))]
+    [NotifyPropertyChangedFor(nameof(GraphCountText))]
+    private bool _graphExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGraphRows))]
+    [NotifyPropertyChangedFor(nameof(GraphCountText))]
+    private bool _graphLoading;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowGraphEmpty))]
+    private string _graphEmptyText = "No commits yet";
+
+    [ObservableProperty]
+    private CommitGraphRow? _selectedCommit;
+
+    public bool ShowGraphContent => GraphExpanded;
+
+    public bool ShowGraphRows => GraphExpanded && !GraphLoading && CommitGraphRows.Count > 0;
+
+    public bool ShowGraphEmpty => GraphExpanded && !GraphLoading && CommitGraphRows.Count == 0;
+
+    public string GraphCountText => GraphLoading ? "…" : CommitGraphRows.Count > 0 ? CommitGraphRows.Count.ToString() : "";
 
     // ── 提示浮层（分支列表 / 输入框 / 破坏性操作确认）──────────────────────────
 
@@ -228,6 +332,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(ViewToggleTip));
         OnPropertyChanged(nameof(ViewAsListHeader));
         RebuildRows();
+        RaiseLayoutChanged();
     }
 
     partial void OnBranchChanged(string value) => OnPropertyChanged(nameof(HasBranch));
@@ -241,6 +346,48 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(SortByStatus));
         ApplySort();
         RebuildRows();
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>折叠 / 视图 / 排序写回布局清单；恢复布局时不回写（避免恢复过程反复落盘）。</summary>
+    private bool _applyingLayout;
+
+    private void RaiseLayoutChanged()
+    {
+        if (!_applyingLayout) LayoutChanged?.Invoke();
+    }
+
+    /// <summary>布局清单里的源代码管理状态快照（与页签同一份 <c>WorkspaceLayout</c>）。</summary>
+    public ScmLayout SnapshotLayout() => new()
+    {
+        TreeView = IsTreeView,
+        SortMode = SortMode,
+        ChangesExpanded = _unstagedGroupOpen,
+        StagedExpanded = _stagedGroupOpen,
+        RepositoriesExpanded = RepositoriesExpanded,
+        GraphExpanded = GraphExpanded,
+    };
+
+    /// <summary>按布局清单恢复折叠 / 视图 / 排序（旧文件没有该字段时保持默认）。</summary>
+    public void ApplyLayout(ScmLayout? layout)
+    {
+        if (layout is null) return;
+        _applyingLayout = true;
+        try
+        {
+            if (layout.TreeView is { } tree) IsTreeView = tree;
+            if (layout.SortMode is "name" or "path" or "status") SortMode = layout.SortMode;
+            _unstagedGroupOpen = layout.ChangesExpanded;
+            _stagedGroupOpen = layout.StagedExpanded;
+            RepositoriesExpanded = layout.RepositoriesExpanded;
+            GraphExpanded = layout.GraphExpanded;
+            RebuildRows();
+        }
+        finally
+        {
+            _applyingLayout = false;
+        }
+        if (GraphExpanded) _ = EnsureCommitGraphAsync();
     }
 
     /// <summary>点行：宿主把 Diff 面板切到本页的变更集并选中该条。</summary>
@@ -266,6 +413,9 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     /// <summary>一次完整重扫完成（分支与变更列表已更新）：状态栏等派生视图据此同步。</summary>
     public event Action? Refreshed;
+
+    /// <summary>折叠 / 视图 / 排序变了：宿主把布局清单写回（与页签同一条持久化链）。</summary>
+    public event Action? LayoutChanged;
 
     /// <summary>
     /// 重扫 git 状态。并发调用合并成一次（页签切换 / 工作区切换 / 操作后刷新会叠在一起），
@@ -316,7 +466,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         var snapshot = await Task.Run(() => SourceControlService.ReadSnapshot(root));
         if (generation != _generation) return;
 
-        Changes.Clear();
+        // 一次 ReplaceAll 落定整表：逐项 Add 会让两个列表控件为每一行走一遍容器生命周期。
+        var next = new List<ChangeEntry>(snapshot.Changes.Count);
         foreach (var change in snapshot.Changes)
         {
             var full = SourceControlService.FullPath(root, change.RelativePath);
@@ -336,16 +487,17 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
                 var entry = ChangeEntry.Pending(full, code, folder, relative, staged: true);
                 if (snapshot.StagedStats.TryGetValue(change.RelativePath, out var stat))
                     entry.ApplyStat(stat.Added, stat.Removed);
-                Changes.Add(entry);
+                next.Add(entry);
             }
             if (worktree)
             {
                 var entry = ChangeEntry.Pending(full, code, folder, relative, staged: false);
                 if (snapshot.WorktreeStats.TryGetValue(change.RelativePath, out var stat))
                     entry.ApplyStat(stat.Added, stat.Removed);
-                Changes.Add(entry);
+                next.Add(entry);
             }
         }
+        Changes.ReplaceAll(next);
 
         var observed = AppendObservedChanges(root, snapshot);
 
@@ -374,6 +526,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         Loading = false;
         _loaded = true;
         Refreshed?.Invoke();
+        // 「存储库」区块首次打开时扫一次（后台线程）；之后靠标题刷新 / 仓库行操作重扫。
+        if (!_repositoriesLoaded) _ = RefreshRepositoriesAsync();
         _ = PrefetchDiffsAsync(generation);
     }
 
@@ -536,6 +690,25 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         else if (key == UnstagedGroupKey) _unstagedGroupOpen = !_unstagedGroupOpen;
         else return;
         RebuildRows();
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>「存储库」区块标题：收起 / 展开；展开时补一次仓库扫描（只扫一次，之后靠标题刷新）。</summary>
+    [RelayCommand]
+    private void ToggleRepositories()
+    {
+        RepositoriesExpanded = !RepositoriesExpanded;
+        if (RepositoriesExpanded) _ = RefreshRepositoriesAsync();
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>提交图区块标题：收起 / 展开；展开时按需跑 <c>git log</c>。</summary>
+    [RelayCommand]
+    private void ToggleGraph()
+    {
+        GraphExpanded = !GraphExpanded;
+        if (GraphExpanded) _ = EnsureCommitGraphAsync();
+        RaiseLayoutChanged();
     }
 
     private static string FolderKey(string group, string path) =>
@@ -970,41 +1143,257 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private void ShowTurnHistory() => TurnHistoryRequested?.Invoke();
 
     // PF2: commit graph is a virtualized row list, not a 2000-line text blob.
-    public ObservableCollection<CommitGraphRow> CommitGraphRows { get; } = [];
-
-    [ObservableProperty]
-    private bool _commitGraphVisible;
-
-    [ObservableProperty]
-    private string _commitGraphTitle = "Commit Graph";
+    // 现在是面板内第三块可折叠区块（Graph），不再是底部临时输出框。
+    public BulkObservableCollection<CommitGraphRow> CommitGraphRows { get; } = [];
 
     public bool HasCommitGraph => CommitGraphRows.Count > 0;
 
-    [RelayCommand]
-    private void CloseCommitGraph()
-    {
-        CommitGraphVisible = false;
-        CommitGraphRows.Clear();
-        OnPropertyChanged(nameof(HasCommitGraph));
-    }
+    /// <summary>上次填充提交图的活动仓库：同一仓库重复展开不重复跑 <c>git log</c>。</summary>
+    private string? _graphLoadedFor;
 
-    private void FillCommitGraph(string text, string title)
+    private bool _graphLoadingGate;
+
+    private void FillCommitGraph(string text)
     {
-        CommitGraphRows.Clear();
+        // 提交图一次 200 行：整表一次 Reset。
+        var rows = new List<CommitGraphRow>();
         var index = 0;
         foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
-            CommitGraphRows.Add(new CommitGraphRow(index++, line));
-        CommitGraphTitle = $"{title} ({CommitGraphRows.Count} lines, virtualized)";
-        CommitGraphVisible = true;
+        {
+            if (line.Length == 0) continue;
+            var parts = line.Split('\x01');
+            if (parts.Length < 5) continue;
+            rows.Add(new CommitGraphRow(index++, parts[0], parts[1], parts[2], parts[3], ParseRefs(parts[4])));
+        }
+        CommitGraphRows.ReplaceAll(rows);
+        if (rows.Count == 0) GraphEmptyText = "No commits yet";
         OnPropertyChanged(nameof(HasCommitGraph));
+        OnPropertyChanged(nameof(ShowGraphRows));
+        OnPropertyChanged(nameof(ShowGraphEmpty));
+        OnPropertyChanged(nameof(GraphCountText));
         StartTrace.Mark($"scm.commitgraph rows={CommitGraphRows.Count}");
+    }
+
+    /// <summary><c>%D</c> 的引用列表（<c>HEAD -&gt; main, origin/main, tag: v1</c>）拆成胶囊；最多 3 个。</summary>
+    private static IReadOnlyList<CommitRef> ParseRefs(string decorations)
+    {
+        if (decorations.Length == 0) return [];
+        var refs = new List<CommitRef>(3);
+        foreach (var raw in decorations.Split(", ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var name = raw.Trim();
+            var head = name == "HEAD" || name.StartsWith("HEAD -> ", StringComparison.Ordinal);
+            if (name.StartsWith("HEAD -> ", StringComparison.Ordinal)) name = name["HEAD -> ".Length..];
+            var tag = name.StartsWith("tag: ", StringComparison.Ordinal);
+            if (tag) name = name["tag: ".Length..];
+            if (name.Length == 0 || name.EndsWith("/HEAD", StringComparison.Ordinal)) continue;
+            refs.Add(new CommitRef(name, head, tag));
+            if (refs.Count == 3) break;
+        }
+        return refs;
+    }
+
+    /// <summary>按需加载提交图：展开区块 / 切换活动仓库 / 显式刷新时调用。</summary>
+    public async Task EnsureCommitGraphAsync(bool force = false)
+    {
+        if (_graphLoadingGate) return;
+        if (!force && string.Equals(_graphLoadedFor, _root, StringComparison.OrdinalIgnoreCase)) return;
+        _graphLoadingGate = true;
+        GraphLoading = true;
+        try
+        {
+            var root = _root;
+            var result = await Task.Run(() => SourceControlService.RunResult(root,
+                ["log", "--all", "-n", "200", "--date=short", "--pretty=format:%H%x01%h%x01%s%x01%an%x01%D"], 15000));
+            if (!string.Equals(root, _root, StringComparison.OrdinalIgnoreCase)) return;
+            _graphLoadedFor = root;
+            FillCommitGraph(result.Ok ? result.Stdout : "");
+            if (!result.Ok)
+                GraphEmptyText = result.Stderr.Contains("does not have any commits", StringComparison.OrdinalIgnoreCase)
+                    ? "No commits yet"
+                    : "Commit graph unavailable";
+        }
+        finally
+        {
+            _graphLoadingGate = false;
+            GraphLoading = false;
+        }
     }
 
     [RelayCommand]
     private async Task ShowCommitGraph()
     {
-        var result = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
-        if (result.Ok) FillCommitGraph(result.Text, "Commit Graph");
+        // 菜单版仍把原始 --graph 输出写进 Git 输出区（历史入口保持一致）；
+        // 面板里的 Graph 区块用同一份历史的结构化行，不渲染 ASCII 轨道。
+        var raw = await GitAsync(["log", "--graph", "--oneline", "--decorate", "--all", "-n", "200"]);
+        if (!raw.Ok) return;
+        GraphExpanded = true;
+        await EnsureCommitGraphAsync(force: true);
+        SetOutput(raw.Text);
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>图区块标题上的刷新：重取当前活动仓库的提交图。</summary>
+    [RelayCommand]
+    private async Task RefreshCommitGraph()
+    {
+        GraphExpanded = true;
+        await EnsureCommitGraphAsync(force: true);
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>点提交行：选中并取该提交的摘要（作者 / 日期 / 改动统计）到 Git 输出区。</summary>
+    [RelayCommand]
+    private async Task OpenCommit(CommitGraphRow? row)
+    {
+        if (row is null) return;
+        SelectCommit(row);
+        var result = await GitAsync(["show", "--stat", "--format=fuller", "--no-color", row.Hash]);
+        if (result.Ok) SetOutput(result.Text);
+    }
+
+    /// <summary>提交行右键：整条 patch 落到 Git 输出区（面板内直接看 diff，不切到文件 diff 覆盖层）。</summary>
+    [RelayCommand]
+    private async Task ShowCommitDiff(CommitGraphRow? row)
+    {
+        if (row is null) return;
+        SelectCommit(row);
+        var result = await GitAsync(["show", "--format=medium", "--no-color", row.Hash]);
+        if (result.Ok) SetOutput(result.Text);
+    }
+
+    private void SelectCommit(CommitGraphRow row)
+    {
+        foreach (var candidate in CommitGraphRows) candidate.IsSelected = ReferenceEquals(candidate, row);
+        SelectedCommit = row;
+    }
+
+    private void ClearCommitGraph()
+    {
+        CommitGraphRows.Clear();
+        _graphLoadedFor = null;
+        SelectedCommit = null;
+        GraphEmptyText = "No commits yet";
+        OnPropertyChanged(nameof(HasCommitGraph));
+        OnPropertyChanged(nameof(ShowGraphRows));
+        OnPropertyChanged(nameof(ShowGraphEmpty));
+        OnPropertyChanged(nameof(GraphCountText));
+    }
+
+    // ── 「存储库」区块：工作区里的 Git 仓库（点行切活动仓库）──────────────────────
+
+    private bool _repositoriesLoaded;
+
+    /// <summary>
+    /// 扫描工作区里的 Git 仓库并读取各仓库的分支 / ahead-behind / 待提交条数。
+    /// 只在首次打开页签时跑一次；标题上的刷新按钮与仓库行上的 fetch/pull/push 后按 force 重扫。
+    /// </summary>
+    public async Task RefreshRepositoriesAsync(bool force = false)
+    {
+        if (RepositoriesBusy) return;
+        if (_repositoriesLoaded && !force) return;
+        RepositoriesBusy = true;
+        try
+        {
+            var root = _workspaceRoot;
+            var rows = await Task.Run(() =>
+            {
+                var list = new List<RepositoryRow>();
+                foreach (var path in SourceControlService.DiscoverRepositories(root))
+                {
+                    var status = SourceControlService.ReadStatusBar(path);
+                    list.Add(new RepositoryRow
+                    {
+                        Path = path,
+                        Name = status.RepoName.Length > 0 ? status.RepoName : Path.GetFileName(path),
+                        Branch = status.Branch,
+                        Ahead = status.Ahead,
+                        Behind = status.Behind,
+                        HasUpstream = status.HasUpstream,
+                    });
+                }
+                return list;
+            });
+            Repositories.ReplaceAll(rows);
+            _repositoriesLoaded = true;
+            OnPropertyChanged(nameof(HasRepositories));
+            OnPropertyChanged(nameof(RepositoriesCountText));
+            OnPropertyChanged(nameof(RepositoriesEmptyText));
+            EnsureActiveRepository();
+        }
+        finally
+        {
+            RepositoriesBusy = false;
+        }
+    }
+
+    /// <summary>活动仓库必须落在扫描结果里：优先工作区根，其次第一个发现的仓库。</summary>
+    private void EnsureActiveRepository()
+    {
+        if (Repositories.Count == 0) return;
+        var active = Repositories.FirstOrDefault(r =>
+                         string.Equals(r.Path, _root, StringComparison.OrdinalIgnoreCase))
+                     ?? Repositories[0];
+        foreach (var row in Repositories) row.IsActive = ReferenceEquals(row, active);
+        if (string.Equals(active.Path, _root, StringComparison.OrdinalIgnoreCase)) return;
+        _root = active.Path;
+        ClearCommitGraph();
+        if (_loaded) _ = RefreshAsync();
+    }
+
+    /// <summary>点仓库行：切换活动仓库，Changes 与 Graph 两块跟着换内容。</summary>
+    [RelayCommand]
+    private async Task SelectRepository(RepositoryRow? row)
+    {
+        if (row is null) return;
+        foreach (var candidate in Repositories) candidate.IsActive = ReferenceEquals(candidate, row);
+        if (string.Equals(row.Path, _root, StringComparison.OrdinalIgnoreCase)) return;
+        _root = row.Path;
+        ClearCommitGraph();
+        await RefreshAsync();
+        if (GraphExpanded) await EnsureCommitGraphAsync(force: true);
+    }
+
+    [RelayCommand]
+    private Task RefreshRepositories() => RefreshRepositoriesAsync(force: true);
+
+    [RelayCommand]
+    private Task RepoPull(RepositoryRow? row) => RunInRepository(row, ["pull"], 180000);
+
+    [RelayCommand]
+    private Task RepoPush(RepositoryRow? row) => RunInRepository(row, ["push"], 180000);
+
+    [RelayCommand]
+    private Task RepoFetch(RepositoryRow? row) => RunInRepository(row, ["fetch", "--all", "--prune"], 180000);
+
+    /// <summary>
+    /// 仓库行右键的 fetch / pull / push：直接在该仓库目录里跑，改的不是活动仓库。
+    /// 完成后重扫仓库行（ahead/behind 变了），活动仓库是自己时顺带刷新变更列表与文件树装饰。
+    /// </summary>
+    private async Task RunInRepository(RepositoryRow? row, string[] args, int timeoutMs)
+    {
+        if (row is null) return;
+        await _gitGate.WaitAsync();
+        GitBusy = true;
+        try
+        {
+            AppendOutput($"$ git -C {row.Name} " + string.Join(' ', args));
+            var result = await Task.Run(() => SourceControlService.RunResult(row.Path, args, timeoutMs));
+            if (result.Text.Length > 0) AppendOutput(result.Text);
+            AppendOutput($"[exit {result.ExitCode}]");
+            if (!result.Ok) GitOutputVisible = true;
+        }
+        finally
+        {
+            _gitGate.Release();
+            GitBusy = false;
+        }
+        await RefreshRepositoriesAsync(force: true);
+        if (string.Equals(row.Path, _root, StringComparison.OrdinalIgnoreCase))
+        {
+            await RefreshAsync();
+            WorktreeChanged?.Invoke();
+        }
     }
 
     [RelayCommand]
@@ -1228,8 +1617,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             }
         }
         if (!changed) return;
-        Changes.Clear();
-        foreach (var entry in sorted) Changes.Add(entry);
+        Changes.ReplaceAll(sorted);
     }
 
     private static bool IsStagedColumn(char x) => x is 'A' or 'M' or 'D' or 'R' or 'C' or 'T';
@@ -1259,26 +1647,29 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     {
         RebuildFlat();
         RebuildTree();
+        OnPropertyChanged(nameof(ShowChangesEmptyHint));
+        OnPropertyChanged(nameof(ChangesEmptyText));
     }
 
+    /// <summary>
+    /// Changes 组始终在（VS Code 形态：0 条也显示标题与计数，标题下给空态说明）；
+    /// Staged Changes 只在有暂存条目时出现，排在 Changes 之后。
+    /// </summary>
     private void RebuildFlat()
     {
-        FlatItems.Clear();
-        if (Changes.Count == 0) return;
+        var rows = new List<object>();
         var staged = Changes.Where(e => e.IsStaged).ToList();
         var unstaged = Changes.Where(e => !e.IsStaged).ToList();
+        rows.Add(new SourceControlGroupRow(UnstagedGroupKey, UnstagedGroupTitle, unstaged.Count, _unstagedGroupOpen));
+        if (_unstagedGroupOpen)
+            foreach (var entry in unstaged) rows.Add(entry);
         if (staged.Count > 0)
         {
-            FlatItems.Add(new SourceControlGroupRow(StagedGroupKey, StagedGroupTitle, staged.Count, _stagedGroupOpen));
+            rows.Add(new SourceControlGroupRow(StagedGroupKey, StagedGroupTitle, staged.Count, _stagedGroupOpen));
             if (_stagedGroupOpen)
-                foreach (var entry in staged) FlatItems.Add(entry);
+                foreach (var entry in staged) rows.Add(entry);
         }
-        if (unstaged.Count > 0)
-        {
-            FlatItems.Add(new SourceControlGroupRow(UnstagedGroupKey, UnstagedGroupTitle, unstaged.Count, _unstagedGroupOpen));
-            if (_unstagedGroupOpen)
-                foreach (var entry in unstaged) FlatItems.Add(entry);
-        }
+        FlatItems.ReplaceAll(rows);
     }
 
     /// <summary>
@@ -1288,16 +1679,19 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     /// </summary>
     private void RebuildTree()
     {
-        TreeRows.Clear();
-        if (!IsTreeView || Changes.Count == 0) return;
-        AddGroupTree(StagedGroupKey, StagedGroupTitle, Changes.Where(e => e.IsStaged).ToList(), _stagedGroupOpen);
-        AddGroupTree(UnstagedGroupKey, UnstagedGroupTitle, Changes.Where(e => !e.IsStaged).ToList(), _unstagedGroupOpen);
+        var rows = new List<SourceControlNode>();
+        if (IsTreeView)
+        {
+            AddGroupTree(rows, UnstagedGroupKey, UnstagedGroupTitle, Changes.Where(e => !e.IsStaged).ToList(), _unstagedGroupOpen);
+            var staged = Changes.Where(e => e.IsStaged).ToList();
+            if (staged.Count > 0) AddGroupTree(rows, StagedGroupKey, StagedGroupTitle, staged, _stagedGroupOpen);
+        }
+        TreeRows.ReplaceAll(rows);
     }
 
-    private void AddGroupTree(string groupKey, string title, List<ChangeEntry> entries, bool open)
+    private void AddGroupTree(List<SourceControlNode> rows, string groupKey, string title, List<ChangeEntry> entries, bool open)
     {
-        if (entries.Count == 0) return;
-        TreeRows.Add(new SourceControlNode
+        rows.Add(new SourceControlNode
         {
             Name = title,
             Path = groupKey,
@@ -1327,9 +1721,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             folder.Files.Add(entry);
         }
 
-        var rows = new List<SourceControlNode>();
         Emit(root, 1, Children(root) > 1);
-        foreach (var row in rows) TreeRows.Add(row);
 
         static int Children(FolderNode dir) => dir.Folders.Count + dir.Files.Count;
 

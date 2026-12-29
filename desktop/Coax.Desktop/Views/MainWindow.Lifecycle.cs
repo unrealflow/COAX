@@ -538,6 +538,7 @@ public partial class MainWindow : Window
         vm.ScrollRequested -= OnScrollRequested;
         vm.FollowRequested -= OnFollowRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;
+        vm.LayoutSaveRequested -= OnLayoutSaveRequested;
         vm.ComposerFocusRequested -= OnComposerFocusRequested;
         vm.ComposerFocusWithCaretRequested -= OnComposerFocusWithCaretRequested;
         vm.FileTreeSearchFocusRequested -= OnFileTreeSearchFocusRequested;
@@ -740,6 +741,9 @@ public partial class MainWindow : Window
         vm.ScrollRequested += OnScrollRequested;
         vm.HistoryRevealed -= OnHistoryRevealed;
         vm.HistoryRevealed += OnHistoryRevealed;
+        // 源代码管理的折叠 / 视图 / 排序变化：并到同一条布局保存链（本帧后合并写盘）。
+        vm.LayoutSaveRequested -= OnLayoutSaveRequested;
+        vm.LayoutSaveRequested += OnLayoutSaveRequested;
         vm.FollowRequested -= OnFollowRequested;
         vm.FollowRequested += OnFollowRequested;
         vm.NewTailRequested -= OnNewTailRequested;

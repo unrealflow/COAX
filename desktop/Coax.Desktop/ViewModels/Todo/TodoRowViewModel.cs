@@ -6,7 +6,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 namespace Coax.Desktop.ViewModels;
 
 /// <summary>
-/// TODO 列表的一行（<see cref="TodoItem"/> 的展示投影，随队列快照重建）。
+/// TODO 列表的一行（<see cref="TodoItem"/> 的展示投影）。
+/// 队列刷新按 id 复用同一实例、只经 <see cref="Apply"/> 更新字段：
+/// 调度器每拍都会触发整表刷新，重建行对象会让列表容器全部换掉、视区闪一帧空白。
 /// 只读字段，不反向写存储：状态变化一律走页面命令重新读盘。
 /// 唯一的可写状态是 <see cref="IsEditing"/>：页面用它控制条目下方的行内编辑器。
 /// </summary>
@@ -22,15 +24,24 @@ public sealed partial class TodoRowViewModel : ObservableObject
     public TodoRowViewModel(TodoItem item, TodoAutopilot? autopilot, TodoWorkspaceSource? workspace,
         bool isCurrentWorkspace)
     {
-        Item = item;
         Source = workspace;
-        WorkspaceLabel = workspace?.SafeLabel ?? "Unknown";
-        WorkspacePath = workspace?.Path ?? "";
-        IsCurrentWorkspace = isCurrentWorkspace;
-        WorkspaceTip = (WorkspacePath.Length > 0 ? WorkspacePath : WorkspaceLabel) +
-                       (isCurrentWorkspace ? " · Current workspace" : "");
         Id = item.Id;
         ShortId = item.ShortId;
+        Apply(item, autopilot, isCurrentWorkspace);
+    }
+
+    /// <summary>
+    /// 用新的队列快照更新本行：只换投影字段，行对象与容器引用保持不变。
+    /// 各属性经 <c>SetProperty</c> 仅在值变化时发通知，未变化的刷新是纯空操作。
+    /// </summary>
+    public void Apply(TodoItem item, TodoAutopilot? autopilot, bool isCurrentWorkspace)
+    {
+        Item = item;
+        IsCurrentWorkspace = isCurrentWorkspace;
+        WorkspaceLabel = Source?.SafeLabel ?? "Unknown";
+        WorkspacePath = Source?.Path ?? "";
+        WorkspaceTip = (WorkspacePath.Length > 0 ? WorkspacePath : WorkspaceLabel) +
+                       (isCurrentWorkspace ? " · Current workspace" : "");
         Title = item.EffectiveTitle;
         Status = item.Status;
         StatusText = Describe(item.Status);
@@ -80,82 +91,260 @@ public sealed partial class TodoRowViewModel : ObservableObject
             WeakEvidence ? "Weak evidence" : "",
         }.Where(s => s.Length > 0));
         DetailText = BuildDetail(item);
+        BodyPreview = item.Body.Length <= 240 ? item.Body : item.Body[..240] + "…";
     }
 
-    public TodoItem Item { get; }
+    private TodoItem _item = null!;
+
+    public TodoItem Item
+    {
+        get => _item;
+        private set => SetProperty(ref _item, value);
+    }
 
     /// <summary>聚合面板的归属来源（跨工作区写入走它的 store）；单工作区显式为 null。</summary>
     public TodoWorkspaceSource? Source { get; }
 
     /// <summary>所属工作区的 label，与工作区清单 / list_workspaces 一致。</summary>
-    public string WorkspaceLabel { get; }
+    private string _workspaceLabel = "Unknown";
 
-    public string WorkspacePath { get; }
+    public string WorkspaceLabel
+    {
+        get => _workspaceLabel;
+        private set => SetProperty(ref _workspaceLabel, value);
+    }
 
-    public bool IsCurrentWorkspace { get; }
+    private string _workspacePath = "";
+
+    public string WorkspacePath
+    {
+        get => _workspacePath;
+        private set => SetProperty(ref _workspacePath, value);
+    }
+
+    private bool _isCurrentWorkspace;
+
+    public bool IsCurrentWorkspace
+    {
+        get => _isCurrentWorkspace;
+        private set => SetProperty(ref _isCurrentWorkspace, value);
+    }
+
+    private string _workspaceTip = "";
 
     /// <summary>胶囊的悬停提示：完整路径，必要时补「当前工作区」。</summary>
-    public string WorkspaceTip { get; }
+    public string WorkspaceTip
+    {
+        get => _workspaceTip;
+        private set => SetProperty(ref _workspaceTip, value);
+    }
 
     public string Id { get; }
 
     public string ShortId { get; }
 
-    public string Title { get; }
+    private string _title = "";
 
-    public TodoStatus Status { get; }
+    public string Title
+    {
+        get => _title;
+        private set => SetProperty(ref _title, value);
+    }
 
-    public string StatusText { get; }
+    private TodoStatus _status;
+
+    public TodoStatus Status
+    {
+        get => _status;
+        private set => SetProperty(ref _status, value);
+    }
+
+    private string _statusText = "";
+
+    public string StatusText
+    {
+        get => _statusText;
+        private set => SetProperty(ref _statusText, value);
+    }
+
+    private string _statusKey = "";
 
     /// <summary>样式的类名：pending / running / paused / done / blocked / failed / cancelled。</summary>
-    public string StatusKey { get; }
+    public string StatusKey
+    {
+        get => _statusKey;
+        private set => SetProperty(ref _statusKey, value);
+    }
 
-    public int Order { get; }
+    private int _order;
 
-    public int Attempts { get; }
+    public int Order
+    {
+        get => _order;
+        private set => SetProperty(ref _order, value);
+    }
 
-    public string OriginText { get; }
+    private int _attempts;
 
-    public bool HasChecks { get; }
+    public int Attempts
+    {
+        get => _attempts;
+        private set => SetProperty(ref _attempts, value);
+    }
 
-    public string ChecksText { get; }
+    private string _originText = "";
 
-    public string AcceptanceText { get; }
+    public string OriginText
+    {
+        get => _originText;
+        private set => SetProperty(ref _originText, value);
+    }
 
-    public string HandoffText { get; }
+    private bool _hasChecks;
 
-    public string BlockedText { get; }
+    public bool HasChecks
+    {
+        get => _hasChecks;
+        private set => SetProperty(ref _hasChecks, value);
+    }
+
+    private string _checksText = "";
+
+    public string ChecksText
+    {
+        get => _checksText;
+        private set => SetProperty(ref _checksText, value);
+    }
+
+    private string _acceptanceText = "";
+
+    public string AcceptanceText
+    {
+        get => _acceptanceText;
+        private set => SetProperty(ref _acceptanceText, value);
+    }
+
+    private string _handoffText = "";
+
+    public string HandoffText
+    {
+        get => _handoffText;
+        private set => SetProperty(ref _handoffText, value);
+    }
+
+    private string _blockedText = "";
+
+    public string BlockedText
+    {
+        get => _blockedText;
+        private set
+        {
+            if (SetProperty(ref _blockedText, value)) OnPropertyChanged(nameof(HasBlocked));
+        }
+    }
 
     public bool HasBlocked => BlockedText.Length > 0;
 
-    public bool WeakEvidence { get; }
+    private bool _weakEvidence;
 
-    public bool IsTerminal { get; }
+    public bool WeakEvidence
+    {
+        get => _weakEvidence;
+        private set => SetProperty(ref _weakEvidence, value);
+    }
 
-    public bool CanRetry { get; }
+    private bool _isTerminal;
+
+    public bool IsTerminal
+    {
+        get => _isTerminal;
+        private set => SetProperty(ref _isTerminal, value);
+    }
+
+    private bool _canRetry;
+
+    public bool CanRetry
+    {
+        get => _canRetry;
+        private set => SetProperty(ref _canRetry, value);
+    }
+
+    private bool _canStart;
 
     /// <summary>可被用户直接启动（待做 / 暂停 / 需你处理）；进行中与已完成不显示启动。</summary>
-    public bool CanStart { get; }
+    public bool CanStart
+    {
+        get => _canStart;
+        private set => SetProperty(ref _canStart, value);
+    }
 
-    public bool CanCancel { get; }
+    private bool _canCancel;
 
-    public bool CanMove { get; }
+    public bool CanCancel
+    {
+        get => _canCancel;
+        private set => SetProperty(ref _canCancel, value);
+    }
 
-    public string SessionLocalId { get; }
+    private bool _canMove;
 
-    public bool HasSession { get; }
+    public bool CanMove
+    {
+        get => _canMove;
+        private set => SetProperty(ref _canMove, value);
+    }
 
-    public string ProgressText { get; }
+    private string _sessionLocalId = "";
 
-    public string MetaText { get; }
+    public string SessionLocalId
+    {
+        get => _sessionLocalId;
+        private set => SetProperty(ref _sessionLocalId, value);
+    }
 
-    public string DetailText { get; }
+    private bool _hasSession;
+
+    public bool HasSession
+    {
+        get => _hasSession;
+        private set => SetProperty(ref _hasSession, value);
+    }
+
+    private string _progressText = "";
+
+    public string ProgressText
+    {
+        get => _progressText;
+        private set => SetProperty(ref _progressText, value);
+    }
+
+    private string _metaText = "";
+
+    public string MetaText
+    {
+        get => _metaText;
+        private set => SetProperty(ref _metaText, value);
+    }
+
+    private string _detailText = "";
+
+    public string DetailText
+    {
+        get => _detailText;
+        private set => SetProperty(ref _detailText, value);
+    }
+
+    private string _bodyPreview = "";
+
+    public string BodyPreview
+    {
+        get => _bodyPreview;
+        private set => SetProperty(ref _bodyPreview, value);
+    }
 
     /// <summary>条目下方展开编辑器（页面同一时刻只展开一条）。</summary>
     [ObservableProperty]
     private bool _isEditing;
-
-    public string BodyPreview => Item.Body.Length <= 240 ? Item.Body : Item.Body[..240] + "…";
 
     public static string Describe(TodoStatus status) => status switch
     {

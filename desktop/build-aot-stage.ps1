@@ -3,7 +3,7 @@ Agent AOT 校验发布：产物落到 artifacts\<Runtime>-aot-stage，供 run-ao
 run-aot.ps1 发现启动目录缺失 / 过期，或 stage 比启动目录新时，只把 stage 复制到启动目录，不再重编。
 
 用法：
-    pwsh -File desktop\build-aot-stage.ps1                 # Release / win-x64 / 只发 Desktop + AcpHost
+    pwsh -File desktop\build-aot-stage.ps1                 # Release / win-x64 / 只发 Desktop + AcpHost + SuperAgent
     pwsh -File desktop\build-aot-stage.ps1 -Force          # 强制重发（完整校验）
     pwsh -File desktop\build-aot-stage.ps1 -WithMock       # 连 Coax.MockAgent 一起发（mock 运行需要）
     pwsh -File desktop\build-aot-stage.ps1 -WithSpike      # 连 Coax.Spike 一起发

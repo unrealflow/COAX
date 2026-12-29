@@ -79,6 +79,48 @@ public static class SourceControlService
     public static bool IsRepo(string root) =>
         Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git"));
 
+    /// <summary>仓库扫描时跳过的目录名（构建产物 / 依赖缓存 / 隐藏目录），避免在大工作区里白走。</summary>
+    private static readonly string[] RepoScanSkipDirs =
+    [
+        "node_modules", ".vs", ".idea", ".vscode", "bin", "obj", "Intermediate", "IntermediateData",
+        "Saved", "DerivedDataCache", "artifacts", ".wci", "Library", "Temp", "Build", ".cache",
+    ];
+
+    /// <summary>
+    /// 列出工作区下的 Git 仓库（工作区根 + 嵌套仓库），供源代码管理的「存储库」区块使用。
+    /// 广度优先 + 深度 / 目录数 / 时间预算三重上限：引擎级工作区目录数极大，不能让一次扫描拖住面板。
+    /// 命中仓库后仍继续下探（工作区根是仓库时，里面还可能有子仓库，与 VS Code 的 Repositories 一致）。
+    /// </summary>
+    public static IReadOnlyList<string> DiscoverRepositories(string root, int maxDepth = 4,
+        int maxDirectories = 4000, int timeBudgetMs = 800, int maxRepos = 24)
+    {
+        var found = new List<string>();
+        if (string.IsNullOrWhiteSpace(root)) return found;
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue((root, 0));
+        var visited = 0;
+        var clock = Environment.TickCount64;
+        while (queue.Count > 0 && found.Count < maxRepos && visited < maxDirectories)
+        {
+            if (Environment.TickCount64 - clock > timeBudgetMs) break;
+            var (dir, depth) = queue.Dequeue();
+            visited++;
+            if (IsRepo(dir)) found.Add(dir);
+            if (depth >= maxDepth) continue;
+            string[] children;
+            try { children = Directory.GetDirectories(dir); }
+            catch (Exception) { continue; }
+            foreach (var child in children)
+            {
+                var name = Path.GetFileName(child);
+                if (name.Length == 0 || name[0] == '.') continue;
+                if (RepoScanSkipDirs.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                queue.Enqueue((child, depth + 1));
+            }
+        }
+        return found;
+    }
+
     /// <summary>当前分支名；detached HEAD 时返回 "HEAD"。</summary>
     public static string Branch(string root)
     {

@@ -82,7 +82,7 @@ public sealed class SuperagentCompactionCacheTests
             Source: SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, store,
             catalog: () => [model],
-            clientFactory: _ => SuperagentClientFactory.CreateIChatClient(model));
+            clientFactory: (m, _) => new AnthropicMessagesChatClient(m));
         Assert.True(session.Available);
 
         provider.BeginMeasurement();

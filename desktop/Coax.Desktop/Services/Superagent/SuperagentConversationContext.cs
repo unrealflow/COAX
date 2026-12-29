@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace Coax.Desktop.Services.Superagent;
 
 /// <summary>一次请求使用的会话身份快照（对标 Grok Build 的 x-grok-* 头）。</summary>
-internal sealed record SuperagentHeaderSnapshot(string SessionId, string GroupId, string AgentId, int TurnIndex);
+public sealed record SuperagentHeaderSnapshot(string SessionId, string GroupId, string AgentId, int TurnIndex);
 
 /// <summary>
 /// Super agent 发往 Messages 端点的会话身份：<c>identity.json</c> 落盘在 Super 存储根下。
@@ -21,6 +21,7 @@ public sealed class SuperagentConversationContext
     private sealed record Identity(string SessionId, string GroupId, string AgentId);
     private readonly object _gate = new();
     private readonly string _path;
+    private readonly bool _fileBacked;
     private readonly Action<string>? _log;
     private string _sessionId;
     private string _groupId;
@@ -29,6 +30,7 @@ public sealed class SuperagentConversationContext
 
     public SuperagentConversationContext(string root, Action<string>? log = null)
     {
+        _fileBacked = true;
         _path = Path.Combine(root, "identity.json");
         _log = log;
         var identity = Load();
@@ -36,6 +38,23 @@ public sealed class SuperagentConversationContext
         _groupId = identity.GroupId;
         _agentId = identity.AgentId;
     }
+
+    /// <summary>
+    /// 子进程侧的身份：<c>Coax.SuperAgent</c> 不持有身份文件，会话 / agent ID 由桌面进程随请求下发。
+    /// 头构造仍走 <see cref="Snapshot"/>，与桌面进程的行为一致。
+    /// </summary>
+    private SuperagentConversationContext(SuperagentHeaderSnapshot snapshot)
+    {
+        _fileBacked = false;
+        _path = "";
+        _sessionId = snapshot.SessionId;
+        _groupId = snapshot.GroupId;
+        _agentId = snapshot.AgentId;
+        _turnIndex = Math.Max(1, snapshot.TurnIndex);
+    }
+
+    /// <summary>用桌面进程下发的身份快照构造（子进程用；不落盘、不读写 identity.json）。</summary>
+    public static SuperagentConversationContext FromSnapshot(SuperagentHeaderSnapshot snapshot) => new(snapshot);
 
     internal SuperagentHeaderSnapshot Snapshot()
     {
@@ -93,6 +112,7 @@ public sealed class SuperagentConversationContext
 
     private void Save(Identity identity)
     {
+        if (!_fileBacked) return;
         try
         {
             var folder = Path.GetDirectoryName(_path);

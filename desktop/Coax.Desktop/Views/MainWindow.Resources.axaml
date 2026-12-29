@@ -23,6 +23,10 @@
   <DataTemplate x:Key="NotificationChannelsPageTemplate" x:DataType="vm:NotificationChannelsPageViewModel">
     <views:NotificationChannelsPageView />
   </DataTemplate>
+  <!-- 邮箱并列页：与自动化 / TODO / 通知渠道同一套主面板路由。 -->
+  <DataTemplate x:Key="MailPageTemplate" x:DataType="vm:MailPageViewModel">
+    <views:MailPageView />
+  </DataTemplate>
   <!-- X-01：左栏折叠 rail 与展开侧栏共用同一 NavEntries 实例的两套渲染模板。 -->
   <DataTemplate x:Key="NavRailTemplate" x:DataType="vm:NavEntry">
     <Button Classes="railBtn"

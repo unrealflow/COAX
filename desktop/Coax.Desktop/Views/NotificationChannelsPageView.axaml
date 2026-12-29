@@ -98,7 +98,7 @@
                    TextWrapping="Wrap" />
 
         <Panel>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
             <ItemsControl ItemsSource="{Binding Channels}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:NotificationChannelRow">

@@ -172,7 +172,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     // ── 列表 ──
 
-    public ObservableCollection<AutomationTaskRow> Tasks { get; } = [];
+    public BulkObservableCollection<AutomationTaskRow> Tasks { get; } = [];
 
     public ObservableCollection<string> Filters { get; } = ["Enabled", "Paused", "All"];
 
@@ -238,8 +238,8 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 || r.Schedule.Contains(needle, StringComparison.OrdinalIgnoreCase)
                 || r.WorkspaceName.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
-        Tasks.Clear();
-        foreach (var row in view) Tasks.Add(row);
+        // 搜索在每次按键上过滤：整表一次 Reset。
+        Tasks.ReplaceAll(view.ToList());
         RestoreEditingRow();
         OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(IsEmpty));

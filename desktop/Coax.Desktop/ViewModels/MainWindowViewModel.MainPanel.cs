@@ -47,6 +47,11 @@ public sealed partial class MainWindowViewModel
                 _state.TodoPage?.ClosePage();
                 AutomationPage?.ClosePage();
                 break;
+            case MainPanel.Mail:
+                EnsureMailPage();
+                _state.TodoPage?.ClosePage();
+                AutomationPage?.ClosePage();
+                break;
             case MainPanel.Conversation:
                 _state.TodoPage?.ClosePage();
                 AutomationPage?.ClosePage();
@@ -63,6 +68,7 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(TodoPageOpen));
             OnPropertyChanged(nameof(AutomationPageOpen));
             OnPropertyChanged(nameof(ChannelsPageOpen));
+            OnPropertyChanged(nameof(MailPageOpen));
             SyncNavEntries();
         }
 

@@ -14,6 +14,7 @@ public sealed partial class MainWindowViewModel
     private NavEntry? _navAutomation;
     private NavEntry? _navTodo;
     private NavEntry? _navChannels;
+    private NavEntry? _navMail;
     private NavEntry? _navSuper;
 
     public IReadOnlyList<NavEntry> NavEntries
@@ -75,7 +76,18 @@ public sealed partial class MainWindowViewModel
             ToolTip = "Super agent: global session (create sessions, follow up on TODOs, operate Coax)",
             A11yName = "Super agent",
         };
-        _navEntries = [_navAutomation, _navTodo, _navChannels, _navSuper];
+        _navMail = new NavEntry
+        {
+            Id = "mail",
+            RailAutomationId = "mailRailBtn",
+            RowAutomationId = "mailNav",
+            Name = "Mailbox",
+            IconKey = "IconMail",
+            Command = ToggleMailPageCommand,
+            ToolTip = "Mailbox: IMAP inbox, rule engine and agent dispatch",
+            A11yName = "Mailbox",
+        };
+        _navEntries = [_navAutomation, _navTodo, _navChannels, _navMail, _navSuper];
         SyncNavEntriesCore();
     }
 
@@ -96,6 +108,7 @@ public sealed partial class MainWindowViewModel
         }
         if (_navTodo is { } todo) todo.IsActive = TodoPageOpen;
         if (_navChannels is { } channels) channels.IsActive = ChannelsPageOpen;
+        if (_navMail is { } mail) mail.IsActive = MailPageOpen;
         if (_navSuper is { } super)
         {
             super.IsActive = IsSuperSurface;

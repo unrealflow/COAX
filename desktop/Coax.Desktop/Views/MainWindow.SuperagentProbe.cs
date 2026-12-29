@@ -226,6 +226,9 @@ public partial class MainWindow
             }
 
             // ───────── SA2：进入 Super ─────────
+            // 懒启动前置：应用启动到这里还没点过 Super，独立进程必须不存在（默认不启动）。
+            var lazyBefore = SuperagentHostProcess.Current;
+            Check("SA2/lazy", lazyBefore is null, $"hostPid={lazyBefore?.Pid} exe='{lazyBefore?.ExePath}'");
             await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
             await SuperagentProbeWaitAsync(() => _vm?.ChatSurface?.IsSuperagent == true, 8000);
             await Task.Delay(250);
@@ -597,6 +600,28 @@ public partial class MainWindow
 
             // 恢复默认观察窗时长（本进程内）。
             await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeDispatchTtl(0));
+
+            // ───────── SA8：独立进程免重启重载（真实子进程，不调模型） ─────────
+            // 判据：重载返回新的 pid；第二次重载 pid 再变；会话历史不因重载丢失（user/assistant 行数不变），
+            // 且会话流出现「runtime reloaded」系统行。子进程缺失时只断言明确报错（不静默降级）。
+            var historyBefore = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperHistoryCounts());
+            var reload1 = await Dispatcher.UIThread.InvokeAsync(() => vm.ReloadSuperagentAsync());
+            var reload2 = await Dispatcher.UIThread.InvokeAsync(() => vm.ReloadSuperagentAsync());
+            var pid1 = (int?)reload1.Data?["pid"];
+            var pid2 = (int?)reload2.Data?["pid"];
+            var build = (string?)reload2.Data?["build"];
+            var caps = (reload2.Data?["capabilities"] as System.Text.Json.Nodes.JsonArray)?
+                .Select(c => c?.GetValue<string>() ?? "").Where(c => c.Length > 0).ToList() ?? [];
+            var historyAfter = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperHistoryCounts());
+            var reloadRow = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperHasSystemRow("runtime reloaded"));
+            Check("SA8/reload",
+                reload1.Data is not null && reload2.Data is not null && pid1 > 0 && pid2 > 0 && pid1 != pid2 &&
+                (build?.Length ?? 0) >= 8 && caps.Contains("chat.stream") &&
+                historyAfter.User == historyBefore.User &&
+                historyAfter.Assistant == historyBefore.Assistant && reloadRow,
+                $"ok={reload1.Data is not null}/{reload2.Data is not null} pid={pid1}->{pid2} build={build} caps=[{string.Join(',', caps)}] " +
+                $"user={historyBefore.User}->{historyAfter.User} assistant={historyBefore.Assistant}->{historyAfter.Assistant} " +
+                $"row={reloadRow} err='{reload1.Error ?? reload2.Error}' msg='{reload1.Message ?? reload2.Message}'");
 
             // 收尾：先关掉临时工作区的会话。mock agent 以工作区为 cwd，进程不退会占住目录句柄，
             // 后面删临时目录就会 IOException；这与验收无关，但要保证探针自己清干净。

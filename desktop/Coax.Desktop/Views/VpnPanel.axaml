@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Coax.Desktop.ViewModels"
+             xmlns:ctl="using:Coax.Desktop.Controls"
              x:Class="Coax.Desktop.Views.VpnPanel"
              x:DataType="vm:VpnPanelViewModel"
              MinHeight="430">
@@ -196,7 +197,7 @@
           <TextBlock Grid.Column="1" Classes="label" Text="{Binding Groups.Count, StringFormat='{}{0} groups'}" />
         </Grid>
         <Panel Grid.Row="1" Margin="0,6,0,0">
-          <ScrollViewer MinHeight="90" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer MinHeight="90" VerticalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True">
             <ItemsControl ItemsSource="{Binding Groups}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:VpnGroupRow">
@@ -228,7 +229,7 @@
           <TextBlock Grid.Column="0" Classes="label" Text="Recent log" />
           <TextBlock Grid.Column="1" Classes="label" FontSize="{DynamicResource CoaxFsBadge}" Text="{Binding SubscriptionUpdatedAtText}" />
         </Grid>
-        <ScrollViewer Grid.Row="1" Margin="0,6,0,0" Height="130" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="1" Margin="0,6,0,0" Height="130" VerticalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True">
           <TextBlock Classes="mono" Foreground="{DynamicResource CoaxMuted}" TextWrapping="Wrap" Text="{Binding LogText}" />
         </ScrollViewer>
       </Grid>

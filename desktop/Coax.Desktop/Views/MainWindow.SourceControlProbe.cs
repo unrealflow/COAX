@@ -32,8 +32,19 @@ public partial class MainWindow
         Directory.CreateDirectory(dir);
         var report = new StringBuilder();
         var clock = Stopwatch.StartNew();
+        // 阶段落盘：探针中断（异常 / 提前退出）时靠这份文件看出停在哪一步。
+        void Flush() => File.WriteAllText(Path.Combine(dir, "61-scm.probe.txt"), report.ToString());
+        // 窗口 DataContext / Hook 可能晚于取证调度：先等 VM，否则「打开页签」是空操作，面板与列表都不出现。
+        await WaitUntilAsync(() => _vm is not null, 30000);
 
         await Dispatcher.UIThread.InvokeAsync(() => _vm?.OpenDetailsTabCommand.Execute("5"));
+        var tabState = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is null
+                ? "vm=null"
+                : $"tab={_vm.DetailsTab} open={_vm.SourceControlTabOpen} panel={_vm.ShowSourceControlPanel} " +
+                  $"frozen={_vm.SourceControl.IsFrozen} summary={_vm.SourceControl.Summary}");
+        report.Append("tabState " + tabState + "\n");
+        Flush();
 
         var ready = await WaitUntilAsync(() => _vm?.SourceControl.Changes.Count > 0, 30000);
         var listMs = clock.ElapsedMilliseconds;
@@ -293,6 +304,46 @@ public partial class MainWindow
         report.Append($"commitGraph visible={outputVisible} head={outputHead}\n");
         await ShotAsync(dir, "64-scm-output");
 
+        // 三块区块（对齐 VS Code SCM：Changes / Repositories / Graph）：标题行存在、仓库行有分支读数。
+        Flush();
+        var reposReady = await WaitUntilAsync(() => _vm?.SourceControl.Repositories.Count > 0, 30000);
+        Flush();
+        var sections = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!.SourceControl;
+            var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
+            List<string> ids = panel is null
+                ? []
+                : panel.GetVisualDescendants().OfType<Control>()
+                    .Select(Avalonia.Automation.AutomationProperties.GetAutomationId)
+                    .OfType<string>()
+                    .Where(id => id.Length > 0)
+                    .ToList();
+            var active = vm.Repositories.FirstOrDefault(r => r.IsActive);
+            var headers = ids.Count(id => id is "scm-group:unstaged" or "scm-group:repositories" or "scm-group:graph");
+            return (Ready: reposReady, Headers: headers, Repos: vm.Repositories.Count,
+                Active: active?.Name ?? "-", Branch: active?.Branch ?? "-", Sync: active?.SyncText ?? "-");
+        });
+        report.Append($"scmSections headers={sections.Headers} repos={sections.Repos} active={sections.Active} " +
+                      $"branch={sections.Branch} sync={sections.Sync} ok={sections.Headers == 3 && sections.Repos > 0 && sections.Branch.Length > 0}\n");
+        Flush();
+        await ShotAsync(dir, "69-scm-sections");
+        Flush();
+
+        // Graph 区块：收起时不占内容、行集保留；重新展开同一批行（不重跑 git）。
+        var graphSection = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!.SourceControl;
+            var rowsBefore = vm.CommitGraphRows.Count;
+            vm.ToggleGraphCommand.Execute(null);
+            var collapsed = !vm.GraphExpanded && !vm.ShowGraphContent && vm.CommitGraphRows.Count == rowsBefore;
+            vm.ToggleGraphCommand.Execute(null);
+            var reopened = vm.GraphExpanded && vm.ShowGraphContent && vm.CommitGraphRows.Count == rowsBefore;
+            return (rowsBefore, collapsed, reopened);
+        });
+        report.Append($"scmGraph rows={graphSection.rowsBefore} collapsed={graphSection.collapsed} " +
+                      $"reopened={graphSection.reopened} ok={graphSection.rowsBefore > 0 && graphSection.collapsed && graphSection.reopened}\n");
+
         // 打开第一条 diff（大文件会走截断分支）。
         var openMs = clock.ElapsedMilliseconds;
         var opened = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -359,6 +410,51 @@ public partial class MainWindow
             _vm is null ? "" : $"open={_vm.DiffOpen} title={_vm.DiffTitle} lines={_vm.DiffLines.Count}");
         report.Append("rowClick.diff " + rowClickDiff + "\n");
         await ShotAsync(dir, "69-scm-row-diff");
+
+        // 树视图（默认态）：逐级展开目录（走真实 Button 的绑定命令），再点第一个可见文件行开 Diff。
+        await Dispatcher.UIThread.InvokeAsync(() => _vm!.SourceControl.ViewAsTreeCommand.Execute(null));
+        await Task.Delay(300);
+        var treeFold = new StringBuilder();
+        var treeFileClick = "no-file-row";
+        for (var step = 0; step < 6; step++)
+        {
+            var state = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
+                var tree = panel?.FindControl<ItemsControl>("ChangeTree");
+                var buttons = tree?.GetVisualDescendants().OfType<Button>()
+                    .Where(b => b.IsEffectivelyVisible).ToList() ?? [];
+                var file = buttons.FirstOrDefault(b => b.DataContext is SourceControlNode { IsFile: true });
+                if (file is not null)
+                    return (File: file, Folder: (Button?)null, Node: (SourceControlNode?)file.DataContext);
+                var folder = buttons.FirstOrDefault(b => b.DataContext is SourceControlNode { IsFolder: true });
+                if (folder is not null) folder.Command?.Execute(folder.CommandParameter);
+                return (File: (Button?)null, Folder: folder, Node: (SourceControlNode?)folder?.DataContext);
+            });
+            if (state.File is not null)
+            {
+                var node = (SourceControlNode)state.File.DataContext!;
+                var clicked = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var vm = _vm!;
+                    var can = state.File.Command?.CanExecute(state.File.CommandParameter) == true;
+                    state.File.Command?.Execute(state.File.CommandParameter);
+                    return $"file={node.Name} can={can} open={vm.DiffOpen} selected={vm.SelectedDiffFile?.FileName} " +
+                           $"same={ReferenceEquals(vm.SelectedDiffFile, node.Entry)}";
+                });
+                treeFileClick = clicked;
+                break;
+            }
+            if (state.Folder is null) { treeFold.Append(" no-folder"); break; }
+            treeFold.Append($" {state.Node!.Name}+");
+            await Task.Delay(120);
+        }
+        report.Append($"treeFold expanded=[{treeFold.ToString().Trim()}]\n");
+        report.Append($"treeRowClick {treeFileClick} ok={treeFileClick.Contains("same=True")}\n");
+        Flush();
+        await WaitUntilAsync(() => _vm?.SelectedDiffFile is { DiffReady: true }, 60000);
+        await Task.Delay(300);
+        await ShotAsync(dir, "69-scm-tree-diff");
 
         // 3) 切换工作区：第二个仓库的变更集必须换进同一个页面；再切回来时旧 diff 不留在覆盖层上。
         var secondRoot = Path.Combine(Path.GetTempPath(), "coax-scm-ws2-" + Guid.NewGuid().ToString("N")[..8]);

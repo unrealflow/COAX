@@ -140,6 +140,9 @@ public partial class App : Application
                     var vm = Services.GetRequiredService<MainViewModelFactory>().Create(cwd, Program.AutoRunPrompt);
                     StartTrace.Mark("vm.ctor.done");
                     window.AttachViewModel(vm);
+                    // 邮箱后台收信：规则引擎就绪后启动（VM 构造期已注入 Super 派发通道）。
+                    // 未配置账户时每拍只读两份配置，不发网络请求；COAX_MAIL_DISABLE=1 可关闭。
+                    Coax.Desktop.Services.Mail.MailInboxHost.Start();
                 }, Avalonia.Threading.DispatcherPriority.Background);
             };
             Program.ScheduleExit();

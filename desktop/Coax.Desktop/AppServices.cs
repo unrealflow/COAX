@@ -53,6 +53,8 @@ public static class AppServices
             {
                 Coax.Acp.AcpHostTransport.Shutdown();
                 Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown();
+                // Super agent 独立进程：与 ACP 宿主同一收尾时机（父进程守望也会兜底）。
+                Coax.Desktop.Services.Superagent.SuperagentHostProcess.Shutdown();
             },
             WaitToolOutput = Program.WaitForToolOutputReleases,
         });

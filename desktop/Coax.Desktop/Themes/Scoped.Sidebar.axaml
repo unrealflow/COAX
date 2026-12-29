@@ -307,7 +307,7 @@
     <Setter Property="LetterSpacing" Value="0.1" />
   </Style>
   <Style Selector="TextBlock.brandSubtitle">
-    <Setter Property="FontSize" Value="9.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="1.0" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
@@ -401,7 +401,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxLine82}" />
   </Style>
   <Style Selector="TextBlock.sideSectionTitle">
-    <Setter Property="FontSize" Value="10.5" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="LetterSpacing" Value="1.2" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
@@ -475,7 +475,7 @@
 
   <!-- 底部读数：上缘分隔线 + 全大写小字。 -->
   <Style Selector="TextBlock.sideFooterText">
-    <Setter Property="FontSize" Value="10" />
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="0.8" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalAlignment" Value="Center" />

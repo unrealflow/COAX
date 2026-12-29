@@ -30,11 +30,12 @@ public static class UiActionContract
     public static bool IsWrite(string action) =>
         WriteActions.Contains(action, StringComparer.Ordinal);
 
-    /// <summary>Targets whose id or label hits these words require an explicit confirm (§7).</summary>
+    /// <summary>Targets whose id or label hits these words require an explicit confirm (§7).
+    /// 中英文都列：界面文案英文化后，菜单项的 label 只剩英文，危险门不能只认中文。</summary>
     public static readonly IReadOnlyList<string> DangerousWords =
     [
         "删除", "delete", "推送", "push", "强制", "force", "撤销", "undo", "退出", "quit",
-        "关闭窗口", "close",
+        "关闭窗口", "close", "回收站", "recycle", "trash",
     ];
 
     /// <summary>Danger classification shared by the router and the contract tests.</summary>

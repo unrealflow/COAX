@@ -20,10 +20,14 @@
     pwsh -File run.ps1 -NoBuild                         # 跳过自动发布/编译
     pwsh -File run.ps1 -Dev -OutDir <dir>                # 跑影子产物（build.ps1 -OutDir 编出来的那份）
     pwsh -File run.ps1 -Live -StageDir <dir>             # 从中间目录（默认 artifacts\win-x64-stage）复制最新包到发布区
-    pwsh -File run.ps1 -Live -NoStage                    # 不读中间目录，按发布区自身判断
+    pwsh -File run.ps1 -Live -NoStage                    # 不读中间目录，解锁最终目录后直接发布
 
-默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）；源码比包体新、或包体形态
-不是 IL（例如手工放了别的产物）时会自动调用 build.ps1 重新发布。
+默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）。启动前先看中间目录
+`artifacts\win-x64-stage` 与最终目录：按包内 `.coax-package.json` 逐文件校验大小/SHA256、检查必需的
+Desktop / AcpHost / SuperAgent / MockAgent 与运行时文件、检查 Coax.Desktop.dll 的编译 XAML 标记，
+并按清单参数对当前源码重算指纹确认不是旧版本。stage 无效/过期/缺 MockAgent 时调用 build.ps1（它只发 stage，
+且对损坏的 stage 做干净重编）；最终目录无效或清单与 stage 不一致时解锁最终目录并复制（STAGE-COPY），复制后再校验。
+stage 与最终目录都通过校验才启动。`-NoBuild` 仍校验最终目录，无效打印 LAUNCH-INVALID 并退出 2，不启动。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
 取证运行（-Shot）把 stdout/stderr 收进 <Shot>\out.txt、<Shot>\err.txt；判据为 exit=0、err.txt 0 字节，png 张数随构建与场景打印（不参与失败判定）。
 #>
@@ -55,6 +59,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+$desktop = Join-Path $repo 'desktop'
+# 最终目录的解锁与 build.ps1 共用同一套判定（scripts\build\outputs-unlock.ps1）。
+. (Join-Path $repo 'scripts\build\outputs-unlock.ps1')
+# 发布物完整性校验（清单、编译 XAML 标记、源码指纹）与 build.ps1 / publish.ps1 共用。
+. (Join-Path $repo 'scripts\build\package-integrity.ps1')
 # U-01：取证链路只编进探针构建（COAX_PROBE）。-Shot / -ShotExit 未显式给 -OutDir 时默认落到探针影子目录，
 # 既不覆盖 bin / 合规包，也避免把非探针产物当作取证产物复用。
 $needsProbe = [bool]$Shot -or $ShotExit.IsPresent
@@ -79,8 +88,8 @@ $mockExe = Join-Path $repo "desktop\Coax.MockAgent\bin\Release\$tfm\Coax.MockAge
 # publish.ps1 写的发布形态标记：默认纯 IL，与标记不符就重发（-NoBuild 时跳过）。
 $formTagPath = Join-Path $repo 'artifacts\.publish-form-win-x64.txt'
 
-# 中间目录（合规包 IL）：agent 先跑 build.ps1 -Stage 发到这里，run.ps1 只把更新且新鲜的包复制到
-# artifacts\win-x64 再启动；与 desktop\run-aot.ps1 的 stage 流程一致。-Dev / 探针影子产物不参与。
+# 中间目录（合规包 IL）：build.ps1 只发到这里，run.ps1 负责把新鲜产物复制到 artifacts\win-x64；
+# 与 desktop\run-aot.ps1 的 stage 流程一致。-Dev / 探针影子产物不参与。
 $stage = ''
 if ((-not $NoStage.IsPresent) -and (-not $isDev) -and (-not $needsProbe)) {
     $stageRaw = if ($StageDir) { $StageDir } else { Join-Path $repo 'artifacts\win-x64-stage' }
@@ -102,56 +111,193 @@ if ($Shot) {
     New-Item -ItemType Directory -Force -Path $env:CHATACP_HOME | Out-Null
 }
 
-# 默认走合规包：包体或 --mock 依赖缺失、源码比包体新时重新发布；-Dev 只比开发产物。
-$needBuild = (-not (Test-Path $exe)) -or ($useMock -and -not (Test-Path $mockExe))
-# -Shot / -ShotExit 需要探针产物：产物存在但不是探针构建时强制重编（-NoBuild 由启动前检查快速失败）。
-if ($needsProbe -and (-not $needBuild) -and (-not (Test-ProbeBinary $exe))) { $needBuild = $true }
-# stage 比发布区新时要走 build.ps1：它会判断 stage 是否新鲜并只复制到发布区，不重发。
-if ((-not $needBuild) -and $stage) {
-    $stageExe = Join-Path $stage 'Coax.Desktop.exe'
-    if (Test-Path -LiteralPath $stageExe) {
-        $stageStamp = (Get-Item -LiteralPath $stageExe).LastWriteTimeUtc
-        if ($stageStamp -gt (Get-Item -LiteralPath $exe).LastWriteTimeUtc) { $needBuild = $true }
-    }
+# 增量编译会重写 dll，但不会重写 apphost exe；取两者里最新的那个当时间基线。
+function Get-NewestStamp {
+    param([string[]]$Paths)
+    $items = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+        ForEach-Object { Get-Item -LiteralPath $_ })
+    if ($items.Count -eq 0) { return [DateTime]::MinValue }
+    return ($items | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
 }
-if ((-not $needBuild) -and (-not $isDev) -and (-not $NoBuild)) {
-    $wantForm = 'il'
-    $haveForm = if (Test-Path -LiteralPath $formTagPath) { (Get-Content -LiteralPath $formTagPath -Raw).Trim() } else { '' }
-    if ($haveForm -ne $wantForm) {
-        Write-Output ("FORM-MISMATCH want={0} have={1}" -f $wantForm, $(if ($haveForm) { $haveForm } else { '(none)' }))
-        $needBuild = $true
+
+# 把 stage 复制到最终目录：复制前解锁最终目录（结束占用实例），复制后写形态标记。
+# 复制失败一律退出 3，与 build.ps1 的「产物被占用」退出码一致。
+function Copy-StageToLaunch {
+    param([string]$From, [string]$To)
+    $targets = @()
+    if (Test-Path -LiteralPath $To) {
+        $targets = @(Get-ChildItem -LiteralPath $To -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
     }
+    $unlock = Unlock-Outputs -Paths $targets -WaitSeconds 20
+    $unlock.Messages | ForEach-Object { Write-Output $_ }
+    if ($unlock.Status -eq 'blocked') {
+        Write-Output ("LAUNCH-BLOCKED locked={0}" -f (Format-LockedList $unlock.Locked))
+        exit 3
+    }
+    try {
+        if (Test-Path -LiteralPath $To) { Remove-Item -LiteralPath $To -Recurse -Force -ErrorAction Stop }
+        New-Item -ItemType Directory -Force -Path $To | Out-Null
+        Copy-Item -Path (Join-Path $From '*') -Destination $To -Recurse -Force -ErrorAction Stop
+        Set-Content -LiteralPath $formTagPath -Value 'il' -NoNewline -Encoding ascii
+    }
+    catch {
+        Write-Output ("LAUNCH-COPY-FAILED {0}" -f $_.Exception.Message)
+        exit 3
+    }
+    Write-Output ("STAGE-COPY {0} -> {1}" -f $From, $To)
 }
-if ((-not $needBuild) -and (-not $NoBuild)) {
-    # 增量编译会重写 dll，但不会重写 apphost exe；取两者里最新的那个当时间基线。
-    $stampCandidates = @($exe)
-    if ($shadowExe) { $stampCandidates += Join-Path (Split-Path $shadowExe -Parent) 'Coax.Desktop.dll' }
-    elseif ($isDev) { $stampCandidates += Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.dll" }
-    $stamp = Get-Item $stampCandidates -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+
+# 源码最新时间：只给开发 / 影子产物用；合规包的新鲜度按发布清单里的源码指纹判断。
+$newestSource = $null
+if (-not $NoBuild) {
     $roots = @((Join-Path $repo 'desktop'), (Join-Path $repo 'server\ChatACP.WorkerServer.Core'))
-    $newest = Get-ChildItem $roots -Recurse -File -ErrorAction SilentlyContinue |
+    $newestSource = Get-ChildItem $roots -Recurse -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -in '.cs', '.axaml', '.config', '.nupkg' -and $_.FullName -notmatch '\\(bin|obj|bin-zombie-locked)\\' } |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     # 根 NuGet.config 与本地 Avalonia 补丁包同样决定产物是否已打补丁，时间基线要算上它们。
     foreach ($extra in @((Join-Path $repo 'NuGet.config'))) {
         $item = Get-Item -LiteralPath $extra -ErrorAction SilentlyContinue
-        if ($item -and (-not $newest -or $item.LastWriteTimeUtc -gt $newest.LastWriteTimeUtc)) { $newest = $item }
-    }
-    if ($newest -and $stamp -and $newest.LastWriteTimeUtc -gt $stamp.LastWriteTimeUtc) {
-        Write-Output "STALE $($newest.FullName)"
-        $needBuild = $true
+        if ($item -and (-not $newestSource -or $item.LastWriteTimeUtc -gt $newestSource.LastWriteTimeUtc)) { $newestSource = $item }
     }
 }
-if ($needBuild -and (-not $NoBuild)) {
-    # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
-    $buildArgs = @{ Configuration = $(if ($isDev) { $Configuration } else { 'Release' }) }
-    if ($isDev) { $buildArgs.Dev = $true }
-    if ($needsProbe) { $buildArgs.Probe = $true }
-    if ($shadowExe) { $buildArgs.OutDir = $OutDir; $buildArgs.Fast = $true }
-    if ($stage -and (-not $isDev)) { $buildArgs.StageDir = $stage }
-    & (Join-Path $repo 'build.ps1') @buildArgs
-    if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+$newestUtc = if ($newestSource) { $newestSource.LastWriteTimeUtc } else { [DateTime]::MinValue }
+
+$launchDir = Split-Path -Parent $pkgExe
+$mockMissing = $useMock -and -not (Test-Path -LiteralPath $mockExe)
+
+function Test-PackageDir {
+    param(
+        [string]$Dir,
+        [string]$ExpectedFingerprint = '',
+        [switch]$RequireCurrent,
+        [bool]$NeedMock = $false
+    )
+    return Test-CoaxPackageIntegrity -Repo $repo -Dir $Dir -ExpectedFingerprint $ExpectedFingerprint `
+        -RequireCurrent:$RequireCurrent -RequireMockAgent:$NeedMock -RequireAcpHost -RequireSuperAgent
+}
+
+function Show-PackageProblems {
+    param([string]$Label, [string]$Dir, $Check)
+    Write-Output ("{0} {1}  {2}" -f $Label, $Dir, ($Check.Reasons -join '；'))
+}
+
+if (-not $NoBuild) {
+    if ($isDev -or $needsProbe) {
+        # 开发 / 影子 / 探针：沿用原逻辑，产物不在 artifacts\win-x64。
+        $needBuild = (-not (Test-Path $exe)) -or $mockMissing
+        # -Shot / -ShotExit 需要探针产物：产物存在但不是探针构建时强制重编。
+        if ($needsProbe -and (-not $needBuild) -and (-not (Test-ProbeBinary $exe))) { $needBuild = $true }
+        $stamp = Get-NewestStamp @($exe, (Join-Path (Split-Path $exe -Parent) 'Coax.Desktop.dll'))
+        if ((-not $needBuild) -and ($newestUtc -gt $stamp)) {
+            Write-Output "STALE $($newestSource.FullName)"
+            $needBuild = $true
+        }
+        if ($needBuild) {
+            # 哈希表 splat：数组 splat 在脚本调用里会被拼成单个字符串，-Dev 会被当成 -Configuration 的值。
+            $buildArgs = @{ Configuration = $Configuration; Dev = $true }
+            if ($needsProbe) { $buildArgs.Probe = $true }
+            if ($shadowExe) { $buildArgs.OutDir = $OutDir; $buildArgs.Fast = $true }
+            & (Join-Path $repo 'build.ps1') @buildArgs
+            if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+        }
+    }
+    elseif ($stage) {
+        # 合规包：先验证 stage（结构、清单哈希、编译 XAML、当前源码指纹），再决定是否重编/复制。
+        $stageCheck = Test-PackageDir -Dir $stage -RequireCurrent -NeedMock $true
+        if ((-not $stageCheck.Ok) -or $mockMissing) {
+            if (-not $stageCheck.Ok) { Show-PackageProblems 'STAGE-INVALID' $stage $stageCheck }
+            if ($mockMissing) { Write-Output "STAGE-MOCK-MISSING $mockExe" }
+            $buildArgs = @{ Configuration = 'Release'; StageDir = $stage }
+            & (Join-Path $repo 'build.ps1') @buildArgs
+            if ($LASTEXITCODE -ne 0) { Write-Output "RUN-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+            $stageCheck = Test-PackageDir -Dir $stage -RequireCurrent -NeedMock $true
+        }
+        if (-not $stageCheck.Ok) {
+            Show-PackageProblems 'STAGE-INVALID' $stage $stageCheck
+            Write-Output 'STAGE-INVALID-HINT stage 构建后仍未通过完整性校验，未启动'
+            exit 2
+        }
+        Write-Output ("STAGE-VALID {0}  files={1}  source={2}" -f $stage, @($stageCheck.Manifest.files).Count, ([string]$stageCheck.Manifest.sourceFingerprint).Substring(0, 12))
+
+        $launchCheck = Test-PackageDir -Dir $launchDir -RequireCurrent -NeedMock $useMock
+        $stageManifest = Join-Path $stage '.coax-package.json'
+        $launchManifest = Join-Path $launchDir '.coax-package.json'
+        $stageManifestHash = if (Test-Path -LiteralPath $stageManifest) { (Get-FileHash -LiteralPath $stageManifest -Algorithm SHA256).Hash } else { '' }
+        $launchManifestHash = if (Test-Path -LiteralPath $launchManifest) { (Get-FileHash -LiteralPath $launchManifest -Algorithm SHA256).Hash } else { '' }
+        $needCopy = (-not $launchCheck.Ok) -or (-not $stageManifestHash) -or ($stageManifestHash -ne $launchManifestHash)
+        if ($needCopy) {
+            if (-not $launchCheck.Ok) { Show-PackageProblems 'LAUNCH-INVALID' $launchDir $launchCheck }
+            elseif ($stageManifestHash -ne $launchManifestHash) { Write-Output "LAUNCH-STALE manifest 与 stage 不一致，重新复制" }
+            Copy-StageToLaunch -From $stage -To $launchDir
+            $launchCheck = Test-PackageDir -Dir $launchDir -RequireCurrent -NeedMock $useMock
+        }
+        if (-not $launchCheck.Ok) {
+            Show-PackageProblems 'LAUNCH-INVALID' $launchDir $launchCheck
+            Write-Output "LAUNCH-INVALID-HINT 复制后仍未通过完整性校验，未启动"
+            exit 2
+        }
+        Write-Output ("LAUNCH-VALID {0}  files={1}  source={2}" -f $launchDir, @($launchCheck.Manifest.files).Count, ([string]$launchCheck.Manifest.sourceFingerprint).Substring(0, 12))
+    }
+    else {
+        # -NoStage：不读中间目录，验证最终目录；不通过时解锁并直接发布（带同一套源码指纹）。
+        $launchCheck = Test-PackageDir -Dir $launchDir -RequireCurrent -NeedMock $useMock
+        if ((-not $launchCheck.Ok) -or $mockMissing) {
+            if (-not $launchCheck.Ok) { Show-PackageProblems 'LAUNCH-INVALID' $launchDir $launchCheck }
+            $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+            if ($mockMissing) {
+                dotnet build $mockProject -c Release -p:UseSharedCompilation=false -v m
+                if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+            }
+            if (-not $launchCheck.Ok) {
+                $sourceFiles = @(Get-CoaxBuildSourceFiles -Repo $repo)
+                $variant = "pkg-$Configuration-folder-il-nostage"
+                $fingerprintInputs = [ordered]@{
+                    variant       = $variant
+                    configuration = $Configuration
+                    devMode       = $false
+                    packageMode   = $true
+                    singleFile    = $false
+                    compress      = $false
+                    probe         = $false
+                    outDirFull    = ''
+                }
+                $fingerprint = Get-CoaxBuildFingerprint -Repo $repo -SourceFiles $sourceFiles -Variant $variant `
+                    -Configuration $Configuration -DevMode $false -PackageMode $true -SingleFile $false `
+                    -Compress $false -Probe $false -OutDirFull ''
+                $fingerprintInputsJson = $fingerprintInputs | ConvertTo-Json -Compress
+                $targets = @(Get-ChildItem -LiteralPath $launchDir -File -Recurse -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+                $unlock = Unlock-Outputs -Paths $targets -WaitSeconds 20
+                $unlock.Messages | ForEach-Object { Write-Output $_ }
+                if ($unlock.Status -eq 'blocked') {
+                    Write-Output ("LAUNCH-BLOCKED locked={0}" -f (Format-LockedList $unlock.Locked))
+                    exit 3
+                }
+                Reset-CoaxDesktopRidCache -Repo $repo -Configuration $Configuration -Tfm $tfm
+                & (Join-Path $desktop 'publish.ps1') -Configuration $Configuration `
+                    -SourceFingerprint $fingerprint -FingerprintInputs $fingerprintInputsJson
+                if ($LASTEXITCODE -ne 0) { Write-Output "RUN-PUBLISH-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+                $launchCheck = Test-PackageDir -Dir $launchDir -ExpectedFingerprint $fingerprint -NeedMock $useMock
+                if (-not $launchCheck.Ok) {
+                    Show-PackageProblems 'LAUNCH-INVALID' $launchDir $launchCheck
+                    Write-Output 'LAUNCH-INVALID-HINT 发布后仍未通过完整性校验，未启动'
+                    exit 2
+                }
+            }
+        }
+        Write-Output ("LAUNCH-VALID {0}  files={1}  source={2}" -f $launchDir, @($launchCheck.Manifest.files).Count, ([string]$launchCheck.Manifest.sourceFingerprint).Substring(0, 12))
+    }
+}
+elseif (-not $isDev -and -not $needsProbe) {
+    # -NoBuild 也必须校验最终包：时间戳/形态标记不能证明 DLL 有编译 XAML 或文件完整。
+    $launchCheck = Test-PackageDir -Dir $launchDir -RequireCurrent -NeedMock $useMock
+    if (-not $launchCheck.Ok) {
+        Show-PackageProblems 'LAUNCH-INVALID' $launchDir $launchCheck
+        Write-Output 'LAUNCH-INVALID-HINT 去掉 -NoBuild 重新构建，或先跑 pwsh -File build.ps1'
+        exit 2
+    }
+    Write-Output ("LAUNCH-VALID {0}  files={1}  source={2}" -f $launchDir, @($launchCheck.Manifest.files).Count, ([string]$launchCheck.Manifest.sourceFingerprint).Substring(0, 12))
 }
 if (-not (Test-Path $exe)) {
     Write-Output "MISSING-EXE $exe  （先跑 pwsh -File build.ps1；或加 -Dev 用开发产物）"

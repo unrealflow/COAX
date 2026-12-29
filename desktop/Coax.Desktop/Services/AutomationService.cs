@@ -183,6 +183,25 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>共享 cron 文件（各工作区同一份）。</summary>
     public static string CronPath => Path.Combine(SharedConfig.Home, "cron.json");
 
+    /// <summary>本实例负责的工作区根（邮箱等外部事件按路径找实例时用）。</summary>
+    public string Cwd => _cwd;
+
+    /// <summary>找该工作区当前驻留的实例；没有（窗口未打开 / 已释放）返回 null。</summary>
+    public static AutomationService? FindByWorkspace(string cwd)
+    {
+        var target = Normalize(cwd);
+        lock (Host.Gate)
+        {
+            foreach (var weak in Host.Owners)
+            {
+                if (!weak.TryGetTarget(out var owner)) continue;
+                if (string.Equals(Normalize(owner.Cwd), target, StringComparison.OrdinalIgnoreCase))
+                    return owner;
+            }
+        }
+        return null;
+    }
+
     public IReadOnlyList<CronJob> Jobs
     {
         get

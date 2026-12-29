@@ -1,4 +1,5 @@
 using Coax.Desktop.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -43,4 +44,37 @@ public sealed class SourceControlNode
 public sealed record SourceControlGroupRow(string Key, string Title, int Count, bool IsExpanded)
 {
     public string CountText => Count.ToString();
+}
+
+/// <summary>
+/// 「存储库」区块的一行：工作区里的一个 Git 仓库（工作区根或嵌套仓库）。
+/// 分支 / 上游 ahead-behind / 待提交条数来自状态栏同一条读取链（<see cref="Services.SourceControlService.ReadStatusBar"/>）。
+/// 点行把它设为活动仓库，Changes / Graph 两块跟着切过去。
+/// </summary>
+public sealed partial class RepositoryRow : ObservableObject
+{
+    public required string Path { get; init; }
+
+    public required string Name { get; init; }
+
+    public string Branch { get; init; } = "";
+
+    public int Ahead { get; init; }
+
+    public int Behind { get; init; }
+
+    public bool HasUpstream { get; init; }
+
+    /// <summary>活动仓库：Changes / Graph 两块显示它的内容；行上以 accent 底色标出。</summary>
+    [ObservableProperty]
+    private bool _isActive;
+
+    public string Tip => Path;
+
+    public bool ShowBranch => Branch.Length > 0;
+
+    /// <summary>与 VS Code 一致的 <c>↓behind ↑ahead</c>；没有上游时不显示。</summary>
+    public string SyncText => HasUpstream ? $"↓{Behind} ↑{Ahead}" : "";
+
+    public bool ShowSync => HasUpstream;
 }

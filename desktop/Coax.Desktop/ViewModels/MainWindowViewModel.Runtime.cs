@@ -170,7 +170,7 @@ public partial class MainWindowViewModel
         // 右键「复制路径 / 复制相对路径」：原实现只发事件、全仓没有订阅方，
         // 菜单点了没有任何效果（真 bug）。这里落到进程级剪贴板实现上，
         // 带重试与失败提示：剪贴板被其它进程占用时不能静默。
-        state.FileTree.RequestClipboardText += text => Post(() => _ = CopyFileTreeTextAsync(text));
+        state.FileTree.RequestClipboardText += text => Post(() => _ = CopyTextFeedbackAsync(text, "path"));
         // 文件树的打开事件只对当前工作区起效：后台工作区的树不在屏幕上。
         state.FileTree.FileOpened += file => Post(() =>
         {
@@ -187,20 +187,19 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 文件树的复制族（绝对路径 / 相对路径）：带重试地写剪贴板；失败弹 toast，
+    /// 复制族（文件树 / 文件查看器页签菜单）：带重试地写剪贴板；失败弹 toast，
     /// 不再出现「菜单点了、剪贴板没变」的静默状态。
     /// </summary>
-    private async Task CopyFileTreeTextAsync(string text)
+    private async Task CopyTextFeedbackAsync(string text, string label)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var copied = await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true);
-        if (copied)
+        if (await UiDefaults.CopyPaste.TrySetTextAsync(text).ConfigureAwait(true))
         {
-            AddAction("Copied: " + text, "files", "Path copied");
+            AddAction($"Copied {label}", "files", $"{char.ToUpperInvariant(label[0])}{label[1..]} copied");
             return;
         }
-        AddAction("Failed to copy path: " + text, "files", "");
-        ShowToast("Failed to copy path: the clipboard is busy or unavailable, try again");
+        AddAction($"Failed to copy {label}", "files", "");
+        ShowToast($"Failed to copy {label}: the clipboard is busy or unavailable, try again");
     }
 
     /// <summary>首次用到查看器时接线（幂等）。</summary>
@@ -231,6 +230,9 @@ public partial class MainWindowViewModel
             OpenFilesTab();
             state.FileTree.RevealAndSelect(path);
         });
+        // 页签右键的复制族：与文件树同一条带重试 / 失败提示的路径（此前是静默 fire-and-forget）。
+        state.FileViewer.ClipboardTextRequested += (text, label) =>
+            Post(() => _ = CopyTextFeedbackAsync(text, label));
     }
 
     /// <summary>首次用到源代码管理时接线（幂等）。</summary>
@@ -238,6 +240,14 @@ public partial class MainWindowViewModel
     {
         if (state.SourceControlWired) return;
         state.SourceControlWired = true;
+        // 布局清单里的折叠 / 视图 / 排序：面板懒加载，恢复时先存在工作区状态里，这里首次接线灌进来。
+        state.SourceControl.ApplyLayout(state.PendingScmLayout);
+        state.PendingScmLayout = null;
+        // 折叠 / 视图 / 排序变了：走与页签同一条布局保存链（当前工作区才写，后台工作区不覆盖）。
+        state.SourceControl.LayoutChanged += () => Post(() =>
+        {
+            if (ReferenceEquals(state, _state)) LayoutSaveRequested?.Invoke();
+        });
         // 源代码管理：点行开 Diff（左侧文件列表切到本页的 git 变更集）；右键 / 外部入口开文件。
         state.SourceControl.DiffRequested += entry => Post(() =>
         {
@@ -370,6 +380,8 @@ public partial class MainWindowViewModel
             foreach (var session in leavingWorkspace.Sessions) session.TrimInactive();
             // D4：切走的工作区面板冻结后台刷新（git 扫描 / 服务事件），切回来补一次。
             leavingWorkspace.RegisterWindowPanels(Details, Workbench, AgentRuns);
+            // 历史分批读取只服务「当前打开的历史面板」：切走后取消，切回来由打开面板重新发起。
+            CancelSessionStream(leavingWorkspace);
             leavingWorkspace.SetPanelsFrozen(true);
             leavingWorkspace.IsActive = false;
             leavingWorkspace.LastActiveUtc = DateTime.UtcNow;
@@ -516,6 +528,7 @@ public partial class MainWindowViewModel
             _sessionFilter = s.SessionFilter;
             _hasMoreSessions = s.HasMoreSessions;
             _sessionLoadError = s.SessionLoadError;
+            _sessionLoadProgress = s.SessionLoadProgress;
             _replayActive = s.ReplayActive;
             _replayText = s.ReplayText;
             _workflowScriptText = s.WorkflowScriptText;

@@ -564,33 +564,7 @@ public static class SuperagentModelCatalog
         return names.Count > 0 ? (names[0].Trim(), null) : (null, null);
     }
 
-    internal static string NormalizeBaseUrl(string? raw)
-    {
-        var text = (raw ?? "").Trim();
-        if (text.Length == 0) return "";
-        if (!text.Contains("://", StringComparison.Ordinal))
-        {
-            // 配置里省略 scheme 的端点：本机回环按 http，其它按 https。
-            var loopback = text.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) ||
-                           text.StartsWith("127.", StringComparison.Ordinal) ||
-                           text.StartsWith("[::1]", StringComparison.Ordinal);
-            text = (loopback ? "http" : "https") + "://" + text;
-        }
-        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-            return "";
-
-        var path = uri.AbsolutePath.TrimEnd('/');
-        // 历史配置里偶有 /v1/v1：保留一个。
-        while (path.EndsWith("/v1/v1", StringComparison.OrdinalIgnoreCase))
-            path = path[..^3];
-
-        var builder = new StringBuilder(uri.Scheme.Length + uri.Host.Length + path.Length + 16);
-        builder.Append(uri.Scheme.ToLowerInvariant()).Append("://").Append(uri.Host.ToLowerInvariant());
-        if (!uri.IsDefaultPort) builder.Append(':').Append(uri.Port);
-        builder.Append(path);
-        return builder.ToString();
-    }
+    internal static string NormalizeBaseUrl(string? raw) => SuperagentBaseUrl.Normalize(raw);
 
     private static string DefaultGrokConfigPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "config.toml");

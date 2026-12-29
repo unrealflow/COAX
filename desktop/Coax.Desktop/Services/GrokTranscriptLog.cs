@@ -922,6 +922,8 @@ internal sealed class TranscriptLineIndex
             }
             exact = _loaded && offset <= _scanOffset;
         }
+        // 索引还没扫到该位置：按契约返回已完成前缀的下界，不在 UI 线程读盘补算——
+        // 实时尾部游标常落在扫描位置之后，而每次 flush 的横幅刷新都会问一次。
         if (!exact || from >= offset) return line;
         // 锚点之后最多跨 64 个完整行；分块数换行，不把整段读进托管堆。
         var counted = 0;

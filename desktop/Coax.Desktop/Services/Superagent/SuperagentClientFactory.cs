@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 
@@ -5,23 +6,26 @@ namespace Coax.Desktop.Services.Superagent;
 
 /// <summary>
 /// 把模型目录的 <see cref="SuperagentModel"/> 装配成 MAF 可用的客户端 / agent。
-/// 只引 <c>Microsoft.Agents.AI</c> 核心包；Messages 协议由 <see cref="AnthropicMessagesChatClient"/> 承担。
+/// <para>
+/// Super agent 的模型层只在独立进程（<c>Coax.SuperAgent.exe</c>）里运行：桌面进程不持有进程内模型客户端。
+/// 可执行文件缺失时直接抛 <see cref="SuperagentHostException"/>（<see cref="SuperagentHostFailureKind.ExeMissing"/>），
+/// 由会话把原因显示成明确的不可用状态，不静默降级成「功能消失」。
+/// </para>
 /// </summary>
 public static class SuperagentClientFactory
 {
     /// <summary>
-    /// 共享连接池：所有 Super-agent 客户端复用一份 <see cref="System.Net.Http.HttpClient"/>（10 分钟超时）。
-    /// 客户端不拥有它，<c>Dispose</c> 不会释放；需要隔离连接池时走注入构造。
+    /// 新建 IPC 客户端：进程外（首次调用才拉起子进程）。独立进程不可用时抛出分类错误，
+    /// 不返回任何进程内实现。
     /// </summary>
-    private static readonly System.Net.Http.HttpClient SharedHttp = new()
-    {
-        Timeout = TimeSpan.FromMinutes(10),
-    };
-
-    /// <summary>新建客户端，默认复用 <see cref="SharedHttp"/>。</summary>
     public static IChatClient CreateIChatClient(SuperagentModel model, Action<string>? log = null,
-        SuperagentConversationContext? context = null) =>
-        new AnthropicMessagesChatClient(model, SharedHttp, log, context);
+        SuperagentConversationContext? context = null)
+    {
+        if (!SuperagentHostProcess.Available)
+            throw new SuperagentHostException(SuperagentHostFailureKind.ExeMissing,
+                "Super agent 必须通过独立进程运行：未找到 Coax.SuperAgent.exe（应用目录 / 开发产物 / COAX_SUPERAGENT_EXE）");
+        return new SuperagentIpcChatClient(model, context, log);
+    }
 
     /// <summary>
     /// 创建一个单轮 agent：模型 id 走客户端默认值，工具走 <c>ChatOptions.Tools</c>。
@@ -58,7 +62,7 @@ public static class SuperagentClientFactory
         }
         catch (Exception)
         {
-            // 装配失败时释放客户端；默认走共享 HttpClient，不会被一并释放。
+            // 装配失败时释放客户端；IPC 客户端不持有共享连接。
             if (chatClient is null) client.Dispose();
             throw;
         }

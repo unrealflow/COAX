@@ -117,7 +117,7 @@ public sealed class B4bDesignTokenTests
             "TermPasteConfirm", "TermPasteCancel", "TermQuickFixExplain", "TermQuickFixFix", "TermQuickFixDismiss",
             "ScmViewToggle", "ScmMore", "ScmRefresh", "ScmCommitBox", "ScmCommitDraft", "ScmCommit",
             "ScmPromptCollapse", "ScmPromptText", "ScmPromptSecondText", "ScmPromptOptions", "ScmPromptCancel",
-            "ScmPromptAccept", "ScmGraphCollapse", "ScmOutputCollapse", "scm-list:", "scm-tree:",
+            "ScmPromptAccept", "ScmGraphRefresh", "ScmOutputCollapse", "scm-list:", "scm-tree:",
             "VpnStart", "VpnStop", "VpnUpdateSubscription", "VpnDownloadCore", "VpnRefresh",
             "VpnSubscriptionUrl", "VpnCoreAllowedHosts", "VpnCoreSha256", "VpnSaveCorePolicy", "VpnMode",
         ];

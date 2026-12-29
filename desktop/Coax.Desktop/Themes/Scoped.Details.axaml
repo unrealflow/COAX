@@ -2101,19 +2101,99 @@
   <Style Selector="Button.ftRow.scmGroup">
     <Setter Property="Margin" Value="0,2,0,0" />
     <Setter Property="Padding" Value="3,3" />
+    <Setter Property="MinHeight" Value="24" />
   </Style>
-  <Style Selector="Border.scmGroupCount">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
-    <Setter Property="Padding" Value="6,0" />
-    <Setter Property="MinWidth" Value="18" />
-    <Setter Property="HorizontalAlignment" Value="Right" />
-    <Setter Property="VerticalAlignment" Value="Center" />
+  <Style Selector="TextBlock.scmSectionTitle">
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
-  <Style Selector="TextBlock.scmGroupCountText">
+  <Style Selector="ctl|CoaxIcon.scmSectionArrow">
+    <Setter Property="Width" Value="12" />
+    <Setter Property="Height" Value="12" />
+    <Setter Property="Opacity" Value="0.7" />
+  </Style>
+  <!-- 区块标题右侧的计数：VS Code 是纯文本，不用药丸底。 -->
+  <Style Selector="TextBlock.scmCount">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="MinWidth" Value="16" />
+    <Setter Property="TextAlignment" Value="Right" />
+  </Style>
+  <!-- 区块之间的细分隔线（Repositories / Graph 上沿）。 -->
+  <Style Selector="Border.scmSectionRule">
+    <Setter Property="BorderThickness" Value="0,1,0,0" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Margin" Value="0,8,0,0" />
+  </Style>
+  <!-- 文件行：单行紧凑；列表视图的目录与 ± 都是次要信息（muted 11px）。 -->
+  <Style Selector="Button.ftRow.scmFile">
+    <Setter Property="Padding" Value="6,2" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Button.ftRow.scmFolder">
+    <Setter Property="Padding" Value="3,2" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="TextBlock.scmPath">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.scmDelta">
+    <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+  </Style>
+  <!-- 「存储库」行：缩进一级，与 VS Code 的仓库节点同形；活动仓库用 accent 底色标出。 -->
+  <Style Selector="Button.ftRow.scmRepo">
+    <Setter Property="Padding" Value="16,2" />
+    <Setter Property="MinHeight" Value="24" />
+  </Style>
+  <Style Selector="Button.ftRow.scmRepo.active">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
+  </Style>
+  <!-- 提交行：圆点 + 标题 + 引用胶囊 + 作者；选中态复用 ftRow.selected。 -->
+  <Style Selector="Button.ftRow.scmCommit">
+    <Setter Property="Padding" Value="6,2" />
+    <Setter Property="MinHeight" Value="22" />
+  </Style>
+  <Style Selector="Border.scmCommitDot">
+    <Setter Property="Width" Value="8" />
+    <Setter Property="Height" Value="8" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.scmCommitSubject">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChrome}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="TextBlock.scmCommitAuthor">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.scmRef">
+    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    <Setter Property="CornerRadius" Value="3" />
+    <Setter Property="Padding" Value="4,0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="MaxWidth" Value="150" />
+  </Style>
+  <Style Selector="Border.scmRef.head">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent22}" />
+  </Style>
+  <Style Selector="Border.scmRef.tag">
+    <Setter Property="Background" Value="{DynamicResource CoaxWarnBg08}" />
+  </Style>
+  <Style Selector="TextBlock.scmRefText">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+  </Style>
+  <Style Selector="TextBlock.scmSectionEmpty">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="TextBlock.scmLetter">
     <Setter Property="FontFamily" Value="Cascadia Mono,Consolas,monospace" />

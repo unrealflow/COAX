@@ -45,6 +45,7 @@ public sealed class UiContractTests
     [InlineData("session:01a2", "删除会话", true)]
     [InlineData("HistoryButton", "会话历史", false)]
     [InlineData("ComposerInput", "输入消息", false)]
+    [InlineData("file:D:\\SDK\\COAX\\.gitattributes", "Move to Recycle Bin", true)]
     public void DangerousTargetsRequireConfirm(string id, string label, bool expected)
     {
         Assert.Equal(expected, UiActionContract.IsDangerousText(id, label));

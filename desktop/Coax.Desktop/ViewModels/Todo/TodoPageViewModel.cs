@@ -292,6 +292,10 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             errors.Add("Failed to read workspace list: " + providerError);
 
         var autopilot = _autopilot();
+        // 按 (工作区, id) 复用已显示的行：刷新只 Apply 字段，行对象与容器引用不变，
+        // 调度器每拍的 Raise 不会让 ItemsControl 清空重建（倒数归零不再闪）。
+        var existingRows = new Dictionary<string, TodoRowViewModel>(StringComparer.Ordinal);
+        foreach (var row in AllRows()) existingRows[RowKey(row.WorkspacePath, row.Id)] = row;
         var all = new List<TodoRowViewModel>();
         foreach (var source in sources)
         {
@@ -310,7 +314,16 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
                 errors.Add($"{source.SafeLabel}：{error}");
             var isCurrent = SamePath(source.Path, current);
             foreach (var item in snapshot.Items)
-                all.Add(new TodoRowViewModel(item, isCurrent ? autopilot : null, source, isCurrent));
+            {
+                var key = RowKey(source.Path, item.Id);
+                // 工作区运行时重建后 store 实例会换：旧行要重造，否则行操作写回已废弃的队列。
+                if (existingRows.Remove(key, out var row) &&
+                    ReferenceEquals(row.Source?.Store, source.Store))
+                    row.Apply(item, isCurrent ? autopilot : null, isCurrent);
+                else
+                    row = new TodoRowViewModel(item, isCurrent ? autopilot : null, source, isCurrent);
+                all.Add(row);
+            }
         }
 
         _totalUnfiltered = all.Count;
@@ -329,26 +342,30 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             .ThenBy(row => row.Id, StringComparer.Ordinal)
             .ToList();
 
-        NeedsYou.Clear();
-        Running.Clear();
-        Pending.Clear();
-        Done.Clear();
+        var needsYou = new List<TodoRowViewModel>();
+        var running = new List<TodoRowViewModel>();
+        var pending = new List<TodoRowViewModel>();
+        var done = new List<TodoRowViewModel>();
         foreach (var row in ordered)
         {
             switch (row.Status)
             {
                 case TodoStatus.Running:
-                    Running.Add(row);
+                    running.Add(row);
                     break;
                 case TodoStatus.Done:
-                    Done.Add(row);
+                    done.Add(row);
                     break;
                 default:
-                    if (TodoNeedsYou.IsNeedsYou(row.Status)) NeedsYou.Add(row);
-                    else Pending.Add(row);
+                    if (TodoNeedsYou.IsNeedsYou(row.Status)) needsYou.Add(row);
+                    else pending.Add(row);
                     break;
             }
         }
+        SyncSection(NeedsYou, needsYou);
+        SyncSection(Running, running);
+        SyncSection(Pending, pending);
+        SyncSection(Done, done);
         RestoreEditingRow();
         var hiddenByFilter = _totalUnfiltered > 0 && ordered.Count == 0;
         EmptyTitle = hiddenByFilter ? "No matching TODOs" : "Queue is empty";
@@ -369,9 +386,46 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         RefreshHeader();
     }
 
+    private IEnumerable<TodoRowViewModel> AllRows()
+    {
+        foreach (var row in NeedsYou) yield return row;
+        foreach (var row in Running) yield return row;
+        foreach (var row in Pending) yield return row;
+        foreach (var row in Done) yield return row;
+    }
+
+    /// <summary>行复用键：id 只在所属工作区内唯一，跨工作区聚合必须带路径。</summary>
+    private static string RowKey(string workspacePath, string id) =>
+        workspacePath.TrimEnd('\\', '/').ToUpperInvariant() + "\0" + id;
+
     /// <summary>
-    /// 重建列表后把行内编辑状态挪到新行上：自动驾驶 / 其它入口触发的自动刷新
-    /// （<see cref="Refresh"/> 会重建行对象）不能把正在编辑的条目收走。
+    /// 差量同步一个分区：相同位置的行直接保留，挪位用 <see cref="ObservableCollection{T}.Move"/>，
+    /// 新增用 <see cref="ObservableCollection{T}.Insert"/>，多出来的从尾部移除。
+    /// 不使用 <c>Clear</c>，避免 ItemsControl 在两次刷新之间出现空列表帧。
+    /// </summary>
+    private static void SyncSection(ObservableCollection<TodoRowViewModel> target,
+        IReadOnlyList<TodoRowViewModel> desired)
+    {
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var row = desired[i];
+            if (i < target.Count && ReferenceEquals(target[i], row)) continue;
+            var existing = -1;
+            for (var j = i + 1; j < target.Count; j++)
+            {
+                if (!ReferenceEquals(target[j], row)) continue;
+                existing = j;
+                break;
+            }
+            if (existing >= 0) target.Move(existing, i);
+            else target.Insert(i, row);
+        }
+        while (target.Count > desired.Count) target.RemoveAt(target.Count - 1);
+    }
+
+    /// <summary>
+    /// 刷新后保住行内编辑状态：行对象按 id 复用，引用通常不变；
+    /// 条目被删除或被筛掉时收口编辑态，避免草稿还认为在编辑一条不存在的条目。
     /// 草稿字段在页面上，行对象换了输入也不丢。
     /// </summary>
     private void RestoreEditingRow()

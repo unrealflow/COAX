@@ -44,9 +44,9 @@ internal static class SuperagentProbeInjection
     /// <summary>注入的模型目录；非探针为 null，<see cref="SuperagentSession"/> 回落真实目录。</summary>
     public static Func<IReadOnlyList<SuperagentModel>>? CatalogProvider => Active && !Live ? () => [ProbeModel] : null;
 
-    /// <summary>注入的聊天客户端工厂；非探针为 null，回落 <see cref="SuperagentClientFactory"/>。</summary>
-    public static Func<SuperagentModel, IChatClient>? ClientFactoryProvider =>
-        Active && !Live ? _ => Client : null;
+    /// <summary>注入的聊天客户端工厂；非探针为 null，回落 <see cref="SuperagentClientFactory"/>（独立进程）。</summary>
+    public static Func<SuperagentModel, SuperagentConversationContext, IChatClient>? ClientFactoryProvider =>
+        Active && !Live ? (_, _) => Client : null;
 
     public static SuperagentProbeChatClient Client => _client ??= new SuperagentProbeChatClient();
 

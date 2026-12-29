@@ -1,6 +1,7 @@
 #if COAX_PROBE
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -104,13 +105,40 @@ public partial class MainWindow
             if (!page.ShowDone)
                 await Dispatcher.UIThread.InvokeAsync(() => page.ToggleDoneCommand.Execute(null));
             await Task.Delay(300);
-            Check("TD1/fixture", index >= 2 && page.Done.Count == 2 && page.DoneHeader == "已完成 (2)",
+            Check("TD1/fixture", index >= 2 && page.Done.Count == 2 && page.DoneHeader == "Done (2)",
                 $"index={index} done={page.Done.Count} header='{page.DoneHeader}' label='{label}'");
 
             // ── TD2：Done 卡片渲染出 ⋯ 菜单（与另外三区同形态），重试仍在 ──
             var buttons = await Dispatcher.UIThread.InvokeAsync(() => VisibleButtons("⋯"));
-            var retry = await Dispatcher.UIThread.InvokeAsync(() => VisibleButtons("重试"));
+            var retry = await Dispatcher.UIThread.InvokeAsync(() => VisibleButtons("Retry"));
             Check("TD2/menu", buttons == 2 && retry == 2, $"dots={buttons} retry={retry}");
+
+            // ── TD2b：整表刷新按 id 复用行，不得清空集合（倒数归零那一下不闪的前置条件） ──
+            var stability = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var before = page.Done.ToList();
+                var resets = 0;
+                void Watch(object? _, NotifyCollectionChangedEventArgs e)
+                {
+                    if (e.Action == NotifyCollectionChangedAction.Reset) resets++;
+                }
+                page.NeedsYou.CollectionChanged += Watch;
+                page.Running.CollectionChanged += Watch;
+                page.Pending.CollectionChanged += Watch;
+                page.Done.CollectionChanged += Watch;
+                try { page.RefreshCommand.Execute(null); }
+                finally
+                {
+                    page.NeedsYou.CollectionChanged -= Watch;
+                    page.Running.CollectionChanged -= Watch;
+                    page.Pending.CollectionChanged -= Watch;
+                    page.Done.CollectionChanged -= Watch;
+                }
+                return (resets, same: page.Done.Count == before.Count &&
+                    before.Zip(page.Done).All(pair => ReferenceEquals(pair.First, pair.Second)));
+            });
+            Check("TD2b/stable", stability.resets == 0 && stability.same,
+                $"resets={stability.resets} same={stability.same} done={page.Done.Count}");
             await ShotAsync(dir, "92-todo-delete");
             await DumpTreeAsync(dir, "92-todo-delete");
             Save();
@@ -126,13 +154,13 @@ public partial class MainWindow
             Check("TD3/request",
                 requested.Pending && requested.StillThere && requested.Done == 2 &&
                 requested.Text.Contains(victim.Title, StringComparison.Ordinal) &&
-                requested.Text.Contains("不可恢复", StringComparison.Ordinal),
+                requested.Text.Contains("cannot be undone", StringComparison.Ordinal),
                 $"pending={requested.Pending} stillThere={requested.StillThere} done={requested.Done} text='{requested.Text}'");
             await Dispatcher.UIThread.InvokeAsync(() => page.ConfirmDeleteTodoCommand.ExecuteAsync(null));
             await Task.Delay(300);
             var afterFirst = await Dispatcher.UIThread.InvokeAsync(() => VisibleButtons("⋯"));
             Check("TD3/one",
-                page.Done.Count == 1 && page.DoneHeader == "已完成 (1)" && page.HasDone &&
+                page.Done.Count == 1 && page.DoneHeader == "Done (1)" && page.HasDone &&
                 store.Get(victim.Id) is null && afterFirst == 1 && !page.HasPendingDeleteTodo,
                 $"done={page.Done.Count} header='{page.DoneHeader}' hasDone={page.HasDone} " +
                 $"store={store.Get(victim.Id)?.Id ?? "<gone>"} dots={afterFirst} pending={page.HasPendingDeleteTodo}");
@@ -159,7 +187,7 @@ public partial class MainWindow
                 return (dots, leftover);
             });
             Check("TD4/last",
-                page.Done.Count == 0 && !page.HasDone && page.DoneHeader == "已完成 (0)" &&
+                page.Done.Count == 0 && !page.HasDone && page.DoneHeader == "Done (0)" &&
                 store.Load().Items.Count == 0 && result.dots == 0 && result.leftover.Length == 0,
                 $"done={page.Done.Count} hasDone={page.HasDone} header='{page.DoneHeader}' " +
                 $"store={store.Load().Items.Count} dots={result.dots} leftover='{result.leftover}'");

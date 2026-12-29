@@ -292,7 +292,45 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 
     public string MatchText => MatchCount == 0 ? "0 matches" : $"{MatchCursor}/{MatchCount}";
 
-    partial void OnFindTextChanged(string value) => RefreshFind();
+    /// <summary>查找结果对应的输入；与 FindText 不一致表示防抖还没落定。</summary>
+    private string _findQuery = "";
+
+    /// <summary>命中行下标：RefreshFind 扫一次留下，FindNext 直接复用。</summary>
+    private List<int> _findHits = [];
+
+    /// <summary>命中索引所属的行集合：切页签/重载后旧下标会指到别的行，必须整表复位。</summary>
+    private ObservableCollection<ViewerLine>? _findLines;
+
+    private System.Threading.Timer? _findTimer;
+
+    /// <summary>输入防抖：连打时只在停顿后扫一次，避免每个键都在 UI 线程全量遍历行。</summary>
+    private const int FindDebounceMs = 140;
+
+    partial void OnFindTextChanged(string value)
+    {
+        if (value.Length == 0)
+        {
+            CancelPendingFind();
+            RefreshFind();
+            return;
+        }
+        var generation = ++_findGeneration;
+        _findTimer?.Dispose();
+        _findTimer = new System.Threading.Timer(_ => _ui.Post(() =>
+        {
+            if (generation != _findGeneration) return;
+            RefreshFind();
+        }), null, FindDebounceMs, System.Threading.Timeout.Infinite);
+    }
+
+    private int _findGeneration;
+
+    private void CancelPendingFind()
+    {
+        _findGeneration++;
+        _findTimer?.Dispose();
+        _findTimer = null;
+    }
 
     partial void OnMatchCountChanged(int value) => OnPropertyChanged(nameof(MatchText));
 
@@ -301,30 +339,52 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     private void RefreshFind()
     {
         var needle = FindText ?? "";
-        var hits = 0;
-        foreach (var line in Lines)
+        // 先灭上一轮命中的行：输入变长后命中集会收缩，只在扫描里置位会留下旧行不灭灯。
+        // 行集合被整体换掉（切页签 / 重载）时旧下标指向的是别的行，只能整表复位。
+        if (ReferenceEquals(_findLines, Lines))
         {
-            var hit = needle.Length > 0 &&
-                      line.Source.Contains(needle, StringComparison.OrdinalIgnoreCase);
-            line.IsMatch = hit;
-            if (hit) hits++;
+            foreach (var index in _findHits)
+            {
+                if (index < Lines.Count) Lines[index].IsMatch = false;
+            }
         }
-        MatchCount = hits;
-        MatchCursor = hits == 0 ? 0 : Math.Min(Math.Max(MatchCursor, 1), hits);
+        else
+        {
+            foreach (var line in Lines) line.IsMatch = false;
+            _findLines = Lines;
+        }
+        var hits = new List<int>();
+        if (needle.Length > 0)
+        {
+            for (var i = 0; i < Lines.Count; i++)
+            {
+                if (!Lines[i].Source.Contains(needle, StringComparison.OrdinalIgnoreCase)) continue;
+                hits.Add(i);
+                Lines[i].IsMatch = true;
+            }
+        }
+        _findHits = hits;
+        _findQuery = needle;
+        MatchCount = hits.Count;
+        MatchCursor = hits.Count == 0 ? 0 : Math.Min(Math.Max(MatchCursor, 1), hits.Count);
     }
 
     /// <summary>下一个/上一个命中行；返回行下标（0 基），无命中返回 -1。</summary>
     public int FindNext(int direction = 1)
     {
-        if (MatchCount == 0) return -1;
-        var hits = new List<int>();
-        for (var i = 0; i < Lines.Count; i++) if (Lines[i].IsMatch) hits.Add(i);
-        var cursor = Math.Clamp(MatchCursor, 1, hits.Count);
+        // 刚输入就按 Next / Enter：防抖还没落定时先同步算一次，避免按到上一轮的结果。
+        if (!string.Equals(_findQuery, FindText ?? "", StringComparison.Ordinal))
+        {
+            CancelPendingFind();
+            RefreshFind();
+        }
+        if (_findHits.Count == 0) return -1;
+        var cursor = Math.Clamp(MatchCursor, 1, _findHits.Count);
         var next = direction >= 0
-            ? cursor % hits.Count
-            : (cursor - 2 + hits.Count) % hits.Count;
+            ? cursor % _findHits.Count
+            : (cursor - 2 + _findHits.Count) % _findHits.Count;
         MatchCursor = next + 1;
-        return hits[next];
+        return _findHits[next];
     }
 
     [RelayCommand]
@@ -416,7 +476,15 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 
     public bool HasTabs => Tabs.Count > 0;
 
-    /// <summary>复制路径类菜单项：走 <see cref="IClipboardService"/>。</summary>
+    /// <summary>复制路径类菜单项：交给宿主带重试写剪贴板并可弹失败提示；没有订阅方（单测）时直写。</summary>
+    public event Action<string, string>? ClipboardTextRequested;
+
+    private void CopyText(string text, string label)
+    {
+        if (text.Length == 0) return;
+        if (ClipboardTextRequested is { } handler) handler(text, label);
+        else _ = _clipboard.SetTextAsync(text);
+    }
 
     /// <summary>页签激活（点击页签 / 打开 / 关闭后接替）：宿主据此在文件树里定位。</summary>
     public event Action<string>? TabActivated;
@@ -611,18 +679,18 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 
     public void CopyPathOf(EditorTab? tab)
     {
-        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Path);
+        if (tab is not null) CopyText(tab.Path, "path");
     }
 
     public void CopyRelativePathOf(EditorTab? tab)
     {
         if (tab is null) return;
-        _ = _clipboard.SetTextAsync(Path.GetRelativePath(Root, tab.Path));
+        CopyText(Path.GetRelativePath(Root, tab.Path), "relative path");
     }
 
     public void CopyNameOf(EditorTab? tab)
     {
-        if (tab is not null) _ = _clipboard.SetTextAsync(tab.Name);
+        if (tab is not null) CopyText(tab.Name, "file name");
     }
 
     /// <summary>「已复制」提示（按钮旁短暂显示，1.8 s 后自清）。</summary>
@@ -658,7 +726,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             }
         }
         if (string.IsNullOrEmpty(text)) return;
-        _ = _clipboard.SetTextAsync(text);
+        CopyText(text, "file text");
         CopiedNotice = $"Copied {tab.Name} ({text.Length} chars)";
         _ = Task.Delay(1800).ContinueWith(_ => _ui.Post(() =>
         {

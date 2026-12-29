@@ -1937,6 +1937,9 @@ public partial class TerminalViewModel : ObservableObject
 
     partial void OnSearchTextChanged(string value) => RefreshSearchNow();
 
+    /// <summary>所有行共享的空命中表（只读；<see cref="TerminalRow.SetHits"/> 只保存引用）。</summary>
+    private static readonly List<(int Start, int End)> NoneHits = [];
+
     partial void OnSearchCaseSensitiveChanged(bool value) => RefreshSearchNow();
 
     partial void OnSearchWholeWordChanged(bool value) => RefreshSearchNow();
@@ -1962,14 +1965,14 @@ public partial class TerminalViewModel : ObservableObject
         var hits = 0;
         var rows = 0;
         var regex = TerminalSearch.BuildRegex(query, SearchRegex, SearchWholeWord, SearchCaseSensitive, out var regexError);
+        // 空查询 / 正则错误时所有行共用同一份空命中：不再每行新分配一个空 List。
+        var shared = NoneHits;
         foreach (var line in Lines)
         {
-            List<(int Start, int End)> spans = [];
-            if (query.Length > 0 && regexError is null)
-            {
-                spans = TerminalSearch.FindSpans(line.Text, query, regex, SearchWholeWord, SearchCaseSensitive);
-                hits += spans.Count;
-            }
+            var spans = query.Length > 0 && regexError is null
+                ? TerminalSearch.FindSpans(line.Text, query, regex, SearchWholeWord, SearchCaseSensitive)
+                : shared;
+            hits += spans.Count;
             line.SetHits(spans);
             var hit = spans.Count > 0;
             line.IsMatch = hit;

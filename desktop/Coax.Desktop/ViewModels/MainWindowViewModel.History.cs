@@ -89,6 +89,21 @@ public partial class MainWindowViewModel
     partial void OnSessionLoadErrorChanged(string? value) =>
         OnPropertyChanged(nameof(HasSessionLoadError));
 
+    /// <summary>首屏 1 页 + 后台再补 2 页：更早的历史留给 Load More，避免每次打开都把整盘旧档案解析一遍。</summary>
+    private const int SessionPrefillPages = 3;
+
+    /// <summary>
+    /// 分批加载进度（例如「Loaded 100 recent sessions; reading older history… (128/1501 files)」）；
+    /// 空字符串表示不在读取。
+    /// </summary>
+    [ObservableProperty]
+    private string _sessionLoadProgress = "";
+
+    public bool HasSessionLoadProgress => SessionLoadProgress.Length > 0;
+
+    partial void OnSessionLoadProgressChanged(string value) =>
+        OnPropertyChanged(nameof(HasSessionLoadProgress));
+
     /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>~/.chatacp/pinned-sessions.json</c> 的 Cwd 分桶。</summary>
     private HashSet<string> _pinnedSessions => _state.PinnedSessions;
 
@@ -310,7 +325,7 @@ public partial class MainWindowViewModel
     [ObservableProperty]
     private bool _searchAllWorkspaces;
 
-    public ObservableCollection<CrossWorkspaceHit> CrossWorkspaceHits { get; } = [];
+    public BulkObservableCollection<CrossWorkspaceHit> CrossWorkspaceHits { get; } = [];
 
     public bool HasCrossWorkspaceHits => CrossWorkspaceHits.Count > 0;
 
@@ -364,7 +379,20 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async void QueueCrossWorkspaceSearch()
+    /// <summary>跨工作区搜索防抖：每键都会扫最多 8 个已注册工作区的磁盘摘要，停顿后才真正开跑。</summary>
+    private int _crossSearchDebounce;
+
+    private void QueueCrossWorkspaceSearch()
+    {
+        var token = ++_crossSearchDebounce;
+        UiRun.Once(TimeSpan.FromMilliseconds(200), () =>
+        {
+            if (token != _crossSearchDebounce) return;
+            _ = RunCrossWorkspaceSearchAsync();
+        });
+    }
+
+    private async Task RunCrossWorkspaceSearchAsync()
     {
         // C-13：上一轮搜索的 CTS 取消后立即释放；本轮结束（含早退 / 异常）在 finally 释放。
         var previous = _crossSearchCts;
@@ -415,8 +443,7 @@ public partial class MainWindowViewModel
                 return;
             }
             if (cts.IsCancellationRequested) return;
-            CrossWorkspaceHits.Clear();
-            foreach (var hit in hits) CrossWorkspaceHits.Add(hit);
+            CrossWorkspaceHits.ReplaceAll(hits);
             OnPropertyChanged(nameof(HasCrossWorkspaceHits));
         }
         catch (Exception ex)
@@ -479,82 +506,228 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(PendingDeleteText));
     }
 
-    private Task RefreshSessionsAsync(WorkspaceState? workspace = null)
+    private Task RefreshSessionsAsync(WorkspaceState? workspace = null) =>
+        StartSessionStreamAsync(workspace ?? _state, restart: true);
+
+    /// <summary>补齐首屏后后台收手，更早的历史由 Load More 从这里续读。</summary>
+    [RelayCommand]
+    private Task LoadMoreSessionsAsync() =>
+        _state.HasMoreSessions && !_state.SessionsLoading
+            ? StartSessionStreamAsync(_state, restart: false)
+            : Task.CompletedTask;
+
+    private void CancelSessionStream(WorkspaceState workspace)
     {
-        return LoadSessionPageAsync(workspace ?? _state, cursor: null, append: false);
+        var cts = workspace.SessionStreamCts;
+        workspace.SessionStreamCts = null;
+        workspace.SessionsLoading = false;
+        workspace.SessionLoadProgress = "";
+        if (ReferenceEquals(workspace, _state) && _ui.CheckAccess()) SessionLoadProgress = "";
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 已经结束：没有在飞任务。
+        }
     }
 
     /// <summary>
-    /// 读一页历史。分页缓存、游标与加载态都挂在发起方工作区上，回包只写它自己；
-    /// 慢回包按代次丢弃，后发起的刷新不会被旧结果覆盖。
+    /// 分批加载会话历史（从新到旧）：首屏只解析最近的一批就渲染，其余按批在后台补齐、
+    /// 增量插进列表；补齐首屏 <see cref="SessionPrefillPages"/> 页后收手，更早的历史等 Load More 续读。
+    /// 分页缓存、游标与加载态挂在发起方工作区上，回包只写它自己；慢回包按代次丢弃。
     /// </summary>
-    private Task LoadSessionPageAsync(WorkspaceState workspace, string? cursor, bool append)
+    private Task StartSessionStreamAsync(WorkspaceState workspace, bool restart)
     {
-        if (workspace.SessionsLoading) return Task.CompletedTask;
-        workspace.SessionsLoading = true;
+        CancelSessionStream(workspace);
         var seq = ++workspace.SessionPageSeq;
+        workspace.SessionsLoading = true;
+        workspace.SessionStreamDone = false;
+        if (restart) workspace.SessionStreamFileOffset = 0;
+        var cts = new CancellationTokenSource();
+        workspace.SessionStreamCts = cts;
+        Post(() =>
+        {
+            // 首帧就有可读的加载态：面板打开不再是一片空白等第一批解析完。
+            workspace.SessionLoadProgress = "Reading session history…";
+            if (!ReferenceEquals(workspace, _state)) return;
+            SessionLoadProgress = workspace.SessionLoadProgress;
+        });
+
         var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
-        var pinned = new HashSet<string>(workspace.PinnedSessions, StringComparer.Ordinal);
         var agentName = workspace.SelectedAgent?.DisplayName;
         var cwd = workspace.Cwd;
-        return Task.Run(() =>
+        var ct = cts.Token;
+        var startFile = workspace.SessionStreamFileOffset;
+        var cap = SessionPrefillPages * GrokSessionDisk.DefaultPage;
+        // 刷新期间继续显示上一轮结果：第一批到达时才整表替换，打开面板不会先闪一帧空列表。
+        var replacePending = restart;
+
+        return Task.Run(async () =>
         {
-            List<SessionListItem> items = [];
-            string? next = null;
             string? error = null;
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            if (!restart)
+                foreach (var item in workspace.SessionPage) known.Add(item.SessionId);
+            var finished = false;
+            var parkedAt = startFile;
             try
             {
-                var result = Services.SessionDiscovery.ListSessions(cwd, cursor);
-                next = result.NextCursor;
-                items = result.Sessions
-                    .Where(s => scopeIds is null || scopeIds.Contains(s.SessionId))
-                    .Select(s => new SessionListItem(
-                        s.SessionId,
-                        string.IsNullOrWhiteSpace(s.Title) ? "(Untitled session)" : s.Title!,
-                        Short(s.UpdatedAt ?? s.CreatedAt),
-                        s.NumMessages,
-                        s.ModelId,
-                        agentName) { IsPinned = pinned.Contains(s.SessionId) })
-                    .OrderByDescending(i => i.IsPinned)
-                    .ToList();
+                foreach (var batch in Services.SessionDiscovery.ReadBatches(
+                             cwd, Services.SessionDiscovery.DefaultBatchFiles, startFile, ct))
+                {
+                    var fresh = new List<SessionListItem>(batch.Items.Count);
+                    foreach (var session in batch.Items)
+                    {
+                        if (scopeIds is not null && !scopeIds.Contains(session.SessionId)) continue;
+                        // 跨批去重：续读会重读上一批没插进列表的文件，已发出的 id 不再插一次。
+                        if (!known.Add(session.SessionId)) continue;
+                        fresh.Add(new SessionListItem(
+                            session.SessionId,
+                            string.IsNullOrWhiteSpace(session.Title) ? "(Untitled session)" : session.Title!,
+                            Short(session.UpdatedAt ?? session.CreatedAt),
+                            session.NumMessages,
+                            session.ModelId,
+                            agentName) { UpdatedMs = Services.SessionDiscovery.TimestampMs(session.UpdatedAt ?? session.CreatedAt) });
+                    }
+
+                    var replace = replacePending;
+                    var inserted = 0;
+                    await _ui.InvokeAsync(() =>
+                    {
+                        if (seq != workspace.SessionPageSeq) return;
+                        replacePending = false;
+                        inserted = ApplySessionBatch(workspace, fresh, replace, cap,
+                            batch.FilesRead, batch.FilesTotal, batch.Done);
+                    }).ConfigureAwait(false);
+
+                    // 后发起的刷新已经接管：这一代停在原地，不再写状态。
+                    if (seq != workspace.SessionPageSeq) return;
+                    if (batch.Done)
+                    {
+                        finished = true;
+                        parkedAt = batch.FilesRead;
+                        break;
+                    }
+                    if (inserted < fresh.Count)
+                    {
+                        // 撞上首屏上限被截断：这批没进的条目下次从这批开头重读。
+                        parkedAt = batch.StartFile;
+                        break;
+                    }
+                    parkedAt = batch.FilesRead;
+                    if (Volatile.Read(ref workspace.SessionRevealed) >= cap) break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
             }
             catch (Exception ex)
             {
-                // 磁盘不可读 / 目录被删：保留旧页，把原因暴露到面板上方而不是静默空列表。
+                // 磁盘不可读 / 目录被删：保留已加载的页，把原因暴露到面板上方而不是静默空列表。
                 error = ex.Message;
             }
 
-            Post(() =>
+            await _ui.InvokeAsync(() =>
             {
-                try
-                {
-                    // 工作区已发起更新的一代：旧回包只结束它自己的加载态，不动缓存与可见列表。
-                    if (seq != workspace.SessionPageSeq) return;
-                    if (error is null)
-                    {
-                        if (!append) workspace.SessionPage.Clear();
-                        workspace.SessionPage.AddRange(items);
-                        workspace.SessionCursor = next;
-                        workspace.HasMoreSessions = next is not null;
-                    }
-                    workspace.SessionLoadError = error;
-                    if (!ReferenceEquals(workspace, _state)) return;
-                    // 不在当前工作区：缓存已更新，切过去时 ApplyWorkspaceState 会重投影可见列表。
-                    HasMoreSessions = workspace.HasMoreSessions;
-                    SessionLoadError = error;
-                    ApplySessionFilter();
-                }
-                finally
-                {
-                    // 无论读取成败都要结束加载态，否则列表会永远停在「加载中」。
-                    workspace.SessionsLoading = false;
-                }
-            });
-        });
+                if (seq != workspace.SessionPageSeq) return;
+                workspace.SessionStreamFileOffset = parkedAt;
+                workspace.SessionStreamDone = finished;
+                workspace.SessionCursor = finished ? null : parkedAt.ToString();
+                workspace.SessionLoadError = error;
+                workspace.SessionLoadProgress = "";
+                workspace.HasMoreSessions = !finished;
+                // 无论读取成败都要结束加载态，否则列表会永远停在「加载中」。
+                workspace.SessionsLoading = false;
+                if (!ReferenceEquals(workspace, _state)) return;
+                // 不在当前工作区：缓存已更新，切过去时 ApplyWorkspaceState 会重投影可见列表。
+                HasMoreSessions = workspace.HasMoreSessions;
+                SessionLoadError = error;
+                SessionLoadProgress = "";
+                ApplySessionFilter();
+            }).ConfigureAwait(false);
+        }, ct);
     }
-    [RelayCommand]
-    private Task LoadMoreSessionsAsync() =>
-        _state.HasMoreSessions ? LoadSessionPageAsync(_state, _state.SessionCursor, append: true) : Task.CompletedTask;
+
+    /// <summary>
+    /// 把一批摘要按从新到旧插进分页缓存并增量追加可见行；返回真正插入的条数。
+    /// 首屏上限之外的新批会被截断（后台据此从这批开头重读）。
+    /// </summary>
+    private int ApplySessionBatch(WorkspaceState workspace, List<SessionListItem> items, bool replace, int cap,
+        int filesRead, int filesTotal, bool done)
+    {
+        var page = workspace.SessionPage;
+        if (replace) page.Clear();
+
+        var appended = new List<SessionListItem>();
+        // 整表替换后可见列表要整表重投影；插到已加载前缀里面也要。
+        var reordered = replace;
+        var inserted = 0;
+        foreach (var item in items)
+        {
+            if (page.Count >= cap) break;
+            item.IsPinned = _pinnedSessions.Contains(item.SessionId);
+            var index = InsertIndexFor(page, item);
+            page.Insert(index, item);
+            inserted++;
+            if (index != page.Count - 1 || item.IsPinned) reordered = true;
+            else appended.Add(item);
+        }
+        workspace.SessionRevealed = page.Count;
+        workspace.SessionLoadProgress = done
+            ? ""
+            : $"Loaded {page.Count} recent sessions; reading older history… ({filesRead}/{filesTotal})";
+        workspace.HasMoreSessions = !done && !workspace.SessionStreamDone;
+
+        if (!ReferenceEquals(workspace, _state)) return inserted;
+        if (reordered) ApplySessionFilter();
+        else
+        {
+            foreach (var item in appended) AppendHistoryRow(item);
+            OnPropertyChanged(nameof(SessionCountText));
+        }
+        HasMoreSessions = workspace.HasMoreSessions;
+        SessionLoadProgress = workspace.SessionLoadProgress;
+        return inserted;
+    }
+
+    /// <summary>从新到旧的二分插入位置（时间戳相同时按 sessionId 升序，与全量排序同一口径）。</summary>
+    private static int InsertIndexFor(List<SessionListItem> page, SessionListItem item)
+    {
+        var lo = 0;
+        var hi = page.Count;
+        while (lo < hi)
+        {
+            var mid = lo + (hi - lo) / 2;
+            var row = page[mid];
+            var byTime = item.UpdatedMs.CompareTo(row.UpdatedMs);
+            var order = byTime != 0
+                ? -byTime
+                : string.CompareOrdinal(item.SessionId, row.SessionId);
+            if (order >= 0) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    /// <summary>增量追加一行（顺序已经在尾部）：过滤口径与 <see cref="ApplySessionFilter"/> 一致。</summary>
+    private void AppendHistoryRow(SessionListItem item)
+    {
+        var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
+        if (scopeIds is not null && !scopeIds.Contains(item.SessionId)) return;
+        // ChatACP 的默认过滤：磁盘没记消息数（null）视为可见，显式少于 5 条的会话不进列表。
+        if (item.Messages is int messages && messages < MinHistoryMessages) return;
+        item.IsPinned = _pinnedSessions.Contains(item.SessionId);
+        item.IsArchived = _archivedSessions.Contains(item.SessionId);
+        if (item.IsArchived && !ShowArchivedSessions) return;
+        var needle = (SessionFilter ?? "").Trim();
+        if (needle.Length > 0 && !SessionMatchesFilter(item, needle)) return;
+        var active = HistoryActiveSessionId();
+        item.IsActive = active is not null && string.Equals(item.SessionId, active, StringComparison.Ordinal);
+        Sessions.Add(item);
+    }
 
     /// <summary>会话历史默认过滤的阈值，与 ChatACP <c>historyList.tsx</c> 的 <c>numMessages &gt;= 5</c> 同源。</summary>
     private const int MinHistoryMessages = 5;
@@ -566,7 +739,8 @@ public partial class MainWindowViewModel
         var scopeIds = HistoryWorkerId is { } workerId ? WorkerSessionIds(workerId) : null;
         var page = _state.SessionPage;
         var pinned = _state.PinnedSessions;
-        Sessions.Clear();
+        // 过滤在每次按键上跑：整表一次 Reset，逐项 Clear/Add 会让列表为每一行走一遍容器生命周期。
+        var rows = new List<SessionListItem>(page.Count);
         foreach (var item in page.OrderByDescending(i => i.IsPinned))
         {
             if (scopeIds is not null && !scopeIds.Contains(item.SessionId)) continue;
@@ -578,8 +752,9 @@ public partial class MainWindowViewModel
             if (item.IsArchived && !ShowArchivedSessions) continue;
             if (needle.Length > 0 && !SessionMatchesFilter(item, needle)) continue;
             item.IsActive = active is not null && string.Equals(item.SessionId, active, StringComparison.Ordinal);
-            Sessions.Add(item);
+            rows.Add(item);
         }
+        Sessions.ReplaceAll(rows);
         OnPropertyChanged(nameof(SessionCountText));
     }
 
@@ -862,6 +1037,29 @@ public partial class MainWindowViewModel
 
     private async Task ExportAsync()
     {
+        // Super 表面导出 Super 自己的会话：落到 Super 存储根下的 exports，不写工作区、不读工作区会话。
+        if (SuperSurfaceRouting.RoutesExportToSuper(_superSurfaceActive))
+        {
+            if (_superStore is not { } superStore)
+            {
+                ShowToast("Start the Super agent before exporting");
+                return;
+            }
+            var superDir = Path.Combine(superStore.Root, "exports");
+            Directory.CreateDirectory(superDir);
+            var superPath = Path.Combine(superDir, $"superagent-{DateTime.Now:yyyyMMdd-HHmmss}.md");
+            var superText = new StringBuilder();
+            superText.Append("# Coax Super agent export\n\n");
+            superText.Append("- agent: Super agent\n");
+            if (SessionText.Length > 0) superText.Append("- session_id: ").Append(SessionText).Append('\n');
+            if (ActiveSessionTitle.Length > 0) superText.Append("- title: ").Append(ActiveSessionTitle).Append('\n');
+            superText.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append("\n\n");
+            TranscriptMarkdown.Append(superText, Rows);
+            await File.WriteAllTextAsync(superPath, superText.ToString()).ConfigureAwait(false);
+            Post(() => AddAction("Exported " + superPath, "export", "Exported " + Path.GetFileName(superPath)));
+            return;
+        }
+
         // 导出落到当前工作区的 .vscode/exports，不再写 ~/.chatacp/exports。
         var dir = Path.Combine(Cwd, ".vscode", "exports");
         Directory.CreateDirectory(dir);

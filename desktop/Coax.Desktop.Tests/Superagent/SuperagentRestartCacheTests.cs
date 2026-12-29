@@ -82,7 +82,7 @@ public sealed class SuperagentRestartCacheTests : IDisposable
             return new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(storeRoot),
                 log: Collect,
                 catalog: () => [model],
-                clientFactory: _ => SuperagentClientFactory.CreateIChatClient(model, Collect));
+                clientFactory: (m, _) => new AnthropicMessagesChatClient(m, Collect));
         }
 
         var first = NewSession("super-a");

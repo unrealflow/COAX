@@ -32,7 +32,7 @@ public sealed partial class QuickOpenViewModel : ObservableObject
         _debounce.Stop();
     }
 
-    public ObservableCollection<QuickOpenHit> Results { get; } = [];
+    public BulkObservableCollection<QuickOpenHit> Results { get; } = [];
 
     [ObservableProperty]
     private bool _isOpen;
@@ -147,11 +147,10 @@ public sealed partial class QuickOpenViewModel : ObservableObject
     private void Apply(IReadOnlyList<QuickOpenHit> hits, int version)
     {
         if (_disposed || version != _version || !IsOpen) return;
-        // Results.Clear() 会让 ListBox 把 SelectedIndex 双向写回 -1；先记住再恢复，
-        // 否则每次查询刷新后高亮都会消失。
+        // Results 整表一次 Reset（逐项 Add 会让 ListBox 为每一行走一遍容器生命周期）。
+        // 先记住 SelectedIndex，Reset 会把它双向写回 -1，恢复后才能保住每次查询后的高亮。
         var keep = SelectedIndex;
-        Results.Clear();
-        foreach (var hit in hits) Results.Add(hit);
+        Results.ReplaceAll(hits);
         SelectedIndex = Results.Count == 0 ? -1 : Math.Clamp(keep < 0 ? 0 : keep, 0, Results.Count - 1);
         Loading = false;
         StatusText = Results.Count == 0

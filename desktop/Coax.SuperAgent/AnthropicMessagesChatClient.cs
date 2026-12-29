@@ -122,7 +122,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
     /// <summary>请求地址：base 已以 <c>/v1</c> 结尾时只补 <c>/messages</c>，避免 <c>/v1/v1</c>。</summary>
     internal static string BuildMessagesUrl(string baseUrl)
     {
-        var normalized = SuperagentModelCatalog.NormalizeBaseUrl(baseUrl);
+        var normalized = SuperagentBaseUrl.Normalize(baseUrl);
         if (normalized.Length == 0)
             throw new InvalidOperationException("模型的 base URL 无效。");
         return normalized.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
@@ -1346,7 +1346,7 @@ public sealed class AnthropicMessagesChatClient : IChatClient, IDisposable
 
         foreach (var tool in declared)
         {
-            if (tool is not AIFunction function || string.IsNullOrWhiteSpace(function.Name)) continue;
+            if (tool is not AIFunctionDeclaration function || string.IsNullOrWhiteSpace(function.Name)) continue;
             var schema = function.JsonSchema;
             var inputSchema = schema.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
                 ? new JsonObject()

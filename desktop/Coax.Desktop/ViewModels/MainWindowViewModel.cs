@@ -155,6 +155,9 @@ public sealed record CrossWorkspaceHit(
 /// <summary>会话历史条目（读 <c>~/.grok/sessions</c> 磁盘摘要，与 ChatACP 同源）。</summary>
 public sealed record SessionListItem(string SessionId, string Title, string UpdatedAt, int? Messages, string? ModelId, string? AgentName = null)
 {
+    /// <summary>磁盘 <c>updated_at</c> 的 Unix ms：分批加载时按它把增量条目插到正确位置。</summary>
+    public long UpdatedMs { get; init; }
+
     /// <summary>是否为当前已载入的会话（nx `.history-row.active` 的判定）。</summary>
     public bool IsActive { get; set; }
 
@@ -690,7 +693,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         DetailsTab = 1;
 
         NewSessionCommand = new AsyncRelayCommand(NewSessionInContextAsync);
-        RestartCommand = new AsyncRelayCommand(() => RestartAsync(null));
+        RestartCommand = new AsyncRelayCommand(RestartInContextAsync);
         ExportCommand = new AsyncRelayCommand(ExportAsync);
         RefreshHistoryCommand = new AsyncRelayCommand(() => RefreshSessionsAsync());
 
@@ -794,8 +797,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         MemoryGuard.Busy = () => _activeSession?.Busy == true || _superRuntime?.Busy == true || ReplayActive;
         // 自动化目标 @super：先装 cron 钩子与延迟队列，Super 忙时也能排队。
         StartSuperDispatchQueue();
-        // Super agent 全局会话：enabled 默认 true，启动即恢复本地历史（不自动切表面）。
-        StartSuperagentIfEnabled();
+        // Super agent 全局会话默认不启动：首次点击 Super 入口时才创建运行时并拉起独立进程
+        // （superagent.enabled 只表示「允许懒启动」，不再等于「启动即拉起」）。
         // TODO 监视 / 派发结果观察窗与 Super 的自动拉起解耦：关掉也照常提示。
         StartSuperagentMonitor();
         StartTrace.Mark($"vm.ctor.end {ctorClock.Elapsed.TotalMilliseconds:0.0}");
@@ -975,7 +978,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public ObservableCollection<CommandItem> Commands { get; } = [];
 
-    public ObservableCollection<CommandItem> PaletteHits { get; } = [];
+    public BulkObservableCollection<CommandItem> PaletteHits { get; } = [];
 
     /// <summary>
     /// 命令面板的键盘选中项（-1 = 无）。ChatACP 的 slash palette 用 ↑/↓ 移动、Enter/Tab 执行，
@@ -983,7 +986,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// </summary>
     public int PaletteIndex { get; private set; } = -1;
 
-    public ObservableCollection<SessionListItem> Sessions => _state.SessionList;
+    public BulkObservableCollection<SessionListItem> Sessions => _state.SessionList;
 
 
 
@@ -1001,6 +1004,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>本工作区的 agent 列表变了：宿主据此刷新左栏树（多工作区同屏）。</summary>
     public event Action? AgentsChanged;
+
+    /// <summary>布局清单需要重写（源代码管理的折叠 / 视图 / 排序变化）：窗口合并到本帧后落盘。</summary>
+    public event Action? LayoutSaveRequested;
 
     private WorkspaceHost? _host;
 
@@ -1905,6 +1911,18 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         get { WireSourceControl(_state); return _state.SourceControl; }
     }
 
+    /// <summary>已构造的源代码管理面板（不触发懒加载）；布局保存只读已经存在的面板。</summary>
+    internal SourceControlViewModel? SourceControlIfConstructed => _state.SourceControlIfConstructed;
+
+    /// <summary>
+    /// 恢复布局时把本工作区的源代码管理折叠 / 视图状态暂存到工作区状态，
+    /// 等面板首次接线再灌进去（不为恢复布局提前把面板建出来）。
+    /// </summary>
+    internal ScmLayout? PendingScmLayout
+    {
+        set => _state.PendingScmLayout = value;
+    }
+
     /// <summary>
     /// 当前终端页签的视图模型。终端是唯一可多实例的右栏 kind，每个页签一份独立 PTY；
     /// 未选中任何终端页签时回落到工作区自带的那个（详情见 <see cref="TerminalTabs"/>）。
@@ -2786,6 +2804,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [ObservableProperty]
     private string _toolOutputText = "";
 
+    /// <summary>工具输出全文的分块投影（浮层按块虚拟化排版）；全文仍以 <see cref="ToolOutputText"/> 为准。</summary>
+    private readonly BulkObservableCollection<TextChunk> _toolOutputChunks = new();
+
+    public BulkObservableCollection<TextChunk> ToolOutputChunks => _toolOutputChunks;
+
     partial void OnToolOutputOpenChanged(bool value) => NotifyOverlayState();
 
     [RelayCommand]
@@ -2798,6 +2821,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (text.Length == 0) return;
         ToolOutputTitle = row.Title;
         ToolOutputText = text;
+        _toolOutputChunks.ReplaceAll(TextChunk.Split(text));
         ToolOutputOpen = true;
     }
 
@@ -2833,6 +2857,17 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     public bool HasTurnHistoryDiff => TurnHistoryDiff.Length > 0;
 
+    /// <summary>回合快照 diff 的分块投影（浮层按块虚拟化排版）；全文仍以 <see cref="TurnHistoryDiff"/> 为准。</summary>
+    private readonly BulkObservableCollection<TextChunk> _turnHistoryDiffChunks = new();
+
+    public BulkObservableCollection<TextChunk> TurnHistoryDiffChunks => _turnHistoryDiffChunks;
+
+    partial void OnTurnHistoryDiffChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasTurnHistoryDiff));
+        _turnHistoryDiffChunks.ReplaceAll(TextChunk.Split(value));
+    }
+
     /// <summary>暂停记录：暂停后新回合不再进影子仓库，已有记录仍可查看 / 恢复。</summary>
     [ObservableProperty]
     private bool _turnHistoryPaused;
@@ -2846,8 +2881,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     }
 
     partial void OnTurnHistoryOpenChanged(bool value) => NotifyOverlayState();
-
-    partial void OnTurnHistoryDiffChanged(string value) => OnPropertyChanged(nameof(HasTurnHistoryDiff));
 
     private bool _turnHistoryBusy;
 

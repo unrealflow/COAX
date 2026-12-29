@@ -68,7 +68,7 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
         Refresh();
     }
 
-    public ObservableCollection<NotificationChannelRow> Channels { get; } = [];
+    public BulkObservableCollection<NotificationChannelRow> Channels { get; } = [];
 
     [ObservableProperty]
     private string _statusText = "";
@@ -116,10 +116,10 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
     private void Refresh()
     {
         PendingDeleteChannel = null;
-        Channels.Clear();
-        foreach (var channel in FeishuChannelStore.List()
-                     .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
-            Channels.Add(new NotificationChannelRow(channel));
+        Channels.ReplaceAll(FeishuChannelStore.List()
+            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(channel => new NotificationChannelRow(channel))
+            .ToList());
         RestoreEditingRow();
         CountText = $"{Channels.Count} channels";
         StatusText = Channels.Count == 0

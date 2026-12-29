@@ -1,17 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Coax.Desktop.ViewModels;
+
+/// <summary>Super 历史浮层的一行：归档 id、首条用户消息、时间 / 回合数 / 模型。</summary>
+public sealed record SuperHistoryRow(string Id, string Title, string MetaText);
 
 /// <summary>
 /// Super agent 的全局会话（设计文档 §3.1 / §4.1）：窗口级「Chat 表面」槽位 + 会话运行时。
@@ -41,6 +48,17 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     private SuperagentTools? _superTools;
     private CoaxCommandRegistry? _superRegistry;
 
+    /// <summary>独立进程缺失只提示一次（每个窗口），避免每次进 Super 表面重复 toast。</summary>
+    private bool _superHostWarned;
+
+    /// <summary>Super 历史浮层：只列 Super 自己的归档对话，不打开 <c>~/.grok/sessions</c> 的工作区历史。</summary>
+    [ObservableProperty]
+    private bool _superHistoryOpen;
+
+    public ObservableCollection<SuperHistoryRow> SuperHistoryRows { get; } = [];
+
+    public bool HasSuperHistory => SuperHistoryRows.Count > 0;
+
     /// <summary>本轮已创建的会话数：工具与 <c>coax_do("session.create")</c> 共用（§1 每轮最多 1 个）。</summary>
     private int _superCreateSessionCount;
 
@@ -61,18 +79,20 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     /// <summary>中栏表面是否是 Super 全局会话。</summary>
     public bool IsSuperSurface => _superSurfaceActive;
 
-    /// <summary>Super 会话已就绪（模型与凭据齐备）；未创建时为 false，输入禁用由 <see cref="ComposerInputEnabled"/> 承担。</summary>
+    /// <summary>Super 会话已就绪（模型与凭据齐备、独立进程可定位）；未创建时为 false，输入禁用由 <see cref="ComposerInputEnabled"/> 承担。</summary>
     public bool SuperagentReady => _superSession is { Available: true };
 
-    /// <summary>Super 表面未配置模型：发送键禁用，输入栏显示提示。</summary>
+    /// <summary>Super 表面不可用：模型缺失或独立进程缺失；发送键禁用，输入栏显示提示。</summary>
     private bool SuperagentInputBlocked => _superSurfaceActive && _superSession is { Available: false };
 
     /// <summary>输入框是否可编辑：Super 表面缺模型 / 凭据时禁用。</summary>
     public bool ComposerInputEnabled => !SuperagentInputBlocked;
 
-    /// <summary>输入框占位文案：Super 表面缺模型时给出设置口径（配置位置在输入框 ToolTip）。</summary>
+    /// <summary>输入框占位文案：独立进程缺失 / 缺模型时给出可执行的修复口径（配置位置在输入框 ToolTip）。</summary>
     public string ComposerPlaceholderText => SuperagentInputBlocked
-        ? "The Super agent has no model yet: open Settings and pick one"
+        ? (_superSession is { HostMissing: true }
+            ? "Super agent requires Coax.SuperAgent.exe (missing) — rebuild with build.ps1"
+            : "The Super agent has no model yet: open Settings and pick one")
         : "Message Grok… (Enter to send, Shift+Enter for a new line; / commands, @ mentions files)";
 
     /// <summary>X-05：模型配置位置收进 ToolTip，不占空态 / 占位文案。</summary>
@@ -89,14 +109,10 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     // ───────────────────────────── 运行时装配 ─────────────────────────────
 
     /// <summary>
-    /// <c>superagent.enabled</c>（默认 true）时启动即创建 / 恢复 Super 会话；不自动切表面。
-    /// TODO 监视由后续批次在同一个运行时上挂。
+    /// <c>superagent.enabled</c>（默认 true）只表示「允许懒启动」：应用启动时不创建运行时、不拉起子进程，
+    /// 首次点击 Super 入口（<see cref="ActivateSuperAgent"/>）才装配会话并拉起 <c>Coax.SuperAgent</c>。
     /// </summary>
-    internal void StartSuperagentIfEnabled()
-    {
-        if (!SuperagentPolicy.Read().Enabled) return;
-        EnsureSuperRuntime();
-    }
+    private static bool SuperagentLazyStartAllowed => SuperagentPolicy.Read().Enabled;
 
     /// <summary>创建（或复用）Super 运行时、命令注册表、工具与回合运行时；恢复本地历史。</summary>
     private SessionRuntime EnsureSuperRuntime()
@@ -115,6 +131,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superTools = new SuperagentTools(this, _superRegistry);
         CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
         CoaxCommandRegistry.RegisterSuperagentP1(_superRegistry, this);
+        RegisterSuperagentRuntimeCommand(_superRegistry);
         _superSession = new SuperagentSession(runtime, _ui, this, _superTools, _superStore,
             OnSuperSessionChanged, line => AddLog(line, "superagent"),
             onUserMessage: _superAutoContinue.OnUserMessage,
@@ -128,11 +145,191 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superSession.PersistFailed += OnSuperPersistFailed;
         runtime.StatusText = _superSession.Available
             ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · global session")
-            : "Super agent · model not configured";
+            : _superSession.HostMissing
+                ? "Super agent · Coax.SuperAgent.exe missing"
+                : "Super agent · model not configured";
         OnPropertyChanged(nameof(SuperagentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
+        PrewarmSuperagentRuntime();
         return runtime;
+    }
+
+    /// <summary>
+    /// 首次点击 Super 入口时预热独立进程：拉起 + 握手。失败只记日志；真正发送时
+    /// <see cref="SuperagentIpcChatClient"/> 会再试一次并抛出可读错误，不会静默变成「功能消失」。
+    /// 探针替身档不拉进程：取证链路不该依赖发布产物。
+    /// </summary>
+    private void PrewarmSuperagentRuntime()
+    {
+#if COAX_PROBE
+        if (SuperagentProbeInjection.Active) return;
+#endif
+        if (!SuperagentHostProcess.Available)
+        {
+            // Super agent 只走独立进程：缺二进制时给出一次明确提示，不静默回退进程内客户端。
+            if (!_superHostWarned)
+            {
+                _superHostWarned = true;
+                AddLog("Super agent 必须通过独立进程运行：未找到 Coax.SuperAgent.exe（应用目录或 COAX_SUPERAGENT_EXE）", "superagent");
+                ShowToast("Super agent requires Coax.SuperAgent.exe (missing)");
+            }
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var info = await SuperagentHostProcess.EnsureAsync().ConfigureAwait(false);
+                AddLog($"Super agent 独立进程就绪：build={info.Build} pid={info.Pid}", "superagent");
+            }
+            catch (SuperagentHostException ex)
+            {
+                AddLog($"Super agent 独立进程启动失败（{ex.Kind}）：{ex.Message}", "superagent");
+            }
+            catch (Exception ex)
+            {
+                AddLog("Super agent 独立进程启动失败：" + ex.Message, "superagent");
+            }
+        });
+    }
+
+    /// <summary>
+    /// 免重启重载：先拉起新二进制并完成握手，成功后才替换旧进程；失败保留旧进程并明确报错。
+    /// 会话历史与工具面都在桌面进程内，所以重载不丢会话、不重建会话流。
+    /// </summary>
+    internal async Task<SuperagentOutcome> ReloadSuperagentAsync(CancellationToken ct = default)
+    {
+        if (!SuperagentLazyStartAllowed)
+            return SuperagentOutcome.Fail("SUPERAGENT_DISABLED", "Super agent 未启用（superagent.enabled=false）");
+        if (!SuperagentHostProcess.Available)
+            return SuperagentOutcome.Fail("SUPERAGENT_RELOAD_UNAVAILABLE",
+                "未找到 Coax.SuperAgent.exe：先编译独立进程再重载");
+
+        SuperagentHostInfo info;
+        try
+        {
+            info = await SuperagentHostProcess.ReloadAsync(message => AddLog(message, "superagent"), ct)
+                .ConfigureAwait(true);
+        }
+        catch (SuperagentHostException ex)
+        {
+            AddLog($"Super agent 重载失败（{ex.Kind}）：{ex.Message}", "superagent");
+            if (_superRuntime is { Replaying: false } failed)
+                failed.Rows.Add(new SystemRow("Super agent reload failed: " + ex.Message));
+            return SuperagentOutcome.Fail("SUPERAGENT_RELOAD_FAILED", ex.Message);
+        }
+
+        if (_superRuntime is { Replaying: false } runtime)
+            runtime.Rows.Add(new SystemRow($"Super agent runtime reloaded · build {ShortBuild(info.Build)}"));
+
+        // 缺 exe 时输入被禁用；重载成功后按新的 HostReady 重新评估可用性（模型与凭据不变），
+        // 让发送键、占位文案与页头状态立即恢复，无需重启应用或切换模型。
+        // RefreshModel 会清空已装配 agent 与 agent session 状态（保留回合历史），下一轮重新播种上下文。
+        _superSession?.RefreshModel();
+        if (_superSession is { } session && _superRuntime is { } super)
+        {
+            super.StatusText = session.Available
+                ? (super.ModelName.Length > 0 ? "Super agent · " + super.ModelName : "Super agent · global session")
+                : session.HostMissing
+                    ? "Super agent · Coax.SuperAgent.exe missing"
+                    : "Super agent · model not configured";
+        }
+        OnPropertyChanged(nameof(SuperagentReady));
+        OnPropertyChanged(nameof(ComposerInputEnabled));
+        OnPropertyChanged(nameof(ComposerPlaceholderText));
+        SendCommand.NotifyCanExecuteChanged();
+        return SuperagentOutcome.Ok(new JsonObject
+        {
+            ["build"] = info.Build,
+            ["version"] = info.Version,
+            ["pid"] = info.Pid,
+            ["protocol"] = info.Protocol,
+            ["capabilities"] = new JsonArray(info.Capabilities.Select(c => (JsonNode?)c).ToArray()),
+            ["exe"] = info.ExePath,
+        });
+    }
+
+    private static string ShortBuild(string build) => build.Length > 10 ? build[..10] : build;
+
+    /// <summary>
+    /// 页头「Restart agent」(Ctrl+R)：Super 表面重载独立进程（模型层，等价 <c>superagent.reload</c>），
+    /// 工作区表面仍是「重启当前工作区会话」。Super 的「新对话」由 Ctrl+N / New session 负责。
+    /// </summary>
+    private async Task RestartInContextAsync()
+    {
+        if (SuperSurfaceRouting.RoutesRestartToSuper(_superSurfaceActive))
+        {
+            var outcome = await ReloadSuperagentAsync().ConfigureAwait(true);
+            if (outcome.Error is not null) ShowToast(outcome.Message ?? outcome.Error);
+            return;
+        }
+        await RestartAsync(null).ConfigureAwait(true);
+    }
+
+    /// <summary>Super 历史列表：只读归档文件头（时间 / 首条用户消息 / 回合数 / 模型），不载入正文。</summary>
+    [RelayCommand]
+    private void RefreshSuperHistory()
+    {
+        SuperHistoryRows.Clear();
+        if (_superStore is { } store)
+        {
+            foreach (var item in store.ListConversations())
+                SuperHistoryRows.Add(new SuperHistoryRow(item.Id, item.Title,
+                    $"{item.ArchivedAt.ToLocalTime():yyyy-MM-dd HH:mm} · {item.TurnCount} turns" +
+                    (string.IsNullOrWhiteSpace(item.Model) ? "" : " · " + item.Model)));
+        }
+        OnPropertyChanged(nameof(HasSuperHistory));
+    }
+
+    /// <summary>打开 / 关闭 Super 历史浮层（只在 Super 表面使用；入口与 Ctrl+H 都汇到 ToggleHistory）。</summary>
+    [RelayCommand]
+    private void ToggleSuperHistory()
+    {
+        SuperHistoryOpen = !SuperHistoryOpen;
+        if (SuperHistoryOpen) RefreshSuperHistory();
+    }
+
+    [RelayCommand]
+    private void CloseSuperHistory() => SuperHistoryOpen = false;
+
+    /// <summary>载入一条归档对话：当前对话先归档，再按启动恢复同一套投影重建行（不碰工作区会话）。</summary>
+    [RelayCommand]
+    private async Task OpenSuperHistoryRowAsync(SuperHistoryRow? row)
+    {
+        if (row is null) return;
+        if (_superSession is not { } session)
+        {
+            ShowToast("Start the Super agent before opening history");
+            return;
+        }
+        if (!await session.LoadConversationAsync(row.Id).ConfigureAwait(true))
+        {
+            ShowToast("That Super agent conversation could not be loaded");
+            return;
+        }
+        var runtime = EnsureSuperRuntime();
+        // 载入的历史从最新一条开始读：进入表面时直接停在底部。
+        runtime.AtBottom = true;
+        ShowSuperSurface(runtime);
+        SuperHistoryOpen = false;
+        AddLog($"Super agent 已载入历史对话 {row.MetaText}", "superagent");
+    }
+
+    /// <summary>注册 <c>superagent.reload</c>（免费域）：命令面板与 Super 自身的 <c>coax_do</c> 都能触发。</summary>
+    private void RegisterSuperagentRuntimeCommand(CoaxCommandRegistry registry)
+    {
+        registry.Register(
+            new CoaxCommandDescriptor("superagent.reload",
+                "重载 Super agent 独立进程（免重启 Coax；替换 Coax.SuperAgent.exe 后生效）",
+                "superagent", [], false, false),
+            async (_, ct) =>
+            {
+                var outcome = await ReloadSuperagentAsync(ct).ConfigureAwait(true);
+                return outcome.Data is null
+                    ? CoaxCommandResult.Failure(outcome.Error ?? "SUPERAGENT_RELOAD_FAILED", outcome.Message)
+                    : CoaxCommandResult.Success(outcome.Data);
+            });
     }
 
     /// <summary>
@@ -223,6 +420,11 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     {
         // 面板路由 §5.5：顶层页打开时任何会话类入口先回 Conversation，再切表面。
         ShowMainPanel(MainPanel.Conversation);
+        if (!SuperagentLazyStartAllowed)
+        {
+            AddLog("Super agent 未启用（superagent.enabled=false）：在设置里允许后才懒启动", "superagent");
+            return;
+        }
         if (_superSurfaceActive)
         {
             // 已在 Super 表面：只把滚动 / 选区交给视图，不重写任何一份草稿。
@@ -252,12 +454,15 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         Stream.FlushPendingAppends();
         if (_superRuntime is { } leavingSuper) Stream.ForgetUnreadPendingFor(leavingSuper);
         _superSurfaceActive = false;
+        // 历史浮层属于 Super 表面：离开时收起，回到工作区不再显示 Super 的归档列表。
+        SuperHistoryOpen = false;
         if (_superRuntime is { } runtime)
         {
             CaptureLeavingState(runtime);
             runtime.TrimInactive();
         }
         OnPropertyChanged(nameof(IsSuperSurface));
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(IsSuperBusy));
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
@@ -298,9 +503,13 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         // 草稿 / 待发图片 / 浮层按表面换：重新点开时恢复上次的草稿与浏览位置。
         SuperSurfaceRouting.EnterComposer(Composer, runtime);
         PaletteOpen = false;
+        // 工作区历史浮层不属于 Super 表面：进来先收起，避免两套历史同屏。
+        HistoryOpen = false;
+        HistoryWorkerId = null;
         if (GoalOpen) GoalOpen = false;
         OnPropertyChanged(nameof(HasSession));
         OnPropertyChanged(nameof(IsSuperSurface));
+        ToggleHistoryCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(IsSuperBusy));
         OnPropertyChanged(nameof(SuperagentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));

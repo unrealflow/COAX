@@ -40,8 +40,16 @@ public partial class MainWindowViewModel
     [RelayCommand(CanExecute = nameof(CanOpenHistory))]
     private void ToggleHistory()
     {
+        // Super 表面：Session history 只对应 Super 自己的归档对话，不打开 ~/.grok/sessions 的工作区历史。
+        if (SuperSurfaceRouting.RoutesHistoryToSuper(_superSurfaceActive))
+        {
+            if (HistoryOpen) HistoryOpen = false;
+            ToggleSuperHistory();
+            return;
+        }
         // 没有在跑的 agent 时，历史条目一个也载入不了：入口直接不可用，
         // 不让面板打开成「里面全是灰的」。
+        SuperHistoryOpen = false;
         if (!HistoryOpen && HistoryWorkerId is null && !HasLiveAgent)
         {
             ShowToast("Start the agent before opening session history");
@@ -56,10 +64,12 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 会话历史入口能否点：关着的时候要求本工作区有活的 agent（或正在看某个 worker 的历史）；
+    /// 会话历史入口能否点：关着的时候要求本工作区有活的 agent（或正在看某个 worker 的历史 /
+    /// 正停在 Super 表面——Super 的历史来自自己的归档，不依赖工作区 agent）；
     /// 已经打开时始终允许，保证还能把它关掉。
     /// </summary>
-    private bool CanOpenHistory() => HistoryOpen || HistoryWorkerId is not null || HasLiveAgent;
+    private bool CanOpenHistory() =>
+        HistoryOpen || SuperHistoryOpen || HistoryWorkerId is not null || HasLiveAgent || _superSurfaceActive;
 
     /// <summary>C4：打开选中 worker 的磁盘会话历史（只列该 worker 的 sessionId）。</summary>
     [RelayCommand]
@@ -156,6 +166,7 @@ public partial class MainWindowViewModel
     {
         PaletteOpen = false;
         HistoryOpen = false;
+        SuperHistoryOpen = false;
         HistoryWorkerId = null;
         ShortcutsOpen = false;
         InspectorOpen = false;
@@ -194,7 +205,7 @@ public partial class MainWindowViewModel
     private void RefreshPaletteHits()
     {
         var query = (PaletteQuery ?? "").Trim().TrimStart('/');
-        PaletteHits.Clear();
+        // 查询在每次按键上变：整表一次 Reset，逐项 Clear/Add 会让列表为每一行走一遍容器生命周期。
         // 模糊匹配（dsh 0.2.3-alpha.1「输入 cpt 可找到 /compact」）：名字按权重排序，说明命中折价排在后面。
         // 查询为空时保持注册顺序；同分时 LINQ 的稳定排序让注册顺序不被扰动。
         var scored = new List<(CommandItem Item, int Score)>();
@@ -208,7 +219,7 @@ public partial class MainWindowViewModel
             }
             if (score > 0) scored.Add((item, score));
         }
-        foreach (var (item, _) in scored.OrderByDescending(row => row.Score)) PaletteHits.Add(item);
+        PaletteHits.ReplaceAll(scored.OrderByDescending(row => row.Score).Select(row => row.Item).ToList());
         // 面板打开 / 查询变化后默认选中第一条：ChatACP 的 palette 让 Enter 直接执行高亮项。
         SelectPaletteRow(PaletteHits.Count > 0 ? 0 : -1);
     }

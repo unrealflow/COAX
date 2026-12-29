@@ -11,13 +11,16 @@ public sealed record SuperagentSettings(bool Enabled, string? ModelKey, string? 
 {
     public const string Section = "superagent";
 
-    /// <summary>自动拉起默认开（§1 产品决策）。</summary>
+    /// <summary>
+    /// 默认值：<see cref="Enabled"/> = true 表示「允许懒启动」——应用启动时不创建 Super 运行时、
+    /// 不拉起 Coax.SuperAgent 子进程；首次点击 Super 入口才装配。
+    /// </summary>
     public static SuperagentSettings Default { get; } = new(Enabled: true, ModelKey: null, EffortId: null);
 }
 
 public static class SuperagentPolicy
 {
-    /// <summary>读一次配置；缺字段用默认值（enabled=true；model 缺失返回 null，由调用方回落目录首项）。</summary>
+    /// <summary>读一次配置；缺字段用默认值（enabled=true 即允许懒启动；model 缺失返回 null，由调用方回落目录首项）。</summary>
     public static SuperagentSettings Read()
     {
         SharedConfig.ReadOnlyConfig? config = null;

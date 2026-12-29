@@ -116,7 +116,7 @@
     <Panel>
       <!-- 文本 / 代码：行号 + 高亮行 -->
       <ScrollViewer x:Name="LineScroll" IsVisible="{Binding ShowText}" VerticalScrollBarVisibility="Auto"
-                    HorizontalScrollBarVisibility="Auto">
+                    HorizontalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True">
         <ItemsControl x:Name="LineList" ItemsSource="{Binding Lines}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
@@ -143,12 +143,12 @@
 
       <!-- Markdown 预览（复用 md 渲染） -->
       <ScrollViewer x:Name="MarkdownScroll" IsVisible="{Binding ShowMarkdown}" VerticalScrollBarVisibility="Auto"
-                    HorizontalScrollBarVisibility="Disabled">
+                    HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
         <ctl:MarkdownView Text="{Binding MarkdownText}" BasePath="{Binding MarkdownBasePath}" />
       </ScrollViewer>
 
       <!-- 图片预览：解码宽度按本 ScrollViewer 的视口回填（SetImageViewport），不整张原图解码。 -->
-      <ScrollViewer IsVisible="{Binding ShowImage}" VerticalScrollBarVisibility="Auto"
+      <ScrollViewer IsVisible="{Binding ShowImage}" VerticalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True"
                     HorizontalScrollBarVisibility="Auto" SizeChanged="OnImageViewportSized">
         <Image x:Name="PreviewImage" Source="{Binding PreviewBitmap, Converter={x:Static cx:UiNativeConverter.Instance}}" Stretch="Uniform" />
       </ScrollViewer>

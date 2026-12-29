@@ -423,6 +423,17 @@ public partial class MainWindowViewModel
     internal int ProbeRowCount(string localId) =>
         _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Rows.Count ?? -1;
 
+    /// <summary>探针：Super 全局会话里是否存在包含该文本的系统行（重载 / 失败提示的可见证据）。</summary>
+    internal bool ProbeSuperHasSystemRow(string text) =>
+        _superRuntime is { } runtime &&
+        runtime.Rows.OfType<SystemRow>().Any(row => row.Text.Contains(text, StringComparison.Ordinal));
+
+    /// <summary>探针：Super 会话的 user / assistant 行数（重载前后不变即历史未丢）。</summary>
+    internal (int User, int Assistant) ProbeSuperHistoryCounts() =>
+        _superRuntime is { } runtime
+            ? (runtime.Rows.OfType<UserRow>().Count(), runtime.Rows.OfType<AssistantRow>().Count())
+            : (0, 0);
+
     /// <summary>perf 探针：该会话「更新应用 / 流式落盘」两条通路的分配量与耗时（自上次 Reset）。</summary>
     internal string ProbeFlushDiagText(string localId)
     {

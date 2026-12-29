@@ -126,6 +126,8 @@ public partial class MainWindow : Window
                 workspace.DetailsTerminalColors, workspace.DetailsTerminalIcons, workspace.PaneTree);
             // 状态栏按钮的显隐是窗口级偏好：恢复清单里的隐藏集合，右键菜单切换时再写回。
             vm.StatusBar.RestoreHidden(_layout.HiddenStatusBarItems);
+            // 源代码管理的折叠 / 视图 / 排序：面板懒加载，先挂到工作区状态，首次接线再灌进去。
+            vm.PendingScmLayout = workspace.Scm;
             if (StartTrace.Enabled)
                 StartTrace.Mark($"layout.restore.panes {restoreClock.Elapsed.TotalMilliseconds:0.0}");
             // 切过去就写盘：SaveLayout 只在切走前跑，写的是上一块工作区；少了这一笔，
@@ -186,6 +188,8 @@ public partial class MainWindow : Window
         workspace.DetailsTerminalColors = new List<string>(_vm.TerminalColorsSnapshot());
         workspace.DetailsTerminalIcons = new List<string>(_vm.TerminalIconsSnapshot());
         workspace.DetailsActiveTerminal = _vm.ActiveTerminalIndex();
+        // 源代码管理的折叠 / 视图 / 排序按工作区记一份（面板还没建过就不写，保持清单里的旧值）。
+        if (_vm.SourceControlIfConstructed is { } scm) workspace.Scm = scm.SnapshotLayout();
         // 每次写回记一笔来源：切工作区后宽度被改掉时，靠 caller 判断是谁在 Attach 之后写的新键。
         // D1：主 / 副组分屏随工作区落盘（旧字段照写，兼容只读 DetailsKinds 的旧版本）。
         workspace.PaneTree = _vm.Details.BuildPaneTree();
@@ -197,9 +201,11 @@ public partial class MainWindow : Window
         _layoutSaveCount++;
     }
 
+    /// <summary>源代码管理改了折叠 / 视图 / 排序：只更新内存快照，落盘推到本帧之后。</summary>
+    private void OnLayoutSaveRequested() => SaveLayout(persist: false);
+
     /// <summary>B1-4：布局写盘失败不再静默吞掉，记录可读原因后继续运行。</summary>
-    private void TryPersistLayout()
-    {
+    private void TryPersistLayout()    {
         try { LayoutStore.Save(_layout); }
         catch (Exception ex)
         {

@@ -107,7 +107,8 @@ public static class FeishuChannelStore
             else target["enabled"] = false;
             // 命中已有条目时已就地改过；JsonNode 不能有两个 parent，
             // 把同一个节点再赋回数组会抛「The node already has a parent」。
-            if (index < 0) array.Add(target);
+            // 强转 JsonNode 走非泛型 Add，避免 AOT 下的 IL2026/IL3050（泛型 Add<T> 依赖反射序列化）。
+            if (index < 0) array.Add((JsonNode)target);
             root["version"] = 1;
             root["channels"] = array;
             Save(root);

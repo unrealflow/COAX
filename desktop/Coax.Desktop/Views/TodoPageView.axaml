@@ -65,7 +65,8 @@
         </StackPanel>
         <TextBlock Classes="pageSub" Text="{Binding PhaseText}" />
         <TextBlock Classes="meta" Text="{Binding PhaseHint}" />
-        <TextBlock Classes="meta" Text="{Binding IdleText}" />
+        <!-- 倒数每秒重写；单行截断固定行盒，文本长度变化不带下方列表重排。 -->
+        <TextBlock Classes="meta" Text="{Binding IdleText}" MaxLines="1" />
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="Close TODO page (Esc)">
@@ -127,7 +128,7 @@
         </Border>
 
         <Panel>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
             <StackPanel>
               <!-- 需你处理 -->
               <StackPanel IsVisible="{Binding HasNeedsYou}">
@@ -445,7 +446,7 @@
                       Command="{Binding ImportCommand}" />
             </Grid>
           </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8" ctl:SmoothWheel.IsEnabled="True">
             <TextBox Classes="field" Text="{Binding ImportText}" AcceptsReturn="True" TextWrapping="Wrap"
                      VerticalContentAlignment="Top" MinHeight="220"
                      PlaceholderText="- [ ] Login page blank in Safari&#10;- [x] Add README deployment section" />
@@ -473,7 +474,7 @@
                       Command="{Binding SaveSettingsCommand}" />
             </Grid>
           </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,4,16,8" ctl:SmoothWheel.IsEnabled="True">
             <StackPanel>
               <CheckBox Content="Enable autopilot" IsChecked="{Binding SettingsEnabled}" FontSize="{DynamicResource CoaxFsChrome}" Margin="0,4,0,0" />
               <TextBlock Classes="fieldLabel" Text="Take over after idle minutes (1–240)" />

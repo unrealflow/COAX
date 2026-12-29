@@ -9,7 +9,9 @@
     pwsh -File publish.ps1 -MaxSizeMB 200          # 体积闸门（默认 200，超出即失败）
     pwsh -File publish.ps1 -SkipAcpHost            # 不带 ACP 宿主（运行期回退同进程，会写告警文件）
 
-产物：<repo>/artifacts/<runtime>/ 。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
+产物：<repo>/artifacts/<runtime>/（含 Coax.SuperAgent.exe：Super agent 模型层子进程，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
+发布成功前检查必需文件与 Coax.Desktop.dll 的编译 XAML 标记，并在目录根写 .coax-package.json（文件大小/SHA256、
+源码指纹与构建参数）；结构或清单校验失败打印 PACKAGE-INVALID 并退出 1。
 发布成功后把形态写进 artifacts\.publish-form-<runtime>.txt（固定 il：开发用 IL，发布用 AOT，无 R2R 中间态），
 run.ps1 据此判断要不要重发。
 #>
@@ -23,15 +25,19 @@ param(
     [switch]$SkipMockAgent,
     [switch]$SkipAcpHost,
     [switch]$SkipSpike,
-    [string]$OutputDir = ''
+    [string]$OutputDir = '',
+    [string]$SourceFingerprint = '',
+    [string]$FingerprintInputs = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
+. (Join-Path $repo 'scripts\build\package-integrity.ps1')
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
+$superProject = Join-Path $desktop 'Coax.SuperAgent\Coax.SuperAgent.csproj'
 $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
 $out = if ($OutputDir) {
     # 统一成绝对路径：mock 合批 / spike 旁路目录靠路径前缀截断算相对路径，相对形式会把
@@ -149,6 +155,38 @@ else {
     Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
 
+# Super agent 独立进程（模型层，2026-12-28）：与 MockAgent / AcpHost 一样合并进主包根目录，
+# 让 artifacts 里 Coax.Desktop.exe 旁边的 Coax.SuperAgent.exe 被懒启动与免重启重载直接解析到。
+# 桌面进程没有进程内模型客户端，这个 exe 是必需件。
+$superOut = Join-Path $out 'superagent'
+$superArgs = @(
+    'publish', $superProject,
+    '-c', $Configuration,
+    '-r', $Runtime,
+    '--self-contained', 'true',
+    '-p:DebugType=none',
+    '-p:GenerateDocumentationFile=false',
+    '-p:PublishSingleFile=false',
+    '-o', $superOut
+)
+dotnet @superArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+if (-not (Test-Path -LiteralPath (Join-Path $superOut 'Coax.SuperAgent.exe'))) {
+    Write-Output "SUPERAGENT-MISSING $superOut"; exit 1
+}
+$added = 0
+foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
+    $rel = $f.FullName.Substring($superOut.Length + 1)
+    $dest = Join-Path $out $rel
+    if (Test-Path -LiteralPath $dest) { continue }
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+    $added++
+}
+Remove-Item -LiteralPath $superOut -Recurse -Force
+Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
+
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
     if ((Test-Path $spikeOut) -and -not $NoClean) { Remove-Item $spikeOut -Recurse -Force }
@@ -188,6 +226,31 @@ if ($pdbs.Count -gt 0) {
 if ($sizeMb -gt $MaxSizeMB) {
     Write-Output "PACKAGE-TOO-LARGE 整包 $sizeMb MiB 超过上限 $MaxSizeMB MiB"
     exit 1
+}
+
+# 结构校验在写清单之前：缺宿主/缺 exe/DLL 没有编译 XAML 标记的包不算发布成功。
+# 单文件形态没有同目录 Coax.Desktop.dll，只能校验必需载体文件。
+$structure = Test-CoaxPackageStructure -Dir $out -SingleFile:($SingleFile.IsPresent) `
+    -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent
+if (-not $structure.Ok) {
+    Write-Output "PACKAGE-INVALID $out  $($structure.Reasons -join '；')"
+    exit 1
+}
+
+$manifestPath = Write-CoaxPackageManifest -Dir $out -Runtime $Runtime `
+    -SourceFingerprint $SourceFingerprint -FingerprintInputs $FingerprintInputs
+$manifestFiles = @((Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).files).Count
+Write-Output "PACKAGE-MANIFEST $manifestPath  files=$manifestFiles"
+
+if ($SourceFingerprint) {
+    $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $out -ExpectedFingerprint $SourceFingerprint `
+        -SingleFile:($SingleFile.IsPresent) -RequireMockAgent:(-not $SkipMockAgent) `
+        -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent
+    if (-not $packageCheck.Ok) {
+        Write-Output "PACKAGE-INVALID $out  $($packageCheck.Reasons -join '；')"
+        exit 1
+    }
+    Write-Output "PACKAGE-OK files=$manifestFiles  source=$($SourceFingerprint.Substring(0, 12))"
 }
 
 # 形态标记放在发布目录外：run.ps1 看到旧标记（或没有标记）就重发。

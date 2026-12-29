@@ -265,10 +265,46 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | H2 | `Themes/CoaxControls.axaml` 样式键清点：无引用的 key / setter | XAML 引用计数 0 的键删除后跑 `probe.ps1 shot keys` | 与主题重构一起做更省事 |
 | H3 | `COAX_*` 开关审计：约 180 个名字，一半是探针，生产侧开关需逐项写场景与删除条件 | 逐项确认后删除；每批更新 `AGENT.md §5.1` | 需用户确认，不能自行删 |
 | H4 | SukiUI 7.0.1 实验引用是否退出 core | 用户确认；退出后跑主题与设置页探针 | 属功能变更 |
-## 3. 验收缺口（实现已落地，证据缺失）
 
+## 2.25 源代码管理三块区块的残余（2026-12-28）
+
+来源：`done/2026-12-28-scm-three-sections.md` §4。三块（Changes / Repositories / Graph）已落地，下列是尚未对齐 VS Code 的能力。
+
+| 项 | 内容 | 验收 | 备注 |
+|---|---|---|---|
+| S1 | Repositories 行内展开各仓库自己的 Changes 树（现在是点行切换活动仓库，同一时刻只显示一个仓库的改动） | 点仓库节点在行下内联展开该仓库的文件行；多仓库并行显示时行能力与 Changes 块一致 | 需要改动行模型（仓库 × 组 × 文件三层） |
+| S2 | 提交图过滤与规模：`--all -n 200`，无分支过滤 / 提交搜索 / 选中提交与工作树的双栏 diff | 图标题上加分支过滤；选中提交打开双栏 diff 而不是只落 Git 输出 | 与 Diff 覆盖层的数据契约耦合 |
+| S3 | Changes / Staged 标题行的 hover 批量按钮（现在是组行右键 + ⋯ 菜单） | 标题行右侧 hover 出现暂存 / 取消暂存 / 丢弃图标，行为与菜单同源 | 需要把组行从单 Button 改成「按钮 + 动作槽」两段，避免嵌套按钮 |
+| S4 | 多选与目录级暂存（来自 `todo/2026-12-24-user-visible-interaction-gaps-todo.md` 的 SCM 范围项） | 选中多个文件 / 一个目录后右键可暂存 / 取消暂存 / 丢弃 | 列表当前单选 |
+
+## 2.26 内置邮箱（2026-12-28）
+
+来源：`done/2026-12-28-coax-mail-inbox.md`。收信 → 规则 → Agent 派发与面板已落地，下面是本批明确边界之外的后续。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 真实邮箱端到端 | 用真实 IMAP 账户跑「收一封测试信 → 命中 → 启动 Super / 工作区回合」，留会话 id 与日志。163 账户已真机验证连接 / 认证 / `EXAMINE` / UID 基线（`MailKitTransport` 现先发 IMAP `ID`，2026-12-29）；命中 → 派发一段未跑 | 部分完成 |
+| AOT 运行时 | MailKit / MimeKit 未声明裁剪注解；AOT 版收信（SASL / MIME 解码）未验证。当前 `build-aot-stage.ps1` 已因既有文件（`FeishuChannelStore` / `GrokAskUserQuestions` 的 `JsonArray.Add<T>`）报 IL2026/IL3050 而失败，邮件代码本身 0 条告警；清理既有告警后再验 MailKit | 未做 |
+| 附件抽取 | 附件字节下载、大小 / 类型白名单、`extract=attachment` 的正文抽取；当前只有元数据 | 未做 |
+| IMAP IDLE | 目前是 60 s 低频轮询（`COAX_MAIL_POLL_SECONDS` 可调）；IDLE / 推送未接 | 未做 |
+
+## 2.27 邮箱独立进程 + MCP 服务（2026-12-29）
+
+来源：`todo/2026-12-29-mail-service-mcp-todo.md`。把邮箱收信 / 规则 / 队列 / 日志拆到 `Coax.MailService`，按 MCP 规范对桌面、Super Agent 与第三方 agent 提供服务；桌面邮箱面板功能全部保留（改经 MCP 工具读写）。用户原话见该文 §0。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 服务骨架与协议 | stdio + Streamable HTTP 单端点、版本协商（2025-11-25 基线 / 兼容 2025-06-18）、工具 / 资源 / 通知、结构化输出与工具注解 | 待实现 |
+| 桌面面板切换 | `MailPageViewModel` 改走 `MailServiceClient`，账户 / 规则 / 队列 / 日志 / 测试连接 / 测试信保留；`MP12/mail` 探针不退 | 待实现 |
+| 派发链路 | 服务只产生 dispatch 事件（`mail_events_next` + ack），桌面消费后沿用 `AutomationService.SuperTurn` / `RunAgentPrompt` | 待实现 |
+| Super 工具桥 | `mail_list` / `mail_read` / 规则读写 / 队列批准等进 `CreateTools` 与 `coax_do`，审批映射沿用 `PERMISSION_REQUIRED` | 待实现 |
+| 第三方接入 | 本地 HTTP + Bearer token，scope（read / write / send / consume / admin）、审计与 token 管理面板 | 待实现 |
+| 凭据加密 | 首版即把 `password` / `token` 迁入 DPAPI `CurrentUser` 加密的 `coax-mail-secrets.json`；JSONC 去凭据、首启迁移、面板「留空 = 保持」（2026-12-29 确认） | 待实现 |
+
+## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|
+| Session history 首屏端到端读数与滚到底自动续读 | `done/2026-12-29-session-history-batched-load.md` §9 | 真实宿主上「打开面板 → 首行可见」的界面层耗时（现有读数止于视图模型/服务层，未含绑定与布局）；列表滚到底自动续读尚未接线，当前靠 `Load More`；另外 `probe.ps1 shot sessions -Full` 在本轮停在 mock 会话阶段（`fold` 同位置同样停住，属同时段未提交改动把探针 log 契约打破），历史面板的探针断言待 mock 链路恢复后补跑 | 待取证 / 待排期 |
 | Primary 飞书推送 / 渠道管理单测与探针 | `done/2026-12-17-feishu-notification-channels-schedule.md` §9.1 / §9.2 | 补齐 6 组单测与 `automation` / `channels` / `mainpanel` 探针场景 | 待补 |
 | Grok leader 未使用会话关闭真机矩阵 | `done/2026-12-18-grok-leader-close-unused-sessions.md` §7.2 | 真实 `grok agent leader` 上逐项验证：关闭页签 / 重启 / 回收后恢复 / 退出（leader pid 不变、耗时增量）/ 接管 / 跨宿主保护 / 历史恢复 / 删除 / cua 子进程退出 / 失败回滚；以 `_x.ai/sessions/list` 的 `resident` 与进程表为证 | 待取证 |
 | 渠道面板真实宿主目视、三工作区各一张卡片、21:00 / 10:00 到点翻转任务 1 | 同文 §9.2 / §9.3 | 真实宿主与到点证据 | 待取证 |
@@ -378,7 +414,31 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | P0-3 headless 布局 / 滚动断言 | headless `AppBuilder` + 真实 `MainWindow`，feed 脚本化 updates，单场景 5–10 s；先做可行性 | 已丢弃（2026-12-12，未开工） |
 | 单次探针 ≤ 40 s | fold 快档实测约 140 s；大头是探针内部固定等待与虚拟化实现轮询；按比例缩放等待会在 `thought.end` 上产生假红 | 已丢弃（2026-12-12，未达成） |
 
-## 12. 维护方式
+## 12. Super agent 独立进程（2026-12-28）
+
+来源：`done/2026-12-28-superagent-independent-process.md`。模型层（Messages 请求 / 解析）已拆成独立 exe 并支持懒启动与免重启重载；下面两项是本批明确边界之外的后续。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 会话循环 / 工具面外迁 | 需把 `SuperagentSession`（约 88 KB）与 `ISuperagentToolHost`（15 个方法）改成 RPC，并把会话流行投影成协议 | 未做 |
+| 重载 UI 入口 | 页头 `Restart agent`（Ctrl+R）在 Super 表面重载独立进程（等价 `superagent.reload`），工作区表面仍重启当前会话 | 已完成（2026-12-29） |
+
+## 13. 空闲态内存 / CPU 二次归因（2026-12-28）
+
+来源：`done/2026-12-28-idle-perf-cpu-memory.md`。压缩回路（提交触发线 + 5 s 收益判定）、claim 文件戳轮询、内存读数去重已落地；下面是还缺证据的两项。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| `alloc` 剩余归因 | 生产 9 h 空闲段 `alloc` +713 MB/h，隔离空载实例只有 0.0 MB/s；需要在真实 7 会话实例上开 `COAX_START_TRACE` 看 `memory.tick` 的 `md / measure / render / realize` 拆分 | 未取 |
+| 生产长序列复测 | 新构建连续空闲 ≥1 h，核对 `gc / gcPause / compact / cpuSec / alloc / layouts` 的小时增量（同一采样口径） | 未取 |
+
+## 14. 体感动效残余（2026-12-29）
+
+来源：`done/2026-12-29-motion-perceived-smoothness.md`。两项均已落地：
+浮层 / 模态退场见 `done/2026-12-29-component-perf-audit.md` §5（200 ms 退场 + 遮罩同档淡出）；
+追加行入场见同文 §11（160 ms 渐入，`RenderTransform` 在 Avalonia 12 无 KeyFrame 动画器）。
+
+## 15. 维护方式
 
 - 新待实现项先写进对应设计文档，再在本表占一行；本表不复制设计细节。
 - 验收缺口补齐后，把证据路径写回来源文档，再删除本表行。

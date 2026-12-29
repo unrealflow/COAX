@@ -103,6 +103,53 @@ public sealed class FileViewerActionsTests
         finally { Cleanup(dir); }
     }
 
+    [Fact]
+    public void FindNext_UsesCurrentQueryEvenBeforeDebounce()
+    {
+        var (vm, _, dir) = NewViewer();
+        try
+        {
+            vm.Lines =
+            [
+                new ViewerLine(1, [], "alpha"),
+                new ViewerLine(2, [], "beta"),
+                new ViewerLine(3, [], "alphabet"),
+            ];
+            vm.FindText = "alpha";
+            // 输入后防抖还没落定：FindNext 必须先按当前输入同步扫一次，不能按上一轮的命中走。
+            var first = vm.FindNext();
+            var second = vm.FindNext();
+            Assert.Equal(new[] { 0, 2 }, new[] { first, second }.OrderBy(i => i));
+            Assert.Equal(2, vm.MatchCount);
+        }
+        finally { Cleanup(dir); }
+    }
+
+    [Fact]
+    public void Find_ResetsStaleMatchWhenQueryNarrows()
+    {
+        var (vm, _, dir) = NewViewer();
+        try
+        {
+            vm.Lines =
+            [
+                new ViewerLine(1, [], "alpha"),
+                new ViewerLine(2, [], "alphabet"),
+            ];
+            vm.FindText = "alpha";
+            vm.FindNext();   // 防抖未落定时也按当前输入同步扫一次
+            Assert.All(vm.Lines, line => Assert.True(line.IsMatch));
+
+            // 查询变长 → 命中集收缩：第一行必须灭灯，行底色不能停留在上一轮的命中。
+            vm.FindText = "alphabet";
+            vm.FindNext();
+            Assert.False(vm.Lines[0].IsMatch);
+            Assert.True(vm.Lines[1].IsMatch);
+            Assert.Equal(1, vm.MatchCount);
+        }
+        finally { Cleanup(dir); }
+    }
+
     private static void Cleanup(string dir)
     {
         try { Directory.Delete(dir, recursive: true); } catch (Exception) { /* 临时目录 */ }

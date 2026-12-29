@@ -23,25 +23,38 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 
 | 脚本 | 作用 | 常用调用 |
 |---|---|---|
-| `build.ps1` | 默认发布**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）+ 编出 `Coax.MockAgent`；源码与参数未变时直接跳过 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Tests` 追跑 server 单测；`-Detailed` 详细日志 |
-| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net10.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
+| `build.ps1` | 默认把**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）发布到中间目录 `artifacts\win-x64-stage` + 编出 `Coax.MockAgent`；源码与参数未变且发布清单/文件哈希/编译 XAML 校验通过时直接跳过；stage 损坏时自动清理 Desktop RID 缓存重编 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制干净重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Tests` 追跑 server 单测；`-Detailed` 详细日志 |
+| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根；启动前按发布清单校验 stage 与最终目录（文件哈希、编译 XAML、当前源码指纹），随后才复制/启动 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net10.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
 
 `desktop/publish.ps1` 是发布实现：目录形态默认，发布后递归删除 `*.pdb`（SkiaSharp/HarfBuzzSharp 会带入
 约 100 MiB 原生 PDB），并统计整包体积，残留 PDB 或超过 `-MaxSizeMB`（默认 200）即 `exit 1`。
 实测默认产物：`FORM folder  runtime=win-x64  self-contained`、`SIZE 106.0 MiB  FILES 223  PDB 0`、`ELAPSED 7.0s`。
 
-`build.ps1` 在编译/发布前检查产物的占用情况：以「读写方式独占打开」判断 `bin\<cfg>\net10.0` 下的
-`Coax.Desktop.exe` / `Coax.MockAgent.exe` 与 `artifacts\win-x64` 里的 `*.exe` / `*.dll`，被实例锁住时
-自动结束对应实例（打印 `STOPPED pid=…`），再等到文件可写才开始（打印 `UNLOCKED waited=…s`），
+`build.ps1` 在编译/发布前只检查本次写入产物的占用：`artifacts\win-x64-stage` 里的 `*.exe` / `*.dll`、
+`desktop\Coax.MockAgent\bin\<cfg>\net10.0\Coax.MockAgent.exe`，以及 `-Dev` 时的 `bin` 产物。
+被实例锁住时自动结束对应实例（打印 `STOPPED pid=…`），再等到文件可写才开始（打印 `UNLOCKED waited=…s`），
 20 s 内未解锁则打印 `BUILD-BLOCKED locked=…` 并以退出码 3 结束。`-NoKill` 关闭自动结束，
 `-NoElevate` 关闭「普通权限结束不掉时提权 taskkill」这一兜底，`-Kill` 无条件结束 `Coax.Desktop` / `Coax.MockAgent`。
+最终目录 `artifacts\win-x64` 不由 `build.ps1` 解锁：`run.ps1` 在复制 stage 之前解锁它并结束占用实例。
+
+发布结束后 `publish.ps1` 在包目录根写 `.coax-package.json`：记录 runtime、源码指纹与参数、逐文件大小和 SHA256。
+写清单前会检查必需文件（Desktop、AcpHost、SuperAgent、MockAgent 及运行时文件）和 `Coax.Desktop.dll` 里
+的已编译 XAML 标记（`XamlClosure_*` 嵌套类型；单文件形态只查载体文件）；失败打印 `PACKAGE-INVALID` 并退出 1，
+不会写形态标记或构建 stamp。校验助手在 `scripts/build/package-integrity.ps1`，被 build / publish / run 共用。
 
 `build.ps1` 还带增量跳过：把 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的源文件内容（排除 `bin` / `obj`）、
-脚本自身、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`、`-SingleFile`、`-Compress`）算成指纹，
-成功后写到 `artifacts\.build-stamp-<变体>`。下一次指纹一致且产物齐备就打印
-`SKIP unchanged variant=…` 直接返回 0（实测 0.9 s 对 3.9 s）；要强制重编加 `-Force`。
-`run.ps1` 发现 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的 `.cs`/`.axaml` 比所用产物新时自动调用
-`build.ps1`；默认后台启动并打印 `STARTED pid=…`，加 `-Wait` 前台等待且退出码即应用退出码。
+`NuGet.config`、`build.ps1`、`scripts/build/*.ps1`、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`、
+`-SingleFile`、`-Compress`）算成指纹，成功后写到 `artifacts\.build-stamp-<变体>`。跳过还要求 stage 的清单和逐文件哈希通过；
+若清单缺失、文件哈希不符或 DLL 缺编译 XAML，打印 `CLEAN-REBUILD reason=stage-invalid`，删除
+`desktop\Coax.Desktop\bin|obj\<cfg>\net10.0\win-x64` 后重编（`-Force` 也走同样清理），避免死机留下的半成品被
+MSBuild 增量缓存继续当成最新。下一次指纹一致且产物齐备就打印 `SKIP unchanged variant=…` 直接返回 0。
+
+`run.ps1` 包模式启动前用清单校验 stage 和最终目录：逐文件 size/SHA256 一致、无清单外文件、必需的宿主/运行时文件齐全、
+`Coax.Desktop.dll` 的编译 XAML 标记存在，并按清单里的参数对当前源码重新计算指纹确认不是旧版本。stage 无效、源码已变
+或缺 MockAgent 时调用 `build.ps1`（只发 stage）；最终目录无效或清单哈希与 stage 不一致时才解锁最终目录
+（结束占用实例，打印 `STOPPED` / `UNLOCKED`）并复制（打印 `STAGE-COPY`），复制后再校验一次。`-NoBuild` 仍执行最终目录
+校验，失败打印 `LAUNCH-INVALID` 并以退出码 2 拒绝启动；`-NoStage` 直发最终目录时同样传入源码指纹。默认后台启动并打印 `STARTED pid=…`，
+加 `-Wait` 前台等待且退出码即应用退出码。
 `run.ps1 -Shot <dir> -ShotExit -Wait` 末行给出取证读数 `SHOT <dir>  png=…  err-bytes=…`（判据为 `exit=0` 与 `err-bytes=0`，png 张数仅打印；探针构建 2026-12-20 实测 `png=115`）。`-Shot` 会自动以探针构建（`-Probe`，未显式给 `-OutDir` 时产物落 `artifacts\probe\bin`）运行取证链路；`-NoBuild` 或显式 `-OutDir` 时所用产物须已是探针构建，否则以 `SHOT-NEEDS-PROBE` 退出码 2 快速失败（生产构建收到 `--shot*` 同样快速失败）。
 
 ## 环境变量（渲染与取证）
@@ -85,8 +98,8 @@ dotnet test
 指定工作目录并自动发一轮：`pwsh -File run.ps1 -Cwd <dir> -AutoRun "<文本>"`；
 实发 agent（消耗额度）：`pwsh -File run.ps1 -Live`。
 
-发布合规包：`pwsh -File build.ps1`（或单独 `pwsh -File desktop/publish.ps1`）→ `artifacts/win-x64/Coax.Desktop.exe`
-（目录形态，win-x64 自包含、纯 IL、无 PDB、106 MiB，不含 VS Code / node 依赖）。加 `-R2R` 改发预编译形态
+发布合规包：`pwsh -File build.ps1` 发到中间目录 `artifacts/win-x64-stage`，`pwsh -File run.ps1` 解锁最终目录
+并复制到 `artifacts/win-x64/Coax.Desktop.exe`（目录形态，win-x64 自包含、纯 IL、无 PDB、106 MiB，不含 VS Code / node 依赖）。加 `-R2R` 改发预编译形态
 （包更大、冷启动更快）；单文件形态加 `-SingleFile`
 （换包后首次启动约多 3.5 s 解压），再加 `-Compress` 约 47 MiB。
 

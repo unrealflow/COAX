@@ -957,6 +957,41 @@
     <Setter Property="Opacity" Value="1" />
     <Setter Property="RenderTransform" Value="none" />
   </Style>
+  <!-- 遮罩与卡片同档 200 ms 淡入淡出：原先遮罩与卡片同拍硬切，关闭时压暗先消失、
+       卡片还停在半透明上。类由 OverlayExit 与卡片一起推。 -->
+  <Style Selector="Border.scrim">
+    <Setter Property="Opacity" Value="0" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.2">
+          <DoubleTransition.Easing>
+            <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+          </DoubleTransition.Easing>
+        </DoubleTransition>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.scrim.shown">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <!-- 追加行入场（BACKLOG §14）：会话流贴底追加时给新行打 .rowEnter，160 ms 渐入。
+       标记由 SessionStreamViewModel 在 180 ms 后清除，滚动复用容器不会重播。
+       Avalonia 12 的 RenderTransform 没有 KeyFrame 动画器（见 overlayCard 注释），这里只做透明度。 -->
+  <Style Selector=".rowEnter">
+    <Style.Animations>
+      <Animation Duration="0:0:0.16">
+        <KeyFrame Cue="0%" x:SetterTargetType="Visual">
+          <Setter Property="Opacity" Value="0" />
+        </KeyFrame>
+        <KeyFrame Cue="100%" x:SetterTargetType="Visual">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
+  </Style>
+  <Style Selector=".noMotion .rowEnter" x:SetterTargetType="Visual">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
   <Style Selector="TextBlock.overlayTitle">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -2023,6 +2058,9 @@
   </Style>
   <!-- 动效关闭（系统「显示动画」关 / 设置里「界面动效」关）：过渡不播放，直接落终态（G5）。 -->
   <Style Selector=".noMotion Border.overlayCard">
+    <Setter Property="Transitions" Value="{x:Null}" />
+  </Style>
+  <Style Selector=".noMotion Border.scrim">
     <Setter Property="Transitions" Value="{x:Null}" />
   </Style>
   <Style Selector=".noMotion Border.menuPop">

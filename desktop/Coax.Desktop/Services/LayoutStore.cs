@@ -118,6 +118,31 @@ public sealed class WorkspaceLayout
 
     /// <summary>终端页签图标资源键（空串 = 默认终端图标；条上顺序）。</summary>
     public List<string>? DetailsTerminalIcons { get; set; }
+
+    /// <summary>
+    /// 源代码管理页的折叠 / 视图 / 排序（按工作区一份）：与页签集合走同一份布局清单，
+    /// 不另开持久化文件。缺字段（旧文件）按 VS Code 形态的默认值展开 Changes / Repositories、收起 Graph。
+    /// </summary>
+    public ScmLayout? Scm { get; set; }
+}
+
+/// <summary>源代码管理页的三块可折叠区块与列表形态（对齐 VS Code SCM 视图的 Changes / Repositories / Graph）。</summary>
+public sealed class ScmLayout
+{
+    /// <summary>列表 / 树视图；<c>null</c> 表示旧文件，用默认（树）。</summary>
+    public bool? TreeView { get; set; }
+
+    /// <summary>排序：name / path / status。</summary>
+    public string? SortMode { get; set; }
+
+    public bool ChangesExpanded { get; set; } = true;
+
+    public bool StagedExpanded { get; set; } = true;
+
+    public bool RepositoriesExpanded { get; set; } = true;
+
+    /// <summary>提交图默认收起：展开才跑 <c>git log</c>，避免每次打开页签多一条子进程。</summary>
+    public bool GraphExpanded { get; set; }
 }
 
 /// <summary>

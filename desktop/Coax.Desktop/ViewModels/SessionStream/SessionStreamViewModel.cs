@@ -605,6 +605,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (!wrote) return;
 
         if (active) NoteAddedRowsForUnread(runtime, rows);
+        if (active) MarkEntering(rows);
         if (active) _host.RequestNewTail();
         if (active && !AtBottom && appended > 0) UnreadCount += appended;
 
@@ -612,6 +613,34 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         if (!active) return;
         NotifyEarlierChanged();
         OnPropertyChanged(nameof(IsTranscriptEmpty));
+    }
+
+    /// <summary>追加行入场（BACKLOG §14）：只在贴底跟随时给本批最多 4 行打一次 160 ms 标记。
+    /// 标记会在 180 ms 后统一清除，滚动复用容器因此不会重播入场。</summary>
+    private readonly List<TranscriptRow> _enteringRows = [];
+
+    private bool _enterScheduled;
+
+    private void MarkEntering(TranscriptRow[] rows)
+    {
+        if (!AtBottom || !MotionPolicy.Enabled) return;
+        var marked = 0;
+        foreach (var row in rows)
+        {
+            if (row.IsAbsorbed || row.IsEntering) continue;
+            if (marked >= 4) break;
+            row.IsEntering = true;
+            _enteringRows.Add(row);
+            marked++;
+        }
+        if (marked == 0 || _enterScheduled) return;
+        _enterScheduled = true;
+        UiRun.Once(TimeSpan.FromMilliseconds(180), () =>
+        {
+            _enterScheduled = false;
+            foreach (var row in _enteringRows) row.IsEntering = false;
+            _enteringRows.Clear();
+        });
     }
 
     /// <summary>运行时已摘行或已移出所属工作区：延迟 flush 不得再写入它。</summary>

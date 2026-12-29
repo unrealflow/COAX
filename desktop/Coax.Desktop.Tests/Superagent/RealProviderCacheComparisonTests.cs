@@ -116,7 +116,7 @@ public sealed class RealProviderCacheComparisonTests
         var session = new SuperagentSession(runtime, ui, host, tools,
             new SuperagentStore(Path.Combine(root, "store")),
             catalog: () => [model],
-            clientFactory: _ => SuperagentClientFactory.CreateIChatClient(model));
+            clientFactory: (m, _) => new AnthropicMessagesChatClient(m));
         Assert.True(session.Available);
         Assert.True(await session.SendAsync("读取 note.txt 并复述第一行"));
         Assert.True(await session.SendAsync("再读一次 note.txt，并复述第二行"));

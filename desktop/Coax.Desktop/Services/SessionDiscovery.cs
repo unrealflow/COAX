@@ -41,20 +41,93 @@ public static class SessionDiscovery
             .ToList();
     }
 
+    /// <summary>一批磁盘摘要：本批新增 / 更新的会话（从新到旧）+ 读取进度。</summary>
+    public sealed record SessionBatch(
+        IReadOnlyList<GrokDiskSession> Items, int FilesRead, int FilesTotal, bool Done, int StartFile);
+
+    /// <summary>每批读取的 summary.json 文件数：128 条 ≈ 一屏 100 条再多一批余量。</summary>
+    public const int DefaultBatchFiles = 128;
+
+    /// <summary>整盘从新到旧分批读（<paramref name="startFile"/> 之后由续读重载指定起点）。</summary>
+    public static IEnumerable<SessionBatch> ReadBatches(string? cwd, CancellationToken cancellationToken = default) =>
+        ReadBatches(cwd, DefaultBatchFiles, 0, cancellationToken);
+
+    /// <summary>自定义批大小，从第一个文件读起。</summary>
+    public static IEnumerable<SessionBatch> ReadBatches(string? cwd, int filesPerBatch,
+        CancellationToken cancellationToken = default) =>
+        ReadBatches(cwd, filesPerBatch, 0, cancellationToken);
+
+    /// <summary>
+    /// 从新到旧分批读会话摘要：各 home 根的 summary.json 按文件 mtime 倒序排在一起，
+    /// 每 <paramref name="filesPerBatch"/> 个文件解析完就产出一批，不等整盘读完。
+    /// 跨根同 sessionId 只保留 <c>updated_at</c> 最新的一条；本批更新过它才出现在批里。
+    /// <paramref name="startFile"/> 是续读起点（Load More），文件序仍是同一个全局从新到旧序列。
+    /// </summary>
+    public static IEnumerable<SessionBatch> ReadBatches(string? cwd, int filesPerBatch, int startFile,
+        CancellationToken cancellationToken = default)
+    {
+        if (filesPerBatch <= 0) throw new ArgumentOutOfRangeException(nameof(filesPerBatch));
+
+        var entries = new List<GrokSessionDisk.SummaryFileEntry>();
+        if (!string.IsNullOrEmpty(cwd))
+        {
+            // cwd 的编码候选按 home 根探测；所有根都没有候选目录时才退回整根扫描
+            // （非常规编码的旧档案），这样一条工作区的历史不会强制扫别的根的整盘。
+            foreach (var home in HomeCandidates())
+                entries.AddRange(GrokSessionDisk.SummaryFileEntries(cwd, home, fallbackToAll: false));
+            if (entries.Count == 0)
+                foreach (var home in HomeCandidates())
+                    entries.AddRange(GrokSessionDisk.SummaryFileEntries(null, home));
+        }
+        else
+        {
+            foreach (var home in HomeCandidates())
+                entries.AddRange(GrokSessionDisk.SummaryFileEntries(null, home));
+        }
+        entries.Sort((a, b) => b.MtimeMs.CompareTo(a.MtimeMs));
+
+        var total = entries.Count;
+        var first = Math.Clamp(startFile, 0, total);
+        if (first >= total)
+        {
+            // 续读起点已经越过盘上的全部文件（期间有历史被删）：这一轮到头，别让 Load More 空转。
+            yield return new SessionBatch([], total, total, true, total);
+            yield break;
+        }
+        var merged = new Dictionary<string, GrokDiskSession>(StringComparer.OrdinalIgnoreCase);
+        for (var start = first; start < total; start += filesPerBatch)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var end = Math.Min(start + filesPerBatch, total);
+            var changed = new Dictionary<string, GrokDiskSession>(StringComparer.OrdinalIgnoreCase);
+            for (var i = start; i < end; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (GrokSessionDisk.ReadSummary(entries[i].Path, entries[i].MtimeMs, entries[i].Size)
+                    is not { } session) continue;
+                if (string.IsNullOrEmpty(session.SessionId)) continue;
+                if (!string.IsNullOrEmpty(cwd) && !string.IsNullOrEmpty(session.Cwd) &&
+                    !GrokSessionDisk.SameSessionCwd(session.Cwd, cwd))
+                    continue;
+                var before = merged.TryGetValue(session.SessionId, out var existing) ? existing : null;
+                var hadTitle = before is not null && !string.IsNullOrWhiteSpace(before.Title);
+                MergeOne(merged, session);
+                var current = merged[session.SessionId];
+                // 这批换掉了最新副本，或给先前缺标题的条目补上了标题，才发这一条；
+                // 更旧根的副本不改结果，重复发只会让增量插入多走一遍。
+                if (!ReferenceEquals(current, before) || (!hadTitle && !string.IsNullOrWhiteSpace(current.Title)))
+                    changed[session.SessionId] = current;
+            }
+            var items = changed.Values.ToList();
+            items.Sort(CompareNewestFirst);
+            yield return new SessionBatch(items, end, total, end >= total, start);
+        }
+    }
+
     /// <summary>合并后的会话列表：跨根去重，按更新时间倒序，游标分页 100/页。</summary>
     public static GrokSessionListResult ListSessions(string? cwd, string? cursor)
     {
-        var merged = new Dictionary<string, GrokDiskSession>(StringComparer.OrdinalIgnoreCase);
-        foreach (var home in HomeCandidates())
-        {
-            foreach (var session in GrokSessionDisk.ListSessions(cwd, null, home).Sessions)
-            {
-                if (string.IsNullOrEmpty(session.SessionId)) continue;
-                MergeOne(merged, session);
-            }
-        }
-        var sessions = merged.Values.ToList();
-        sessions.Sort((a, b) => UpdatedMs(b).CompareTo(UpdatedMs(a)));
+        var sessions = ReadAll(cwd);
 
         var offset = Math.Max(0, int.TryParse(cursor, out var parsed) ? parsed : 0);
         var page = sessions.Skip(offset).Take(GrokSessionDisk.DefaultPage).ToList();
@@ -65,6 +138,19 @@ public static class SessionDiscovery
         };
         result.Sessions.AddRange(page);
         return result;
+    }
+
+    /// <summary>整盘读一遍并合并（等价于分页加载补满后的全集）；内容命中缓存时基本只剩 stat。</summary>
+    public static List<GrokDiskSession> ReadAll(string? cwd, CancellationToken cancellationToken = default)
+    {
+        var merged = new Dictionary<string, GrokDiskSession>(StringComparer.OrdinalIgnoreCase);
+        foreach (var batch in ReadBatches(cwd, DefaultBatchFiles, 0, cancellationToken))
+        {
+            foreach (var session in batch.Items) MergeOne(merged, session);
+        }
+        var sessions = merged.Values.ToList();
+        sessions.Sort(CompareNewestFirst);
+        return sessions;
     }
 
     /// <summary>按 id 找会话（跨根）；找不到返回 null。</summary>
@@ -111,7 +197,7 @@ public static class SessionDiscovery
             MergeOne(map, session);
         }
         var list = map.Values.ToList();
-        list.Sort((a, b) => UpdatedMs(b).CompareTo(UpdatedMs(a)));
+        list.Sort(CompareNewestFirst);
         return list;
     }
 
@@ -136,6 +222,16 @@ public static class SessionDiscovery
     }
 
     private static long UpdatedMs(GrokDiskSession session) => ParseMs(session.UpdatedAt ?? session.CreatedAt);
+
+    /// <summary>summary 里的时间戳 → Unix ms（缺字段 / 坏格式按 0）。</summary>
+    public static long TimestampMs(string? iso) => ParseMs(iso);
+
+    /// <summary>从新到旧；同一时间戳按 sessionId 升序，保证增量插入与全量排序得到同一顺序。</summary>
+    private static int CompareNewestFirst(GrokDiskSession a, GrokDiskSession b)
+    {
+        var byTime = UpdatedMs(b).CompareTo(UpdatedMs(a));
+        return byTime != 0 ? byTime : string.CompareOrdinal(a.SessionId, b.SessionId);
+    }
 
     private static long DirectoryUpdatedMs(string dir)
     {

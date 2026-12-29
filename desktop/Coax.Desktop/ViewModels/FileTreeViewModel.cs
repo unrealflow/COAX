@@ -3,6 +3,7 @@ using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -186,6 +187,12 @@ public partial class FileTreeNode : ObservableObject
 }
 
 /// <summary>
+/// 文件树的可见行集合：展开/折叠/筛选整表重排只发一次 Reset 通知；内容未变时连 Reset 都不发，
+/// 避免面包屑定位、折叠已折叠目录这类空操作白重建可见容器。
+/// </summary>
+public sealed class FileTreeRows : BulkObservableCollection<FileTreeNode>;
+
+/// <summary>
 /// 资源管理器：工作区根下的懒加载文件树，行带 Git 状态标记（对标 ZCode workspace-file-tree）。
 /// 展开/折叠维护一个扁平 <see cref="Rows"/>，可用单个 ItemsControl 渲染，缩进由 Depth 决定。
 /// </summary>
@@ -236,16 +243,20 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
 
     private readonly string _root;
 
+    /// <summary>UI 调度缝：过滤防抖的落地走这里（单测注入同步实现，不依赖 UI 循环）。</summary>
+    private readonly IUiDispatcher _ui;
+
     /// <summary>树根节点：筛选结果态会把 Rows 换成扁平命中列表，重排可见行时靠它定位。</summary>
     private FileTreeNode? _rootNode;
 
-    public FileTreeViewModel(string root)
+    public FileTreeViewModel(string root, IUiDispatcher? ui = null)
     {
         _root = root;
+        _ui = ui ?? UiDefaults.Ui;
         Rows = [];
     }
 
-    public ObservableCollection<FileTreeNode> Rows { get; }
+    public FileTreeRows Rows { get; }
 
     public string Root => _root;
 
@@ -282,7 +293,27 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
 
     private int _filterGeneration;
 
-    partial void OnFilterChanged(string value) => ApplyFilter();
+    /// <summary>过滤输入防抖：每次按键都会枚举整棵目录（最多 60 000 文件），停顿后再扫。</summary>
+    private int _filterSchedule;
+
+    private System.Threading.Timer? _filterTimer;
+
+    partial void OnFilterChanged(string value)
+    {
+        var token = ++_filterSchedule;
+        _filterTimer?.Dispose();
+        _filterTimer = null;
+        if (value.Length == 0)
+        {
+            ApplyFilter();
+            return;
+        }
+        _filterTimer = new System.Threading.Timer(_ => _ui.Post(() =>
+        {
+            if (token != _filterSchedule) return;
+            ApplyFilter();
+        }), null, 140, System.Threading.Timeout.Infinite);
+    }
 
     private async void ApplyFilter()
     {
@@ -310,13 +341,14 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             }
             if (generation != _filterGeneration) return;
 
-            Rows.Clear();
+            var hitRows = new List<FileTreeNode>(hits.Count);
             foreach (var (path, rel) in hits)
             {
                 var node = new FileTreeNode(Path.GetFileName(path), path, false, 0) { RelPath = rel, Owner = this };
                 node.Parent = null;
-                Rows.Add(node);
+                hitRows.Add(node);
             }
+            Rows.ReplaceAll(hitRows);
             // 筛选结果是全新的节点：把最近一次 git 结果补上，否则筛选视图里所有行都没有装饰。
             ApplyGitStatus(_gitStatus);
             // 还没读过 git（首次就输入筛选）：补一次后台读取，结果回来会落到当前这批命中行上。
@@ -614,9 +646,8 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         }
         var next = new List<FileTreeNode>();
         Walk(root, next);
-        // 原地替换（保持绑定集合引用）。
-        Rows.Clear();
-        foreach (var row in next) Rows.Add(row);
+        // 原地替换（保持绑定集合引用）：一次 Reset 落定整表。
+        Rows.ReplaceAll(next);
         UpdateCrumbs();
     }
 

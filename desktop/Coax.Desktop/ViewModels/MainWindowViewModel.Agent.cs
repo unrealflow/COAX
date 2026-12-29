@@ -562,6 +562,8 @@ public partial class MainWindowViewModel
 
     partial void OnHistoryOpenChanged(bool value)
     {
+        // 面板收起就不再解析更早的历史：下一次打开由 RefreshSessionsAsync 重新发起（内容缓存热）。
+        if (!value) CancelSessionStream(_state);
         ToggleHistoryCommand.NotifyCanExecuteChanged();
         NotifyOverlayState();
     }

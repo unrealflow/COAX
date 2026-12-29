@@ -99,11 +99,39 @@ function Write-SummaryHint {
     }
 }
 
+# Super agent 独立进程（Coax.SuperAgent.exe）：影子目录同样要有一份，重载断言才走真实子进程。
+# 开发产物是框架依赖的 apphost，连同 runtimeconfig / deps 一起复制；桌面已有同一份 BCL。
+function Build-SuperAgentInto([string]$TargetDir) {
+    $project = Join-Path $repo 'desktop\Coax.SuperAgent\Coax.SuperAgent.csproj'
+    if (-not (Test-Path -LiteralPath $project)) {
+        Write-Output "SUPERAGENT-PROJECT-MISSING $project"
+        return
+    }
+    dotnet build $project -c Release -p:UseSharedCompilation=false -v q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "SUPERAGENT-BUILD-FAILED exit=$LASTEXITCODE"
+        return
+    }
+    $releaseRoot = Join-Path $repo 'desktop\Coax.SuperAgent\bin\Release'
+    $bin = Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $bin) {
+        Write-Output "SUPERAGENT-BIN-MISSING $releaseRoot"
+        return
+    }
+    foreach ($name in @('Coax.SuperAgent.exe', 'Coax.SuperAgent.dll', 'Coax.SuperAgent.runtimeconfig.json', 'Coax.SuperAgent.deps.json')) {
+        $src = Join-Path $bin.FullName $name
+        if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $TargetDir -Force }
+    }
+    Write-Output "SUPERAGENT-COPY -> $TargetDir"
+}
+
 switch ($Command) {
     'build' {
         $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true; Probe = $true }
         if ($Force) { $buildArgs.Force = $true }
         & (Join-Path $repo 'build.ps1') @buildArgs
+        if ($LASTEXITCODE -eq 0) { Build-SuperAgentInto $shadowDir }
         exit $LASTEXITCODE
     }
 
@@ -113,6 +141,7 @@ switch ($Command) {
             if (-not $NoBuild) {
                 & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
                 if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+                Build-SuperAgentInto $shadowDir
             }
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -194,6 +223,7 @@ switch ($Command) {
         if (-not $NoBuild) {
             & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
+            Build-SuperAgentInto $shadowDir
         }
 
         # 旧报告必须清掉：assert 只看 probe.json，留着上一轮的绿结果会掩盖本轮没跑完。

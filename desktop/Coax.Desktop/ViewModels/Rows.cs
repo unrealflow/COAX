@@ -56,6 +56,13 @@ public abstract partial class TranscriptRow : ObservableObject
     [ObservableProperty]
     private bool _copied;
 
+    /// <summary>
+    /// 追加行入场标记（BACKLOG §14）：贴底跟随追加时置真，160 ms 后由会话流统一清除。
+    /// 行模板按它挂 <c>.rowEnter</c> 渐入；清除后滚动复用容器不会重播。
+    /// </summary>
+    [ObservableProperty]
+    private bool _isEntering;
+
     /// <summary>行被指针命中（选中反白：折叠态恢复亮度，并给出可见底色）。</summary>
     [ObservableProperty]
     private bool _isSelected;

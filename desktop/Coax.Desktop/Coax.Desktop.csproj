@@ -82,6 +82,9 @@
          且 AnthropicChatClient 内部反射序列化会在 JsonSerializerIsReflectionEnabledByDefault=false 时抛异常，
          Messages 协议改由 Services/Superagent/AnthropicMessagesChatClient 手工读写 JSON。 -->
     <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0" />
+    <!-- 邮箱客户端：MailKit / MimeKit（MIT）。只用于收信 / 发信，不自己实现 IMAP 与 MIME；
+         AOT 裁剪口径见 docs/design/done/2026-12-28-coax-mail-inbox.md（需保留其程序集）。 -->
+    <PackageReference Include="MailKit" Version="5.2.0" />
   </ItemGroup>
 
   <ItemGroup>

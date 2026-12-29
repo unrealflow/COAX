@@ -14,6 +14,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Mail;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -303,6 +304,69 @@ public partial class MainWindow
             $"minimized={minimized} restored={WindowState == WindowState.Normal}");
         Save();
 
+        // ── MP12：邮箱面板（账户 / 规则两块渲染、编辑器可展开） ──
+        var home = SharedConfig.Home;
+        var accountPath = MailFiles.Config(home);
+        var rulesPath = MailFiles.Rules(home);
+        var hadAccount = File.Exists(accountPath);
+        var hadRules = File.Exists(rulesPath);
+        var backupAccount = hadAccount ? File.ReadAllText(accountPath) : null;
+        var backupRules = hadRules ? File.ReadAllText(rulesPath) : null;
+        try
+        {
+            MailStore.SaveAccounts(home,
+            [
+                new MailAccount("probe", "Probe mailbox", "probe@example.com", "imap.example.com", 993,
+                    "ssl", "password", "probe@example.com", "probe-secret", ""),
+            ]);
+            MailStore.SaveRules(home,
+            [
+                new MailRule("probe-rule", "Probe rule", true, 10,
+                    new MailMatch("billing@", "", "", [], false, [], ""), "text",
+                    MailPrompt.DefaultTemplate, new MailTarget(MailTarget.Super, "", ""),
+                    MailRule.PolicyAuto, true, 0),
+            ]);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleMailPageCommand.Execute(null));
+            await Task.Delay(900);
+            var mail = await MeasureMainPanelAsync();
+            var rows = await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.MailPage is { } page ? page.Accounts.Count + "/" + page.Rules.Count : "<null>");
+            var editor = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (vm.MailPage is not { } page || page.Accounts.Count == 0 || page.Rules.Count == 0) return false;
+                page.EditRuleCommand.Execute(page.Rules[0]);
+                page.EditAccountCommand.Execute(page.Accounts[0]);
+                return page.IsEditingAccount && page.AccountEditorTitle.Contains("probe", StringComparison.Ordinal);
+            });
+            await Task.Delay(400);
+            var draftFields = await Dispatcher.UIThread.InvokeAsync(() =>
+                this.GetVisualDescendants().OfType<TextBox>().Count(t => t.IsEffectivelyVisible &&
+                    t.Text is { } text && text.Contains("probe", StringComparison.OrdinalIgnoreCase)));
+            Check("MP12/mail",
+                vm.CurrentMainPanel == MainPanel.Mail && mail.MailVisible && mail.DetailsWidth == 0 &&
+                !mail.DetailsVisible && mail.VisibleMainPanels == 1 && rows == "1/1" && editor && draftFields > 0,
+                $"panel={vm.CurrentMainPanel} rows={rows} editor={editor} draftFields={draftFields} " + mail.Describe());
+            await ShotAsync(dir, "90-mainpanel-mail");
+            await DumpTreeAsync(dir, "90-mainpanel-mail");
+            Save();
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleMailPageCommand.Execute(null));
+            await Task.Delay(300);
+            try
+            {
+                if (hadAccount) File.WriteAllText(accountPath, backupAccount!);
+                else if (File.Exists(accountPath)) File.Delete(accountPath);
+                if (hadRules) File.WriteAllText(rulesPath, backupRules!);
+                else if (File.Exists(rulesPath)) File.Delete(rulesPath);
+            }
+            catch (Exception ex)
+            {
+                Add($"[CLEANUP] mail fixtures restore failed {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
         // ── MP10：TODO 页打开时切到另一个已知工作区：主面板保持、TODO 页重绑、仍可见 ──
         if (vm.CurrentMainPanel != MainPanel.Todo)
         {
@@ -382,16 +446,16 @@ public partial class MainWindow
     private readonly record struct MainPanelMeasurement(
         double DetailsWidth, double CenterWidth, double PageHostWidth,
         bool SplitterVisible, bool DetailsVisible,
-        bool ConversationVisible, bool TodoVisible, bool AutomationVisible,
+        bool ConversationVisible, bool TodoVisible, bool AutomationVisible, bool MailVisible,
         int DetailsTabCount, int DetailsTab, double TitleStripHeight,
         int CaptionVisible, bool CaptionEnabled, bool CaptionHitTest, string CaptionIdOrder)
     {
-        public int VisibleMainPanels => (TodoVisible ? 1 : 0) + (AutomationVisible ? 1 : 0);
+        public int VisibleMainPanels => (TodoVisible ? 1 : 0) + (AutomationVisible ? 1 : 0) + (MailVisible ? 1 : 0);
 
         public string Describe() =>
             $"details={DetailsWidth:0.#} center={CenterWidth:0.#} page={PageHostWidth:0.#} " +
             $"splitter={SplitterVisible} detailsFrame={DetailsVisible} " +
-            $"conversation={ConversationVisible} todo={TodoVisible} automation={AutomationVisible} " +
+            $"conversation={ConversationVisible} todo={TodoVisible} automation={AutomationVisible} mail={MailVisible} " +
             $"tabs={DetailsTabCount} tab={DetailsTab} strip={TitleStripHeight:0.#} " +
             $"captions={CaptionVisible} enabled={CaptionEnabled} hit={CaptionHitTest}";
     }
@@ -410,7 +474,9 @@ public partial class MainWindow
                 ? todoHost
                 : this.FindControl<ContentControl>("AutomationPageHost") is { IsVisible: true } automationHost
                     ? automationHost
-                    : null;
+                    : this.FindControl<ContentControl>("MailPageHost") is { IsVisible: true } mailHost
+                        ? mailHost
+                        : null;
 
             // 标题条 = 页面上标记了窗口拖动区的 42px Border；没有页面时高度记为 0。
             var strip = this.GetVisualDescendants().OfType<Border>()
@@ -434,6 +500,7 @@ public partial class MainWindow
                 this.FindControl<Grid>("ConversationPanel")?.IsVisible == true,
                 this.FindControl<ContentControl>("TodoPageHost")?.IsVisible == true,
                 this.FindControl<ContentControl>("AutomationPageHost")?.IsVisible == true,
+                this.FindControl<ContentControl>("MailPageHost")?.IsVisible == true,
                 _vm?.DetailsTabs.Count ?? 0,
                 _vm?.DetailsTab ?? -1,
                 strip,

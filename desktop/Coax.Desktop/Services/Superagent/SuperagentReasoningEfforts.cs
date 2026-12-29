@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 
 namespace Coax.Desktop.Services.Superagent;
 
-/// <summary>Super agent 的一个推理强度档位；BudgetTokens 与 <see cref="AnthropicMessagesChatClient"/> 的 thinking 映射一致。</summary>
+/// <summary>Super agent 的一个推理强度档位；BudgetTokens 与独立进程里 Messages 客户端的 thinking 映射一致。</summary>
 public sealed record SuperagentReasoningEffort(string Id, string Label, ReasoningEffort Effort, int BudgetTokens);
 
 /// <summary>
@@ -19,7 +19,7 @@ public static class SuperagentReasoningEfforts
 {
     public const string DefaultId = "high";
 
-    /// <summary>没有显式上限时与 <see cref="AnthropicMessagesChatClient"/> 的默认值一致。</summary>
+    /// <summary>没有显式上限时与独立进程里 Messages 客户端的默认值一致。</summary>
     private const int DefaultMaxTokens = 8192;
 
     /// <summary>thinking 之外留给正文 / 工具调用的输出余量。</summary>

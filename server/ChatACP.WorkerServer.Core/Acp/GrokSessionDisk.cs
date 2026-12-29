@@ -15,6 +15,39 @@ public static partial class GrokSessionDisk
     /// <summary>与 TS 版一致的 summary 文件列表缓存（目录 mtime 失效）。</summary>
     private static readonly Dictionary<string, (long MtimeMs, List<string> Files)> SummaryFileCache = new();
 
+    /// <summary>
+    /// summary.json 解析结果缓存：键是文件路径，mtime 或 size 变了才重读。
+    /// 首屏只解析最近的一批，二次打开 / 切回面板直接命中，不再整盘 `ReadAllText` + `JsonNode.Parse`。
+    /// </summary>
+    private static readonly Dictionary<string, (long MtimeMs, long Size, GrokDiskSession Session)> SummaryContentCache = new();
+
+    /// <summary>
+    /// 内容缓存上限（条）。本机 1500 条历史约 1.5 MB 源文件，缓存对象上限同一量级；
+    /// 超出后整表清空（失效口径只按文件 mtime + size，不做 LRU 记账）。
+    /// </summary>
+    private const int SummaryContentCacheCapacity = 4096;
+
+    private static long _summaryParses;
+    private static long _summaryBytesRead;
+    private static long _summaryCacheHits;
+
+    /// <summary>实际读盘解析的 summary.json 条数（分批加载取证：首屏解析量）。</summary>
+    public static long SummaryParseCount => Interlocked.Read(ref _summaryParses);
+
+    /// <summary>实际读盘的 summary.json 字节数。</summary>
+    public static long SummaryBytesRead => Interlocked.Read(ref _summaryBytesRead);
+
+    /// <summary>命中内容缓存、没有读盘的次数。</summary>
+    public static long SummaryCacheHitCount => Interlocked.Read(ref _summaryCacheHits);
+
+    /// <summary>清零读盘统计（取证前后各调一次）。</summary>
+    public static void ResetReadStats()
+    {
+        Interlocked.Exchange(ref _summaryParses, 0);
+        Interlocked.Exchange(ref _summaryBytesRead, 0);
+        Interlocked.Exchange(ref _summaryCacheHits, 0);
+    }
+
     public const int DefaultPage = 100;
 
     /// <summary>
@@ -109,10 +142,11 @@ public static partial class GrokSessionDisk
         return outList;
     }
 
-    /// <summary>测试专用：清空进程内 summary 文件路径缓存。</summary>
+    /// <summary>测试专用：清空进程内 summary 文件路径缓存与内容缓存。</summary>
     public static void ResetCacheForTests()
     {
         lock (SummaryFileCache) SummaryFileCache.Clear();
+        lock (SummaryContentCache) SummaryContentCache.Clear();
     }
 
     /// <summary>目录的 summary.json 路径列表（按目录 mtime 缓存；内容总是重读）。</summary>
@@ -159,30 +193,38 @@ public static partial class GrokSessionDisk
         return files;
     }
 
+    /// <summary>
+    /// 收集 <paramref name="dir"/> 下的 summary.json。Grok 的布局固定是
+    /// <c>sessions/&lt;urlencoded-cwd&gt;/&lt;id&gt;/summary.json</c>：先按层直取（每层一次枚举 + Exists），
+    /// 只对「这一层没有 summary.json」的目录继续往下翻（深度 ≤ 5），兼容非常规旧布局。
+    /// 旧实现无条件递归到每个 session 目录的全部文件，本机 1500 条历史要 4 s，首屏因此被拖慢。
+    /// </summary>
     private static void WalkSummaryFiles(string dir, List<string> outList, int depth)
     {
         if (depth > 5) return;
-        string[] entries;
+        // 目录本身也可能就是一个 session 目录（旧布局）：收下它，但照样往下翻。
+        var own = Path.Combine(dir, "summary.json");
+        if (File.Exists(own)) outList.Add(own);
+        string[] dirs;
         try
         {
-            entries = Directory.GetFileSystemEntries(dir);
+            dirs = Directory.GetDirectories(dir);
         }
         catch
         {
             return;
         }
-        foreach (var full in entries)
+        foreach (var sub in dirs)
         {
             try
             {
-                if (Directory.Exists(full))
+                var summary = Path.Combine(sub, "summary.json");
+                if (File.Exists(summary))
                 {
-                    WalkSummaryFiles(full, outList, depth + 1);
+                    outList.Add(summary);
+                    continue;
                 }
-                else if (Path.GetFileName(full) == "summary.json")
-                {
-                    outList.Add(full);
-                }
+                WalkSummaryFiles(sub, outList, depth + 1);
             }
             catch
             {
@@ -192,11 +234,95 @@ public static partial class GrokSessionDisk
     }
 
 
+    /// <summary>一条 summary.json 的文件快照：路径 + 修改时间 + 字节数（分批加载按 mtime 从新到旧读）。</summary>
+    public readonly record struct SummaryFileEntry(string Path, long MtimeMs, long Size);
+
+    /// <summary>
+    /// cwd 范围的 summary 文件快照，按 mtime 倒序。路径列表走目录 mtime 缓存，
+    /// 这里只对命中路径做一次 stat；分批加载靠它把「最新的一批」排到最前面先解析。
+    /// <paramref name="fallbackToAll"/> 为 false 时只用 cwd 的 urlencoded 候选目录，
+    /// 由调用方决定「候选全部落空才退回整根扫描」（跨 home 根时不必为一条编码反复扫整盘）。
+    /// </summary>
+    public static List<SummaryFileEntry> SummaryFileEntries(string? cwd, string? home = null,
+        bool fallbackToAll = true)
+    {
+        var root = GetGrokSessionsRoot(home);
+        List<string> files;
+        if (!string.IsNullOrEmpty(cwd))
+        {
+            files = SummaryFilesForCwd(root, cwd);
+            if (files.Count == 0 && fallbackToAll) files = CachedSummaryFiles(root) ?? [];
+        }
+        else
+        {
+            files = CachedSummaryFiles(root) ?? [];
+        }
+
+        var entries = new List<SummaryFileEntry>(files.Count);
+        foreach (var file in files)
+        {
+            try
+            {
+                var info = new FileInfo(file);
+                if (!info.Exists) continue;
+                entries.Add(new SummaryFileEntry(file,
+                    new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(), info.Length));
+            }
+            catch
+            {
+                // 权限 / 竞态：这一条当不存在，不影响其余历史。
+            }
+        }
+        entries.Sort((a, b) => b.MtimeMs.CompareTo(a.MtimeMs));
+        return entries;
+    }
+
     public static GrokDiskSession? ReadSummary(string file)
     {
         try
         {
+            var info = new FileInfo(file);
+            if (!info.Exists) return null;
+            return ReadSummary(file,
+                new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(), info.Length);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>按调用方已 stat 过的时间 / 大小读摘要（分批加载的索引阶段已经拿过一次，省第二次 stat）。</summary>
+    public static GrokDiskSession? ReadSummary(string file, long mtimeMs, long size)
+    {
+        lock (SummaryContentCache)
+        {
+            if (SummaryContentCache.TryGetValue(file, out var hit) && hit.MtimeMs == mtimeMs && hit.Size == size)
+            {
+                Interlocked.Increment(ref _summaryCacheHits);
+                // 缓存实例只读共享，调用方拿到副本：合并逻辑会补标题（MergeOne 会改写 Title）。
+                return Clone(hit.Session);
+            }
+        }
+
+        var parsed = ParseSummary(file, size);
+        if (parsed is null) return null;
+        lock (SummaryContentCache)
+        {
+            if (SummaryContentCache.Count >= SummaryContentCacheCapacity) SummaryContentCache.Clear();
+            SummaryContentCache[file] = (mtimeMs, size, parsed);
+        }
+        return Clone(parsed);
+    }
+
+    /// <summary>真正读盘 + 解析一次；返回的对象归调用方。</summary>
+    private static GrokDiskSession? ParseSummary(string file, long size)
+    {
+        try
+        {
             var raw = File.ReadAllText(file);
+            Interlocked.Increment(ref _summaryParses);
+            Interlocked.Add(ref _summaryBytesRead, size);
             var j = JsonNode.Parse(raw) as JsonObject;
             if (j is null) return null;
             var info = j["info"] as JsonObject;
@@ -222,6 +348,18 @@ public static partial class GrokSessionDisk
             return null;
         }
     }
+
+    private static GrokDiskSession Clone(GrokDiskSession s) => new()
+    {
+        SessionId = s.SessionId,
+        Cwd = s.Cwd,
+        LoadCwd = s.LoadCwd,
+        Title = s.Title,
+        CreatedAt = s.CreatedAt,
+        UpdatedAt = s.UpdatedAt,
+        ModelId = s.ModelId,
+        NumMessages = s.NumMessages,
+    };
 
     /// <summary>
     /// 从磁盘列 Grok 会话。可选按工作区 cwd 过滤 + 数字 offset 游标分页（100/页）。

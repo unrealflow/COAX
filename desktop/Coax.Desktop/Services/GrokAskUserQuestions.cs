@@ -101,7 +101,7 @@ public static class GrokAskUserQuestions
                 {
                     var row = new JsonObject { ["const"] = option.Label, ["title"] = option.Label };
                     if (option.Description is { Length: > 0 } description) row["description"] = description;
-                    rows.Add(row);
+                    rows.Add((JsonNode)row);
                 }
                 if (question.MultiSelect)
                 {
@@ -173,7 +173,7 @@ public static class GrokAskUserQuestions
                 var list = new JsonArray();
                 foreach (var item in MultiValues(raw))
                 {
-                    if (item.Length > 0) list.Add(item);
+                    if (item.Length > 0) list.Add((JsonNode?)JsonValue.Create(item));
                 }
                 if (list.Count > 0) answers[field.AnswerKey] = list;
                 continue;

@@ -114,6 +114,17 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
         Assert.False(SuperSurfaceRouting.RoutesStopToSuper(null));
     }
 
+    /// <summary>页头按钮：Super 表面只操作 Super 自己（历史 / 重载进程 / 导出）；工作区表面走原路径。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void Header_Actions_Route_To_Super_Only_On_The_Super_Surface(bool superSurface, bool expected)
+    {
+        Assert.Equal(expected, SuperSurfaceRouting.RoutesHistoryToSuper(superSurface));
+        Assert.Equal(expected, SuperSurfaceRouting.RoutesRestartToSuper(superSurface));
+        Assert.Equal(expected, SuperSurfaceRouting.RoutesExportToSuper(superSurface));
+    }
+
     [Theory]
     [InlineData(DispatchedReportPhase.Waiting, "⏳")]
     [InlineData(DispatchedReportPhase.Cancelled, "⊘")]

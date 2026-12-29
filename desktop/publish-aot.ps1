@@ -10,7 +10,8 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
     pwsh -File desktop\publish-aot.ps1 -MaxSizeMB 160           # 体积闸门（默认 160 MiB）
     pwsh -File desktop\publish-aot.ps1 -SkipAcpHost             # 不发布 ACP 宿主（MCP 端点随之不可用）
 
-产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）。
+产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
++ Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.SuperAgent.exe（AOT 模型层子进程）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功后把形态写进 artifacts\.publish-form-<Runtime>-aot.txt，run-aot.ps1 据此判断要不要重发。
 #>
@@ -39,6 +40,7 @@ New-Item -ItemType Directory -Force -Path $aotLockDir | Out-Null
 $desktopLock = Join-Path $aotLockDir 'Coax.Desktop.lock.json'
 $mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
 $hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
+$superLock = Join-Path $aotLockDir 'Coax.SuperAgent.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
 # AOT 工具链走 NuGet 运行时包，版本默认跟随本机 SDK。SDK 10.0.300 自带 ILCompiler 10.0.8，
@@ -190,6 +192,50 @@ else {
     Write-Output "WARNING $warning"
     Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
+
+# Super agent 独立进程（模型层，2026-12-28）：AOT 单文件（约 6 MiB），--selftest 覆盖线协议与
+# 流式解析。与 MockAgent / AcpHost 一样合并进主包根目录，让 run-aot.ps1 与桌面的懒启动 /
+# 免重启重载直接解析到 Coax.SuperAgent.exe。桌面进程没有进程内模型客户端，这个 exe 是必需件。
+$superProject = Join-Path $desktop 'Coax.SuperAgent\Coax.SuperAgent.csproj'
+$superOut = Join-Path $out 'superagent'
+$superArgs = @(
+    'publish', $superProject,
+    '-c', $Configuration,
+    '-r', $Runtime,
+    '--self-contained', 'true',
+    # AOT 的隐式包写独立锁文件，不污染 IL 链路的 packages.lock.json。
+    "-p:NuGetLockFilePath=$superLock",
+    "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
+    '-p:PublishAot=true',
+    '-p:PublishTrimmed=true',
+    '-p:TrimMode=full',
+    '-p:JsonSerializerIsReflectionEnabledByDefault=false',
+    '-p:EnableTrimAnalyzer=true',
+    '-p:EnableAotAnalyzer=true',
+    '-p:DebugType=none',
+    '-p:StripSymbols=true',
+    '-p:GenerateDocumentationFile=false',
+    '-o', $superOut
+)
+dotnet @superArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+$superExe = Join-Path $superOut 'Coax.SuperAgent.exe'
+if (-not (Test-Path -LiteralPath $superExe)) { Write-Output "SUPERAGENT-MISSING $superExe"; exit 1 }
+# 发布产物当场自检：线协议编解码 + 流式解析 16 项，失败即视为坏包。
+& $superExe --selftest
+if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+$added = 0
+foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
+    $rel = $f.FullName.Substring($superOut.Length + 1)
+    $dest = Join-Path $out $rel
+    if (Test-Path -LiteralPath $dest) { continue }
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+    $added++
+}
+Remove-Item -LiteralPath $superOut -Recurse -Force
+Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {

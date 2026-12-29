@@ -47,7 +47,7 @@
       </Border>
 
       <Panel Grid.Row="1">
-        <ScrollViewer x:Name="TurnScroll" Classes="agentTermScroll"
+        <ScrollViewer x:Name="TurnScroll" Classes="agentTermScroll" ctl:SmoothWheel.IsEnabled="True"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
           <ItemsControl x:Name="TurnList" ItemsSource="{Binding Turns}" Margin="10,6">

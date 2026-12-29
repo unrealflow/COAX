@@ -56,16 +56,16 @@ public sealed class TranscriptAutoScroll : IDisposable
     public const int HydrationRetryMs = 160;
 
     /// <summary>单帧 <c>dt</c> 上限（ChatACP <c>Math.min(100, rawDt)</c>）：长帧后不做一次性大跳。</summary>
-    private const double MaxDtMs = 100;
+    internal const double MaxDtMs = 100;
 
     /// <summary>一格鼠标滚轮的目标位移（px）。只对分格滚轮生效，触控板小数 delta 走原生。</summary>
     internal const double WheelStepPx = 48;
 
     /// <summary>滚轮插值的时间常数（ms）：约 55 ms 吃掉 63%，总延迟控制在 ~120 ms 内。</summary>
-    private const double WheelTauMs = 55;
+    internal const double WheelTauMs = 55;
 
     /// <summary>滚轮插值重绘帧长（Render 优先级，与跟随共用 60 fps 基准）。</summary>
-    private const int WheelFrameMs = 16;
+    internal const int WheelFrameMs = 16;
 
     /// <summary>指针按下后移动超过它才算拖动（px）；单击不触发滚动意图。</summary>
     private const double DragIntentPixels = 4;

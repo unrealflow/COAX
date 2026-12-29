@@ -152,10 +152,39 @@ public sealed class SuperagentSessionTests : IDisposable
             "sk-test", null, 1000, 100,
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model]);
+            catalog: () => [model], clientFactory: (_, _) => new BlockingChatClient());
 
         Assert.True(session.Available);
         Assert.Equal("显示名一", session.ModelName);
+    }
+
+    /// <summary>Super agent 只走独立进程：IPC 客户端装配失败（exe 缺失）时会话不可用，发送给出明确原因。</summary>
+    [Fact]
+    public async Task Missing_Host_Marks_Session_Unavailable_And_Explains_Why()
+    {
+        var ui = new SynchronousUiDispatcher();
+        var runtime = new SessionRuntime(ui)
+        {
+            LocalId = "super",
+            IsSuperagent = true,
+            StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
+        };
+        var host = new FakeSuperagentToolHost(_workspace);
+        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var model = new SuperagentModel("key-host", "缺进程模型", "model-host", "http://127.0.0.1:1",
+            "sk-test", null, 1000, 100,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
+        var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
+            catalog: () => [model],
+            clientFactory: (_, _) => throw new SuperagentHostException(
+                SuperagentHostFailureKind.ExeMissing, "未找到 Coax.SuperAgent.exe"));
+
+        Assert.False(await session.SendAsync("你好"));
+        Assert.False(session.Available);
+        Assert.True(session.HostMissing);
+        Assert.Contains("Coax.SuperAgent.exe", session.HostError);
+        Assert.Contains(runtime.Rows, row => row is SystemRow system &&
+            system.Text.Contains("必须通过独立进程"));
     }
 
     [Fact]
@@ -174,7 +203,7 @@ public sealed class SuperagentSessionTests : IDisposable
             "sk-test", null, 1000, 100,
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: _ => new BlockingChatClient());
+            catalog: () => [model], clientFactory: (_, _) => new BlockingChatClient());
         Assert.True(session.Available);
 
         var send = session.SendAsync("你好");
@@ -206,7 +235,7 @@ public sealed class SuperagentSessionTests : IDisposable
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var client = new UsageChatClient();
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: _ => client);
+            catalog: () => [model], clientFactory: (_, _) => client);
         Assert.True(session.Available);
 
         Assert.True(await session.SendAsync("第一问"));
@@ -321,7 +350,7 @@ public sealed class SuperagentSessionTests : IDisposable
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var client = new ToolCallingUsageChatClient(prompt1: 500_000, prompt2: 520_000);
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: _ => client);
+            catalog: () => [model], clientFactory: (_, _) => client);
 
         Assert.True(await session.SendAsync("看看工作区"));
 
@@ -352,7 +381,7 @@ public sealed class SuperagentSessionTests : IDisposable
             StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
         };
         var session = new SuperagentSession(firstRuntime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: _ => new UsageChatClient());
+            catalog: () => [model], clientFactory: (_, _) => new UsageChatClient());
         Assert.True(await session.SendAsync("落盘用量"));
 
         // RecordTurn 异步写盘：等 session.json 出现 usage 字段。
@@ -372,7 +401,7 @@ public sealed class SuperagentSessionTests : IDisposable
             StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
         };
         var restored = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: _ => new UsageChatClient());
+            catalog: () => [model], clientFactory: (_, _) => new UsageChatClient());
         _ = restored;
         Assert.NotNull(runtime.TurnUsage);
         Assert.Equal(160, runtime.TurnUsage!.TotalTokens); // 上下文口径随回合落盘恢复（不含输出）
@@ -429,7 +458,7 @@ public sealed class SuperagentSessionTests : IDisposable
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var client = new RecordingChatClient();
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: _ => client);
+            catalog: () => [model], clientFactory: (_, _) => client);
         Assert.True(session.Available);
 
         Assert.True(await session.SendAsync("第一问"));
@@ -475,7 +504,7 @@ public sealed class SuperagentSessionTests : IDisposable
         };
         var firstClient = new RecordingChatClient();
         var first = new SuperagentSession(firstRuntime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: _ => firstClient);
+            catalog: () => [model], clientFactory: (_, _) => firstClient);
         Assert.True(await first.SendAsync("重启前的问题"));
 
         // agent session 异步落盘：等非空 JSON 出现后再恢复。
@@ -496,7 +525,7 @@ public sealed class SuperagentSessionTests : IDisposable
         };
         var secondClient = new RecordingChatClient();
         var second = new SuperagentSession(secondRuntime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: _ => secondClient);
+            catalog: () => [model], clientFactory: (_, _) => secondClient);
         Assert.True(await second.SendAsync("重启后的问题"));
 
         // 恢复后走增量路径，system 必须来自持久化的历史且只出现一次。
@@ -594,7 +623,7 @@ public sealed class SuperagentSessionTests : IDisposable
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var client = new RecordingChatClient();
         var session = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: _ => client);
+            catalog: () => [model], clientFactory: (_, _) => client);
         return (session, runtime, client);
     }
 
@@ -673,7 +702,7 @@ public sealed class SuperagentSessionTests : IDisposable
             "sk-test", null, 1000, 100,
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: _ => new SlowReasoningChatClient());
+            catalog: () => [model], clientFactory: (_, _) => new SlowReasoningChatClient());
         Assert.True(session.Available);
 
         var send = session.SendAsync("想一想");

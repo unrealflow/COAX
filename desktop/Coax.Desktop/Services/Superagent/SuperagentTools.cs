@@ -164,7 +164,7 @@ public sealed class SuperagentTools
             AIFunctionFactory.Create(AutomationLogsAsync, "automation_logs",
                 "读取作业最近的跳过 / 失败原因（precheck 非零、错过宽限等）与最近一次执行日志尾部。"),
             AIFunctionFactory.Create(ConfigReadAsync, "config_read",
-                "读取宿主配置：target=cron.json 或 coax-channels.jsonc（白名单）。appSecret / signSecret / webhook 已脱敏。"),
+                "读取宿主配置：target=cron.json / coax-channels.jsonc / mail / mail-rules（白名单）。凭据与 webhook 已脱敏。"),
             AIFunctionFactory.Create(ReadFileAsync, "read_file",
                 "读取文件：文本返回正文（按 maxBytes 截断）；图片返回图像内容（长边缩到 1568，可直接查看）。" +
                 "相对路径按工作区根解析，绝对路径（工作区内或外）都可读。"),

@@ -81,6 +81,21 @@ public static class SuperSurfaceRouting
     /// <summary>停止键目标：Super 表面由 <c>SuperagentSession.Cancel()</c> 取消；工作区会话走 ACP。</summary>
     public static bool RoutesStopToSuper(SessionRuntime? surface) => surface?.IsSuperagent == true;
 
+    /// <summary>
+    /// 页头「Session history」(Ctrl+H) 目标：Super 表面只列 Super 自己的归档对话，
+    /// 不打开 <c>~/.grok/sessions</c> 的工作区历史。
+    /// </summary>
+    public static bool RoutesHistoryToSuper(bool superSurfaceActive) => superSurfaceActive;
+
+    /// <summary>
+    /// 页头「Restart agent」(Ctrl+R) 目标：Super 表面重载独立进程（模型层）；
+    /// 工作区表面仍是「重启当前工作区会话」。Super 的「新对话」由 Ctrl+N 负责。
+    /// </summary>
+    public static bool RoutesRestartToSuper(bool superSurfaceActive) => superSurfaceActive;
+
+    /// <summary>页头「Export Markdown」目标：Super 表面导出 Super 会话到自己的存储目录，不写工作区。</summary>
+    public static bool RoutesExportToSuper(bool superSurfaceActive) => superSurfaceActive;
+
     /// <summary>会话行回报图标与悬停文案（等待 / 已取消 / 已回报）。</summary>
     public static (string Glyph, string Tip) ReportBadge(DispatchedReportPhase phase, string tip) => phase switch
     {

@@ -523,9 +523,9 @@ public sealed class CoaxCommandRegistry
 
         registry.Register(
             new CoaxCommandDescriptor("config.read",
-                "读取宿主配置：仅 ~/.chatacp/cron.json 与 coax-channels.jsonc；appSecret / signSecret / webhook 脱敏",
+                "读取宿主配置：仅 ~/.chatacp 下 cron.json / coax-channels.jsonc / coax-mail.jsonc / coax-mail-rules.jsonc；凭据与 webhook 脱敏",
                 "config",
-                [new("target", "string", true, "cron.json 或 coax-channels.jsonc")],
+                [new("target", "string", true, "cron.json / coax-channels.jsonc / mail / mail-rules")],
                 RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.ConfigRead(Text(args, "target")!))));
 

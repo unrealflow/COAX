@@ -35,7 +35,7 @@ public sealed class SuperagentSession
     private readonly Action<string>? _log;
     private readonly Action? _onUserMessage;
     private readonly Func<IReadOnlyList<SuperagentModel>>? _catalog;
-    private readonly Func<SuperagentModel, IChatClient>? _clientFactory;
+    private readonly Func<SuperagentModel, SuperagentConversationContext, IChatClient>? _clientFactory;
     private readonly Action? _streamed;
     /// <summary>请求会话身份：对标 Grok Build 的 x-grok-session-id / agent-id，跨重启稳定。</summary>
     private readonly SuperagentConversationContext _headers;
@@ -70,6 +70,9 @@ public sealed class SuperagentSession
     private string? _modelKey;
     private bool _missingCredentials;
     private bool _configured;
+    /// <summary>独立进程二进制缺失：Super agent 必须走进程外，缺失时不可发送并给出明确原因。</summary>
+    private bool _hostMissing;
+    private string? _hostError;
     private CancellationTokenSource? _cts;
     /// <summary>0 = 空闲，1 = 压缩中：Interlocked 抢占，跨 UI / 后台线程只允许一个压缩。</summary>
     private int _compacting;
@@ -99,7 +102,7 @@ public sealed class SuperagentSession
     public SuperagentSession(SessionRuntime runtime, IUiDispatcher ui, ISuperagentToolHost toolHost,
         SuperagentTools tools, SuperagentStore store, Action? changed = null, Action<string>? log = null,
         Action? onUserMessage = null, Func<IReadOnlyList<SuperagentModel>>? catalog = null,
-        Func<SuperagentModel, IChatClient>? clientFactory = null, Action? streamed = null)
+        Func<SuperagentModel, SuperagentConversationContext, IChatClient>? clientFactory = null, Action? streamed = null)
     {
         _runtime = runtime;
         _ui = ui;
@@ -127,8 +130,20 @@ public sealed class SuperagentSession
     /// <summary>探针：已完成回合数（压缩触发门槛是 3）。</summary>
     internal int TurnCountForProbe => _turns.Count;
 
-    /// <summary>模型与凭据齐备；否则输入禁用但仍保留会话。</summary>
+    /// <summary>模型与凭据齐备、且独立进程可定位；否则输入禁用但仍保留会话。</summary>
     public bool Available => _configured;
+
+    /// <summary>独立进程可定位：显式注入客户端（探针 / 单测）或 <c>Coax.SuperAgent.exe</c> 存在。</summary>
+    private bool HostReady => _clientFactory is not null || SuperagentHostProcess.Available;
+
+    private const string MissingHostText =
+        "Super agent 必须通过独立进程运行：未找到 Coax.SuperAgent.exe（应用目录 / 开发产物 / COAX_SUPERAGENT_EXE）";
+
+    /// <summary>独立进程缺失（与「模型未配置」分开显示，便于定位是构建产物问题）。</summary>
+    public bool HostMissing => _hostMissing;
+
+    /// <summary>独立进程缺失的可读原因；其余情况为 null。</summary>
+    public string? HostError => _hostError;
 
     /// <summary>
     /// 最近一条真实用户消息（自动继续轮不算）：<c>create_session</c> 的 task 不得原样复制它
@@ -144,8 +159,11 @@ public sealed class SuperagentSession
     {
         var settings = SuperagentPolicy.Read();
         var model = FindModel(settings.ModelKey);
-        _configured = model is not null && model.HasCredentials;
-        _missingCredentials = !_configured;
+        var credentials = model is not null && model.HasCredentials;
+        _missingCredentials = !credentials;
+        _hostMissing = credentials && !HostReady;
+        _hostError = _hostMissing ? MissingHostText : null;
+        _configured = credentials && !_hostMissing;
         _model = model;
         _modelKey = null;
         _agent = null;
@@ -255,9 +273,11 @@ public sealed class SuperagentSession
         {
             if (!EnsureAgent())
             {
-                await AppendSystemAsync(_missingCredentials
-                    ? "Super agent 模型未配置或缺少凭据：在 agents.json 的 superagent.model 选择可用模型。"
-                    : "Super agent 模型不可用：模型目录为空。");
+                await AppendSystemAsync(_hostMissing
+                    ? MissingHostText + "。用 build.ps1 编出独立进程后重试。"
+                    : _missingCredentials
+                        ? "Super agent 模型未配置或缺少凭据：在 agents.json 的 superagent.model 选择可用模型。"
+                        : "Super agent 模型不可用：模型目录为空。");
                 modelUnavailable = true;
                 return false;
             }
@@ -509,21 +529,68 @@ public sealed class SuperagentSession
     }
 
     /// <summary>
-    /// 开一段新对话（Super 表面的「新会话」）：清空会话流、模型上下文、用量与已落盘回合。
+    /// 开一段新对话（Super 表面的「新会话」）：先把当前对话归档，再清空会话流、模型上下文、用量与已落盘回合。
     /// Super 是全局单会话，新建不换运行时、也不落任何工作区。
     /// 在途回合先取消再清：旧回合的写回落进新对话就串了；等待窗口内没停下返回 false。
     /// </summary>
     public async Task<bool> StartNewConversationAsync()
     {
-        if (Busy)
-        {
-            Cancel();
-            for (var waited = 0; Busy && waited < 10_000; waited += 50)
-                await Task.Delay(50).ConfigureAwait(true);
-            if (Busy) return false;
-        }
+        if (!await WaitForConversationIdleAsync()) return false;
+        ArchiveCurrentConversation();
+        await ResetConversationStateAsync();
+        await PersistSnapshotAsync("新会话落盘失败", new SuperagentSnapshot([], [], null));
+        _changed?.Invoke();
+        return true;
+    }
 
-        // 代次先自增：与在途回合收尾时的落盘判定串起来，随后清空的是新对话的状态。
+    /// <summary>
+    /// 载入一段归档对话（历史面板）：当前对话先归档，再清空内存与会话流，把归档回合写回
+    /// <c>session.json</c> 后按启动恢复同一套投影重建行。会话身份换新，后续回合从头播种模型上下文。
+    /// 归档不存在 / 损坏返回 false，当前对话不受影响。
+    /// </summary>
+    public async Task<bool> LoadConversationAsync(string conversationId)
+    {
+        var snapshot = _store.LoadConversation(conversationId);
+        if (snapshot is null) return false;
+        if (!await WaitForConversationIdleAsync()) return false;
+        ArchiveCurrentConversation();
+        await ResetConversationStateAsync();
+        await PersistSnapshotAsync("历史对话载入失败", snapshot);
+        // 与启动恢复同一入口：回合、压缩卡、用量与 LastUserText 都由这一条链路投影。
+        LoadPersisted();
+        _changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>在途回合先取消再等它收尾；10 s 内没停下返回 false（不动当前对话）。</summary>
+    private async Task<bool> WaitForConversationIdleAsync()
+    {
+        if (!Busy) return true;
+        Cancel();
+        for (var waited = 0; Busy && waited < 10_000; waited += 50)
+            await Task.Delay(50).ConfigureAwait(true);
+        return !Busy;
+    }
+
+    /// <summary>把当前对话写进归档（空对话跳过）；归档失败只记日志，不阻断新会话 / 载入。</summary>
+    private void ArchiveCurrentConversation()
+    {
+        try
+        {
+            _store.ArchiveConversation(_turns.ToList(), _compactions.ToList(), _model?.Key);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("Super agent 历史对话归档失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 清空会话内存（回合 / 压缩 / 模型上下文 / 用量 / 会话身份 / 行集合），对应一段全新的空对话。
+    /// 代次先自增：与在途回合收尾时的落盘判定串起来，随后清空的是新对话的状态。
+    /// </summary>
+    private async Task ResetConversationStateAsync()
+    {
         Interlocked.Increment(ref _conversationEpoch);
         _turns.Clear();
         _compactions.Clear();
@@ -574,23 +641,26 @@ public sealed class SuperagentSession
             _runtime.StatusText = Available ? "Super agent · Global session" : "Super agent · Model not configured";
             _runtime.StatusState = "ready";
         });
+    }
 
-        // 写一份空回合：重启后不得把上一段对话恢复回来。epoch 自增让晚到的旧快照作废。
-        // 走串行写队列并等本次写入完成，避免与在途回合写盘交错；失败由队列上报到 UI。
+    /// <summary>
+    /// 串行写一份会话快照并等本次写入完成（避免与在途回合写盘交错）；epoch 自增让晚到的旧快照作废。
+    /// </summary>
+    private async Task PersistSnapshotAsync(string label, SuperagentSnapshot snapshot)
+    {
         var epoch = Interlocked.Increment(ref _saveEpoch);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        EnqueuePersist("新会话落盘失败", () =>
+        EnqueuePersist(label, () =>
         {
             lock (_saveGate)
             {
-                if (epoch == Volatile.Read(ref _saveEpoch)) _store.SaveSession([]);
+                if (epoch == Volatile.Read(ref _saveEpoch))
+                    _store.SaveSession(snapshot.Turns, snapshot.Compactions,
+                        snapshot.AgentSessionJson, snapshot.AgentSessionModel);
             }
             return Task.CompletedTask;
         }, done);
         await done.Task.ConfigureAwait(false);
-
-        _changed?.Invoke();
-        return true;
     }
 
     // ───────────────────────────── 模型装配 ─────────────────────────────
@@ -621,20 +691,52 @@ public sealed class SuperagentSession
         {
             _configured = false;
             _missingCredentials = true;
+            _hostMissing = false;
+            _hostError = null;
             _agent = null;
             _model = model;
             _modelKey = null;
             return false;
         }
+        if (!HostReady)
+        {
+            // Super agent 只走独立进程：二进制缺失时明确不可用，不装配任何进程内客户端。
+            _configured = false;
+            _missingCredentials = false;
+            _hostMissing = true;
+            _hostError = MissingHostText;
+            _agent = null;
+            _model = model;
+            _modelKey = null;
+            _log?.Invoke(MissingHostText);
+            return false;
+        }
         _configured = true;
         _missingCredentials = false;
+        _hostMissing = false;
+        _hostError = null;
         if (_agent is not null && string.Equals(_modelKey, model.Key, StringComparison.Ordinal)) return true;
 
         _model = model;
         _modelKey = model.Key;
-        var client = _clientFactory is { } factory
-            ? factory(model!)
-            : SuperagentClientFactory.CreateIChatClient(model!, _log, _headers);
+        IChatClient client;
+        try
+        {
+            client = _clientFactory is { } factory
+                ? factory(model!, _headers)
+                : SuperagentClientFactory.CreateIChatClient(model!, _log, _headers);
+        }
+        catch (SuperagentHostException ex) when (ex.Kind == SuperagentHostFailureKind.ExeMissing)
+        {
+            // 定位成功后被删 / 替换失败的竞态：按不可用处理，保留可读原因。
+            _configured = false;
+            _hostMissing = true;
+            _hostError = ex.Message;
+            _agent = null;
+            _modelKey = null;
+            _log?.Invoke(ex.Message);
+            return false;
+        }
         _agent = SuperagentClientFactory.CreateAgent(model!, new ChatClientAgentOptions
         {
             Id = "coax-superagent",
@@ -1516,8 +1618,8 @@ public sealed class SuperagentSession
             var tokensBefore = before.IncludedTokenCount;
             var minGroups = Math.Clamp(RecentGroupCount(before), 2, 32);
             var client = _clientFactory is { } factory
-                ? factory(model)
-                : SuperagentClientFactory.CreateIChatClient(model);
+                ? factory(model, _headers)
+                : SuperagentClientFactory.CreateIChatClient(model, _log, _headers);
             var strategy = new PipelineCompactionStrategy(
                 new ToolResultCompactionStrategy(
                     CompactionTriggers.TokensExceed((int)(budget * 0.5)), minGroups),

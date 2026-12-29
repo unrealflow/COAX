@@ -192,7 +192,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     /// <summary>Validation 源下拉：脚本直跑 / tasks.json 任务。</summary>
     public IReadOnlyList<string> ValidationSources { get; } = ["script", "task"];
 
-    public ObservableCollection<CronJobRow> Jobs { get; } = [];
+    public BulkObservableCollection<CronJobRow> Jobs { get; } = [];
 
     /// <summary>
     /// 本工作区收到的 cron 提醒（逐条一行）。切回工作区时按这份列表逐条展示，
@@ -237,7 +237,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
         StatusText = "cron reminders cleared";
     }
 
-    public ObservableCollection<TaskRow> Tasks { get; } = [];
+    public BulkObservableCollection<TaskRow> Tasks { get; } = [];
 
     [ObservableProperty]
     private CronJobRow? _selectedJob;
@@ -325,8 +325,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private void RefreshJobs()
     {
         var selectedId = SelectedJob?.Id;
-        Jobs.Clear();
-        foreach (var job in _service.Jobs) Jobs.Add(new CronJobRow(job));
+        Jobs.ReplaceAll(_service.Jobs.Select(job => new CronJobRow(job)).ToList());
         if (selectedId is not null) SelectedJob = Jobs.FirstOrDefault(j => j.Id == selectedId) ?? Jobs.FirstOrDefault();
         StatusText = $"cron jobs: {Jobs.Count} ({Jobs.Count(j => j.Enabled)} enabled) · {CronPath}";
         OnPropertyChanged(nameof(FeishuText));
@@ -420,8 +419,7 @@ public sealed partial class AutomationPanelViewModel : ObservableObject, IPaneFr
     private void ReloadTasks()
     {
         var selected = SelectedTask?.Label;
-        Tasks.Clear();
-        foreach (var task in _service.Tasks.List()) Tasks.Add(new TaskRow(task));
+        Tasks.ReplaceAll(_service.Tasks.List().Select(task => new TaskRow(task)).ToList());
         if (selected is not null) SelectedTask = Tasks.FirstOrDefault(t => t.Label == selected);
         SelectedTask ??= Tasks.FirstOrDefault();
     }

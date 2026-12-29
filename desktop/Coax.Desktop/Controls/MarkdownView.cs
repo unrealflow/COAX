@@ -196,6 +196,10 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         AddHandler(PointerReleasedEvent, OnReleased, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(PointerCaptureLostEvent, (_, _) => ResetInteractionState(),
             RoutingStrategies.Bubble, handledEventsToo: true);
+        // 块内滚轮插值（JSON 纵向 / 代码横向）：与会话流同口径，一格 48 px 摊到 ~120 ms。
+        _blockWheelTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(TranscriptAutoScroll.WheelFrameMs),
+            DispatcherPriority.Render, (_, _) => BlockWheelTick());
+        _blockWheelTimer.Stop();
     }
 
     public event EventHandler<FileRefEventArgs>? FileRefInvoked
@@ -1014,6 +1018,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     private void HandleDetachedFromTree()
     {
+        StopBlockWheel();
         _wasVisible = false;
         _parseCts?.Cancel();
         _parseCts?.Dispose();
@@ -1074,6 +1079,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     /// <summary>丢弃排版与高度缓存（含绘制时收集的可见按钮矩形）。</summary>
     private void ResetLayoutCache()
     {
+        // 布局对象要被换掉：插值目标随旧对象失效，先停掉，避免对已丢弃的块继续写偏移。
+        StopBlockWheel();
+        _blockWheelLayout = null;
         _layouts.Clear();
         _heights.Clear();
         _blockHeights.Clear();
@@ -3363,8 +3371,22 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     private IPointer? _barPointer;
     private bool _handActive;
 
+    // 块内滚轮插值（JSON 纵向 / 代码横向）：目标偏移与动画时钟，指针按下或离树即停。
+    private readonly DispatcherTimer _blockWheelTimer;
+
+    private readonly Stopwatch _blockWheelClock = new();
+
+    private BlockLayout? _blockWheelLayout;
+
+    private bool _blockWheelVertical;
+
+    private double _blockWheelTarget;
+
+    private long _blockWheelLastTicks;
+
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
+        StopBlockWheel();
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         var local = e.GetPosition(this);
         // 自绘滚动条先于按钮 / 选区接管按下：抓条拖动不能同时起选区。
@@ -3648,6 +3670,27 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         base.OnPointerWheelChanged(e);
         var local = e.GetPosition(this);
+        foreach (var (layout, top) in WheelCandidates(local))
+        {
+            if (TryWheelLayout(layout, top, local, e)) return;
+        }
+    }
+
+    /// <summary>该点下方是否有会自己消费滚轮的内容块（JSON 纵向 / 代码块横向）。</summary>
+    public bool ConsumesWheelAt(Point local)
+    {
+        foreach (var (layout, top) in WheelCandidates(local))
+        {
+            if (!new Rect(0, top, layout.Width, layout.Height).Contains(local)) continue;
+            if (layout.Kind == BlockKind.Json && layout.VMax > 0) return true;
+            if (layout.HMax > 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>滚轮候选块：命中行优先取上下一块（块间空隙仍归最近块），否则扫全部布局。</summary>
+    private IEnumerable<(BlockLayout Layout, double Top)> WheelCandidates(Point local)
+    {
         var index = BlockIndexAt(local.Y);
         if (index >= 0)
         {
@@ -3656,15 +3699,12 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             for (var i = first; i <= last; i++)
             {
                 var layout = LayoutFor(_parser.Blocks[i]);
-                if (layout is null) continue;
-                if (TryWheelLayout(layout, _tops[i], local, e)) return;
+                if (layout is not null) yield return (layout, _tops[i]);
             }
-            return;
+            yield break;
         }
         foreach (var layout in _layouts.Values)
-        {
-            if (TryWheelLayout(layout, TopOf(layout.Block), local, e)) return;
-        }
+            yield return (layout, TopOf(layout.Block));
     }
 
     private bool TryWheelLayout(BlockLayout layout, double top, Point local, PointerWheelEventArgs e)
@@ -3673,20 +3713,81 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         if (!rect.Contains(local)) return false;
         if (layout.Kind == BlockKind.Json && layout.VMax > 0)
         {
-            layout.VOffset = Math.Clamp(layout.VOffset - e.Delta.Y * 48, 0, layout.VMax);
-            InvalidateVisual();
+            ApplyBlockWheel(layout, vertical: true, e);
             e.Handled = true;
             return true;
         }
         if (layout.HMax > 0)
         {
-            layout.HOffset = Math.Clamp(layout.HOffset - e.Delta.Y * 48, 0, layout.HMax);
-            InvalidateVisual();
+            ApplyBlockWheel(layout, vertical: false, e);
             e.Handled = true;
             return true;
         }
         return false;
     }
+
+    /// <summary>
+    /// 块内滚动：分格滚轮且动效开启时按会话流同口径插值（48 px/格、55 ms 时间常数）；
+    /// 精度滚动 / 修饰键 / 关动效直接落位。
+    /// </summary>
+    private void ApplyBlockWheel(BlockLayout layout, bool vertical, PointerWheelEventArgs e)
+    {
+        var max = vertical ? layout.VMax : layout.HMax;
+        var current = vertical ? layout.VOffset : layout.HOffset;
+        var smooth = MotionPolicy.Enabled
+                     && e.KeyModifiers == KeyModifiers.None
+                     && TranscriptAutoScroll.IsNotchWheel(e.Delta.Y);
+        if (!smooth)
+        {
+            StopBlockWheel();
+            SetBlockWheel(layout, vertical,
+                Math.Clamp(current - e.Delta.Y * TranscriptAutoScroll.WheelStepPx, 0, max));
+            InvalidateVisual();
+            return;
+        }
+        var from = _blockWheelLayout == layout && _blockWheelVertical == vertical && _blockWheelTimer.IsEnabled
+            ? _blockWheelTarget
+            : current;
+        _blockWheelLayout = layout;
+        _blockWheelVertical = vertical;
+        _blockWheelTarget = TranscriptAutoScroll.WheelTargetFor(from, e.Delta.Y, max);
+        if (_blockWheelTimer.IsEnabled) return;
+        _blockWheelLastTicks = 0;
+        _blockWheelClock.Restart();
+        _blockWheelTimer.Start();
+    }
+
+    private static void SetBlockWheel(BlockLayout layout, bool vertical, double value)
+    {
+        if (vertical) layout.VOffset = value;
+        else layout.HOffset = value;
+    }
+
+    private void BlockWheelTick()
+    {
+        if (_blockWheelLayout is not { } layout)
+        {
+            _blockWheelTimer.Stop();
+            return;
+        }
+        var ticks = _blockWheelClock.Elapsed.Ticks;
+        var rawDt = _blockWheelLastTicks == 0
+            ? TranscriptAutoScroll.WheelFrameMs
+            : (ticks - _blockWheelLastTicks) * 1000.0 / Stopwatch.Frequency;
+        _blockWheelLastTicks = ticks;
+        var dt = rawDt > 0
+            ? Math.Min(TranscriptAutoScroll.MaxDtMs, rawDt)
+            : TranscriptAutoScroll.WheelFrameMs;
+        var current = _blockWheelVertical ? layout.VOffset : layout.HOffset;
+        var k = 1 - Math.Exp(-dt / TranscriptAutoScroll.WheelTauMs);
+        var next = current + (_blockWheelTarget - current) * k;
+        if (Math.Abs(_blockWheelTarget - next) < 0.5) next = _blockWheelTarget;
+        SetBlockWheel(layout, _blockWheelVertical, next);
+        InvalidateVisual();
+        if (next == _blockWheelTarget) _blockWheelTimer.Stop();
+    }
+
+    private void StopBlockWheel() => _blockWheelTimer.Stop();
 
     protected override void OnKeyDown(KeyEventArgs e)
     {

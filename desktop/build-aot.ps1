@@ -7,7 +7,7 @@
     pwsh -File desktop\build-aot.ps1 -Runtime win-arm64
     pwsh -File desktop\build-aot.ps1 -OutputDir D:\coax-aot
     pwsh -File desktop\build-aot.ps1 -Force               # 忽略未变判断，强制重发
-    pwsh -File desktop\build-aot.ps1 -SkipMockAgent -SkipSpike  # 只发运行所需：Desktop + AcpHost
+    pwsh -File desktop\build-aot.ps1 -SkipMockAgent -SkipSpike  # 只发运行所需：Desktop + AcpHost + SuperAgent
     pwsh -File desktop\build-aot.ps1 -Tests               # 发布通过后跑 server 单测
     pwsh -File desktop\build-aot.ps1 -StageDir artifacts\win-x64-aot-stage  # 中间目录比源码新时只复制，不发布
     pwsh -File desktop\build-aot.ps1 -Kill                # 无条件结束运行中的 Coax.Desktop / Coax.MockAgent / Coax.AcpHost
@@ -22,6 +22,7 @@
     artifacts\win-x64-aot\Coax.Desktop.exe      原生 AOT、自包含、无 PDB
     artifacts\win-x64-aot\Coax.MockAgent.exe    AOT mock（--mock 零额度）
     artifacts\win-x64-aot\Coax.AcpHost.exe      AOT ACP 宿主（agent 进程隔离）
+    artifacts\win-x64-aot\Coax.SuperAgent.exe   AOT Super agent 模型层子进程（懒启动 / 免重启重载）
     artifacts\win-x64-aot-spike\Coax.Spike.exe  bench 用的无头场景运行器（默认发，-SkipSpike 可跳过）
 
 退出码与 build.ps1 一致：0 成功（含跳过）；1 编译/单测/发布失败；2 缺少工程文件；3 产物被占用。
@@ -58,7 +59,8 @@ $out = Remove-TrailingDirectorySeparator ([IO.Path]::GetFullPath($out))
 $exe = Join-Path $out 'Coax.Desktop.exe'
 $mockExe = Join-Path $out 'Coax.MockAgent.exe'
 $hostExe = Join-Path $out 'Coax.AcpHost.exe'
-$appNames = @('Coax.Desktop', 'Coax.MockAgent', 'Coax.AcpHost')
+$superExe = Join-Path $out 'Coax.SuperAgent.exe'
+$appNames = @('Coax.Desktop', 'Coax.MockAgent', 'Coax.AcpHost', 'Coax.SuperAgent')
 $scriptPath = $MyInvocation.MyCommand.Path
 
 # ── 输出目录占用处理 ───────────────────────────────────────────────────────
@@ -183,7 +185,7 @@ if (-not (Test-Path $publishScript)) { Write-Output "MISSING-PROJECT $publishScr
 # 宿主恒为必需：MCP 的 HTTP 监听由它承载，缺了 agent 侧注入的端点全部连不上。
 # -SkipMockAgent 只决定 mock 是否必需。
 $needMock = -not $SkipMockAgent.IsPresent
-$required = @($exe, $hostExe)
+$required = @($exe, $hostExe, $superExe)
 if ($needMock) { $required += $mockExe }
 $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
 $formPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
@@ -214,7 +216,8 @@ if (-not [string]::IsNullOrWhiteSpace($StageDir)) {
         $stageExe = Join-Path $stage 'Coax.Desktop.exe'
         $stageHost = Join-Path $stage 'Coax.AcpHost.exe'
         $stageMock = Join-Path $stage 'Coax.MockAgent.exe'
-        $stageRequired = @($stageExe, $stageHost)
+        $stageSuper = Join-Path $stage 'Coax.SuperAgent.exe'
+        $stageRequired = @($stageExe, $stageHost, $stageSuper)
         if ($needMock) { $stageRequired += $stageMock }
         $stageMissing = @($stageRequired | Where-Object { -not (Test-Path -LiteralPath $_) })
         if ($stageMissing.Count -gt 0) {

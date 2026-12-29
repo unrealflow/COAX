@@ -235,7 +235,7 @@
     <DataTemplate x:DataType="vm:UserRow">
       <!-- 气泡宽度跟会话列走：min(列宽, max(618, 0.75 × 列宽))。列宽由 ApplyChatColumnWidths 写进 VM，
            窄列（≤ 618）铺满、宽列按 75% 封顶；短消息仍随内容收缩（HorizontalAlignment=Right）。 -->
-      <Border Classes="bubble user"
+      <Border Classes="bubble user" Classes.rowEnter="{Binding IsEntering}"
               MaxWidth="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).UserBubbleMaxWidth}"
               Classes.is-goal="{Binding IsGoal}"
               Classes.is-goal-cancelled="{Binding IsGoalCancelled}">
@@ -320,7 +320,7 @@
     <!-- Grok -->
     <DataTemplate x:DataType="vm:AssistantRow">
       <!-- nx 的 assistant 行不渲染 `.label`（只有 user 行有 `You`），卡片本身就是身份。 -->
-      <Border Classes="bubble agent">
+      <Border Classes="bubble agent" Classes.rowEnter="{Binding IsEntering}">
         <Grid>
           <StackPanel IsVisible="{Binding ShowRendered}">
             <!-- 已封口块：文本不变则 MarkdownView 不重建（V2.7）。 -->
@@ -353,7 +353,7 @@
     <!-- 行距与工具 / 批 / 截断行同档：外层容器 12px + 这里的 -9 = 3px，
          所有 spine 条目（思考、工具、批、截断）共用一条紧凑节拍；消息气泡保持 12px。 -->
     <DataTemplate x:DataType="vm:ThoughtRow">
-      <Grid Classes="spineRow" Classes.collapsed="{Binding IsCollapsed}" Classes.selected="{Binding IsSelected}"
+      <Grid Classes="spineRow" Classes.collapsed="{Binding IsCollapsed}" Classes.selected="{Binding IsSelected}" Classes.rowEnter="{Binding IsEntering}"
             IsVisible="{Binding IsVisibleInTranscript}" Margin="0,0,0,-9"
             ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
@@ -395,7 +395,7 @@
     <DataTemplate x:DataType="vm:ToolBatchRow">
       <!-- 行距按 nx：所有 spine 行（思考 / 工具 / 批 / 截断）3px（外层容器 12px + 这里的 -9），
            消息行保持 12px。 -->
-      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9"
+      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9" Classes.rowEnter="{Binding IsEntering}"
             ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
@@ -417,7 +417,7 @@
                         IsVisible="{Binding IsOpen}">
             <ItemsControl.DataTemplates>
               <DataTemplate x:DataType="vm:ToolRow">
-                <Grid Classes="toolBatchItem spineRow" Classes.collapsed="{Binding IsCollapsed}"
+                <Grid Classes="toolBatchItem spineRow" Classes.collapsed="{Binding IsCollapsed}" Classes.rowEnter="{Binding IsEntering}"
                       Classes.selected="{Binding IsSelected}"
                       Classes.finished="{Binding JustFinished}"
                       ColumnDefinitions="16,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}">
@@ -629,7 +629,7 @@
 
     <!-- 长串截断组（Grok 的 truncation run）：组头在 run 起点，隐藏紧随其后的条目，最新 10 条留在原位。 -->
     <DataTemplate x:DataType="vm:TruncationRow">
-      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9"
+      <Grid Classes="spineRow" Classes.selected="{Binding IsSelected}" Margin="0,0,0,-9" Classes.rowEnter="{Binding IsEntering}"
             ColumnDefinitions="26,*,40" ColumnSpacing="{StaticResource CoaxSpaceMd}" MinHeight="24">
         <Grid Grid.Column="0">
           <Border Classes="rail" />
@@ -656,7 +656,7 @@
 
     <!-- 待办清单（nx `.plan-row`：1px purple 32% 全边 + 左侧 3px purple 85% 轨） -->
     <DataTemplate x:DataType="vm:PlanRow">
-      <Border Classes="planRow">
+      <Border Classes="planRow" Classes.rowEnter="{Binding IsEntering}">
         <Grid ColumnDefinitions="3,*">
           <Border Grid.Column="0" Classes="planRail" />
           <StackPanel Grid.Column="1" Margin="12,8,12,10">
@@ -698,7 +698,7 @@
     <!-- 上下文压缩卡（Grok auto_compact_completed，对齐 ChatACP compactionCard）：
          橙色强调边、默认收起；摘要来自会话目录 checkpoint，展开体 Markdown 上限 320。 -->
     <DataTemplate x:DataType="vm:CompactionRow">
-      <Border Classes="compactionRow">
+      <Border Classes="compactionRow" Classes.rowEnter="{Binding IsEntering}">
         <Grid ColumnDefinitions="3,*" Background="{DynamicResource CoaxCompactBase}">
           <Border Grid.Column="0" Classes="compactionRail" />
           <StackPanel Grid.Column="1" Margin="9,0,0,0">
@@ -719,7 +719,7 @@
             </Button>
             <Border Classes="compactionBody" IsVisible="{Binding IsOpen}">
               <StackPanel>
-                <ScrollViewer Classes="compactionScroll" MaxHeight="320" IsVisible="{Binding HasSummary}">
+                <ScrollViewer Classes="compactionScroll" MaxHeight="320" IsVisible="{Binding HasSummary}" ctl:SmoothWheel.IsEnabled="True">
                   <ctl:MarkdownView Text="{Binding Summary}" />
                 </ScrollViewer>
                 <TextBlock Classes="compactionEmpty" Text="{Binding EmptyText}"
@@ -804,7 +804,7 @@
 
     <!-- 权限卡 -->
     <DataTemplate x:DataType="vm:PermissionCardRow">
-      <Border Classes="card">
+      <Border Classes="card" Classes.rowEnter="{Binding IsEntering}">
         <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
           <TextBlock Classes="cardTitle" Text="{Binding Title}" />
           <TextBlock Classes="cardDesc" Text="{Binding Description}" />
@@ -831,7 +831,7 @@
 
     <!-- 提问表单（nx `.card.elicitation-card`：标题行 + 进度胶囊 + 题号点 + 单题表单 + 导航/动作） -->
     <DataTemplate x:DataType="vm:ElicitationCardRow">
-      <Border Classes="card elicitationCard" AutomationProperties.Name="Agent follow-up">
+      <Border Classes="card elicitationCard" AutomationProperties.Name="Agent follow-up" Classes.rowEnter="{Binding IsEntering}">
         <StackPanel Spacing="{StaticResource CoaxSpaceMd}">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
             <TextBlock Grid.Column="0" Classes="cardTitle" Text="{Binding HeaderTitle}" />
@@ -863,7 +863,7 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
-          <ScrollViewer Classes="elicBody" IsVisible="{Binding !IsResolved}">
+          <ScrollViewer Classes="elicBody" IsVisible="{Binding !IsResolved}" ctl:SmoothWheel.IsEnabled="True">
             <ContentControl Content="{Binding CurrentField}">
               <ContentControl.ContentTemplate>
                 <DataTemplate x:DataType="vm:ElicitationFieldViewModel">

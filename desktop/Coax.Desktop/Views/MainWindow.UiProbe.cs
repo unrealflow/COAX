@@ -491,7 +491,7 @@ public partial class MainWindow
             var copy = await Call(new JsonObject
             {
                 ["action"] = "ui.click",
-                ["target"] = "复制路径",
+                ["target"] = "Copy Path",
             });
             menuWentAway = Count(copy["diff"] as JsonObject, "removed") > 0;
         }
@@ -514,7 +514,7 @@ public partial class MainWindow
                     ["target"] = target,
                     ["button"] = "right",
                 });
-                await Call(new JsonObject { ["action"] = "ui.click", ["target"] = "复制路径" });
+                await Call(new JsonObject { ["action"] = "ui.click", ["target"] = "Copy Path" });
                 await Task.Delay(250);
                 return probeClipboard.Text;
             }
@@ -600,7 +600,7 @@ public partial class MainWindow
                 {
                     await Task.Delay(100);
                     failingToast = await Dispatcher.UIThread.InvokeAsync(() =>
-                        _vm?.Toasts.Any(t => t.Text.StartsWith("复制路径失败", StringComparison.Ordinal)) == true);
+                        _vm?.Toasts.Any(t => t.Text.StartsWith("Failed to copy path", StringComparison.Ordinal)) == true);
                 }
             }
             lines.Add($"[UI] copy-path feedback row='{nestedExpected}' toast={failingToast} ok={failingToast}");
@@ -608,6 +608,47 @@ public partial class MainWindow
         finally
         {
             Coax.Desktop.Services.UiDefaults.CopyPaste = originalClipboard;
+        }
+
+        // Files 查看器：分格滚轮按 48 px / 55 ms 插值（与会话流同口径），不是一帧跳一整格。
+        if (_vm is { } viewerVm)
+        {
+            var longFile = Path.Combine(viewerVm.Cwd ?? "", "desktop", "Coax.Desktop", "Controls",
+                "TranscriptAutoScroll.cs");
+            await Dispatcher.UIThread.InvokeAsync(() => viewerVm.FileViewer.Open(longFile));
+            await Task.Delay(900);
+            var lineScroll = FindNamed<ScrollViewer>("LineScroll");
+            var lineList = FindNamed<ItemsControl>("LineList");
+            var wheelStart = 0.0;
+            var wheelFinal = 0.0;
+            var extentOk = false;
+            var samples = new List<double>();
+            if (lineScroll is not null && lineList is not null && lineScroll.IsEffectivelyVisible)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    lineScroll.Offset = new Vector(lineScroll.Offset.X, 0);
+                    wheelStart = lineScroll.Offset.Y;
+                    extentOk = lineScroll.Extent.Height > lineScroll.Viewport.Height + 1;
+                    var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+                    lineList.RaiseEvent(new PointerWheelEventArgs(lineList, pointer, this, new Point(60, 120),
+                        (ulong)Environment.TickCount64, default(PointerPointProperties), KeyModifiers.None,
+                        new Vector(0, -1)));
+                });
+                for (var i = 0; i < 10; i++)
+                {
+                    await Task.Delay(25);
+                    samples.Add(await Dispatcher.UIThread.InvokeAsync(() => lineScroll.Offset.Y));
+                }
+                wheelFinal = samples[^1];
+            }
+            var intermediate = samples.Count(s => s > wheelStart + 0.5 && s < wheelFinal - 0.5);
+            var wheelOk = lineScroll is not null && lineList is not null && extentOk
+                          && Math.Abs(wheelFinal - wheelStart - 48) < 2
+                          && intermediate >= 1;
+            lines.Add($"[UI] viewer-wheel start={wheelStart:0.0} final={wheelFinal:0.0} " +
+                      $"samples='{string.Join(",", samples.Select(s => s.ToString("0.0")))}' " +
+                      $"intermediate={intermediate} ok={wheelOk}");
         }
 
         // §8: a dangerous target needs confirm; without it the router returns CONFIRM_REQUIRED.
@@ -625,7 +666,7 @@ public partial class MainWindow
                 await Call(new JsonObject
                 {
                     ["action"] = "ui.click",
-                    ["target"] = "删除到回收站",
+                    ["target"] = "Move to Recycle Bin",
                 });
                 confirmCode = "EXECUTED";
             }
@@ -701,9 +742,9 @@ public partial class MainWindow
                 var scroll = card?.GetVisualDescendants().OfType<ScrollViewer>()
                     .FirstOrDefault(s => s.Name == "SettingsScroll");
                 var filter = card?.GetVisualDescendants().OfType<TextBox>()
-                    .FirstOrDefault(t => t.PlaceholderText?.Contains("过滤设置项", StringComparison.Ordinal) == true);
+                    .FirstOrDefault(t => t.PlaceholderText?.Contains("Filter settings", StringComparison.Ordinal) == true);
                 var autoApprove = card?.GetVisualDescendants().OfType<CheckBox>()
-                    .FirstOrDefault(c => (c.Content as string) == "自动批准");
+                    .FirstOrDefault(c => (c.Content as string) == "Auto-approve");
                 var toggleBoxes = card?.GetVisualDescendants().OfType<CheckBox>()
                     .Count(c => c.Command is not null && c.Classes.Contains("popCheck")) ?? 0;
                 var sections = card?.GetVisualDescendants().OfType<Border>()
@@ -745,9 +786,9 @@ public partial class MainWindow
             var filterHit = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var hidden = this.GetVisualDescendants().OfType<TextBlock>()
-                    .FirstOrDefault(t => t.Text == "批准档位");
+                    .FirstOrDefault(t => t.Text == "Approval mode");
                 var visible = this.GetVisualDescendants().OfType<TextBlock>()
-                    .FirstOrDefault(t => t.Text == "计算机操作");
+                    .FirstOrDefault(t => t.Text == "Computer use");
                 return settingsVm.SettingsVisibility.RunSectionVisible
                        && settingsVm.SettingsVisibility.ComputerUseVisible
                        && !settingsVm.SettingsVisibility.FontSectionVisible
@@ -759,7 +800,7 @@ public partial class MainWindow
             var filterEmpty = await Dispatcher.UIThread.InvokeAsync(() =>
                 settingsVm.SettingsVisibility.NoMatches &&
                 this.GetVisualDescendants().OfType<TextBlock>()
-                    .Any(t => t.Text == "没有匹配的设置项" && t.IsEffectivelyVisible));
+                    .Any(t => t.Text == "No matching settings" && t.IsEffectivelyVisible));
             lines.Add($"[UI] settings-filter hit={filterHit} empty={filterEmpty} ok={filterHit && filterEmpty}");
 
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -794,7 +835,7 @@ public partial class MainWindow
         {
             await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.ShortcutsOpen = true);
             await Task.Delay(400);
-            string[] groupTitles = ["全局", "会话与折叠", "输入框", "文件与查看器", "终端"];
+            string[] groupTitles = ["Global", "Session & folding", "Composer", "Files & viewer", "Terminal"];
             var shortcutState = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var visible = this.GetVisualDescendants().OfType<TextBlock>()
@@ -812,7 +853,7 @@ public partial class MainWindow
             await Task.Delay(200);
 
             await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.TogglePaletteCommand.Execute(null));
-            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteQuery = "新建会话");
+            await Dispatcher.UIThread.InvokeAsync(() => shortcutsVm.PaletteQuery = "new session");
             await Task.Delay(350);
             var paletteOk = await Dispatcher.UIThread.InvokeAsync(() =>
                 shortcutsVm.PaletteHits.Any(h => h.Keys == "Ctrl+N") &&
@@ -851,7 +892,7 @@ public partial class MainWindow
                     autoRequest = await Dispatcher.UIThread.InvokeAsync(() =>
                         autoPage.HasPendingDeleteTask &&
                         autoPage.PendingDeleteTaskText.Contains("探针巡检", StringComparison.Ordinal) &&
-                        autoPage.PendingDeleteTaskText.Contains("不可恢复", StringComparison.Ordinal) &&
+                        autoPage.PendingDeleteTaskText.Contains("cannot be undone", StringComparison.Ordinal) &&
                         AutomationService.AllJobs.Any(job => job.Id == jobId && job.Workspace == workspace));
                     autoBar = await Dispatcher.UIThread.InvokeAsync(() =>
                         this.GetVisualDescendants().OfType<InlineConfirmBar>().Any(bar => bar.IsEffectivelyVisible));
@@ -879,7 +920,7 @@ public partial class MainWindow
                     chanRequest = await Dispatcher.UIThread.InvokeAsync(() =>
                         channelsPage.HasPendingDeleteChannel &&
                         channelsPage.PendingDeleteChannelText.Contains(channelName, StringComparison.Ordinal) &&
-                        channelsPage.PendingDeleteChannelText.Contains("不可恢复", StringComparison.Ordinal) &&
+                        channelsPage.PendingDeleteChannelText.Contains("cannot be undone", StringComparison.Ordinal) &&
                         FeishuChannelStore.List().Any(channel => channel.Name == channelName));
                     chanBar = await Dispatcher.UIThread.InvokeAsync(() =>
                         this.GetVisualDescendants().OfType<InlineConfirmBar>().Any(bar => bar.IsEffectivelyVisible));
@@ -919,7 +960,7 @@ public partial class MainWindow
             var filterEmpty = await Dispatcher.UIThread.InvokeAsync(() =>
                 b38Vm.Sidebar.FilterEmpty &&
                 this.GetVisualDescendants().OfType<TextBlock>()
-                    .Any(t => t.Text == "没有匹配的工作区或会话"));
+                    .Any(t => t.Text == "No matching workspace or session"));
             await Dispatcher.UIThread.InvokeAsync(() => b38Vm.SidebarFilter = "");
             await Task.Delay(150);
             var filterRestored = await Dispatcher.UIThread.InvokeAsync(() => !b38Vm.Sidebar.FilterEmpty);

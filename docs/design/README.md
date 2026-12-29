@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-28。目录按状态划分，147 篇文档：待实现 2 篇、已完成 124 篇、废弃 21 篇。
+> 最后整理：2026-12-29。目录按状态划分，158 篇文档：待实现 3 篇、已完成 134 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 2 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 124 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 133 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -16,10 +16,11 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构 P2、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（2）
+## 2. 待实现（3）
 
 | 文件 | 主题 | 备注 |
 |---|---|---|
+| `todo/2026-12-29-mail-service-mcp-todo.md` | 邮箱拆独立进程 `Coax.MailService`：MCP 服务端（stdio + Streamable HTTP，协议基线 2025-11-25 / 兼容 2025-06-18），桌面面板与 Super 工具桥经 MCP 接入，第三方 agent 按 token / scope 接入；面板现有功能全保留；凭据首版即 DPAPI 加密 | 只定契约与拆分，未落代码；`BACKLOG.md` §2.27 登记入口 |
 | `todo/2026-12-24-coax-five-dimension-audit-todo.md` | 五维审计（ChatACP 缺口 / 前端实践 / 冗余开销 / UX 缺陷 / 成熟度能力）：72 条原始发现 → 34 项动作（P0 4 / P1 19 / P2 11） | 只读代码审计，未 build / 未跑测试 / 未取真机；`BACKLOG.md` §2.21 登记入口 |
 | `todo/2026-12-24-user-visible-interaction-gaps-todo.md` | 用户可见交互缺口（动作走查）：33 项独立动作，但只排 3 条——SCM 缺「范围」（目录级 / 组头批量 / 多选）、冲突与普通修改同形（误暂存即宣布已解决）、>500 变更无过滤（第 501 个文件不存在） | 其余 30 条记在 §3 / §4 作参考、不排期；`BACKLOG.md` §2.22 登记入口 |
 
@@ -35,10 +36,18 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（123）
+## 3. 已完成（133）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-29-component-perf-audit.md` | 组件级复核：文件查看器查找防抖 + 命中索引，56 处垂直滚动面全部接平滑滚轮（含 MarkdownView 内 JSON / 代码块），工具输出与回合 diff 分块虚拟化，文件查看器复制族统一重试与失败提示，会话流横幅去 UI 线程读盘，文件树/SCM/会话/面板列表整表 Reset，浮层 200 ms 退场与追加行渐入，字号守卫收口 | 已完成（2026-12-29 归档）：build 0/0；相关单测 74/74（字号守卫转绿）；`ui-surface` 探针 31/31（exit 0，含 `viewer-wheel` 中间帧）；`fold` 36/37（唯一红为既有 `thought.end.chase` 偶发，见该文 §13.5） |
+| `done/2026-12-29-motion-perceived-smoothness.md` | 体感动效：8 个按钮类补 ≤100 ms 按压反馈；会话流滚轮按 48 px/格、55 ms 时间常数插值，精度滚动/修饰键/内层滚动容器/关动效全部旁路 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`TranscriptAutoScrollTests` 6/6（含 2 条新增）；演示页 `todo/2026-12-29-motion-demos.html` 自检 8/8；其余项（乐观更新/弹簧跟随/overscan/边缘渐隐）已存在，Flip 不适用、浮层退出已由 `done/2026-12-29-component-perf-audit.md` 补上，见该文 §2 |
+| `done/2026-12-29-session-history-batched-load.md` | Session history 首屏慢：从「递归遍历整盘 + 每条 summary.json 重读解析」改为按文件 mtime 从新到旧分批异步加载（128 文件/批，首屏 3 页后收手，`Load More` 续读），`summary.json` 解析结果按路径 + mtime + size 缓存 | 已完成（2026-12-29 归档）：真实历史 1 501 文件 / 1.51 MB，首屏首批 128 条 / 57.9 ms（旧递归枚举单项 ~4 s），整盘补齐 101.9 ms，缓存热 0 次解析 / 31.7 ms；`SessionBatchedLoadTests` 5 例 + 原 `SessionDiscoveryTests` 5 例；端到端目视与滚到底自动续读记 BACKLOG §3 |
+| `done/2026-12-28-idle-perf-cpu-memory.md` | 按 12-28 内存日志做空闲态对账：`priv` 稳定在 440 MB 硬上限之上导致压缩回路每 45 s 一次（`compact`/`gc` 各 +80/h、`gcPause` +8.2 s/h、`cpuSec` +14 s/h）；改提交触发为「压缩后底座 + 10 MB」并 5 s 后判定收益，claim 看护改文件戳轮询，内存读数去重 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；定向单测 32/32（含 2 条新增）；压低触发线 A/B 同 102 s：`compact` 14→3、`gcPause` 704→222 ms、`privPeak` 282→281；生产 7 会话长序列复测与 `alloc` 剩余归因记 BACKLOG §2.23 |
+| `done/2026-12-28-coax-mail-inbox.md` | COAX 内置邮箱：MailKit 收信（多账户 / OAuth2 / UID 游标）、JSONC 账户与规则、确定顺序求值、Message-Id 去重与每分钟限流、命中后接 `AutomationService.SuperTurn` / 工作区 `RunAgentPrompt`；邮箱面板（账户 / 规则 / 队列 / 日志） | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`--filter FullyQualifiedName~Mail` 21/21；`probe.ps1 shot mainpanel -Full` 16/16（新增 `MP12/mail`：panel=Mail、rows=1/1、editor=True、draftFields=5），截图 `90-mainpanel-mail.png`；真实邮箱端到端与 AOT 运行时未验证，边界见该文 §10 |
+| `done/2026-12-28-superagent-independent-process.md` | Super Agent 模型层拆成独立 exe（`desktop/Coax.SuperAgent`）：stdio NDJSON 协议、懒启动、免重启重载；会话循环 / 工具 / 记忆 / TODO 留在桌面进程 | 已完成（2026-12-28 归档）：独立 build / publish 0 warning；`--selftest` 16/16；`build.ps1` 全量通过（`SUPERAGENT-MERGE added=4`，stage 125.5 MiB）；`probe.ps1 shot superagent` 24/24（SA2/lazy、SA8/reload 为新增）；Superagent 单测 256/256；边界见该文 §8 |
+| `done/2026-12-28-build-stage-split.md` | build.ps1 只发 stage、run.ps1 负责解锁最终目录并从 stage 复制（用户确认的预期分工） | 已完成（2026-12-28 归档）：build.ps1 不再触碰 artifacts\win-x64；实例运行中 `build.ps1 -Force` 后存活；`run.ps1` 的 STOPPED→STAGE-COPY→STARTED 全链路实测通过 |
+| `done/2026-12-28-scm-three-sections.md` | 源代码管理改三块可折叠区块（Changes / Repositories / Graph，按用户提供的 VS Code 截图）：Changes 保留现有列表 / 树与行能力；Repositories 扫描工作区 Git 仓库（单行：名称 / 分支 / ↑↓，点行切活动仓库）；Graph 从底部输出框升级为面板内第三块（展开才跑 git log；提交列表 = 圆点 + 标题 + 引用胶囊 + 作者，点行看摘要 / patch）；折叠 / 视图 / 排序写入 `WorkspaceLayout.Scm` | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `SourceControlSectionsTests` 4 例，SCM 定向 14/14；`probe.ps1 shot source-control -Full` 3/3（`scmSections headers=3`、`scmGraph collapsed/reopened`），截图 `69-scm-sections.png`；残余见 BACKLOG §2.25 |
 | `done/2026-12-28-code-hygiene-reaffirm.md` | 50-code-hygiene 逐条重申 + 第一批零引用成员清理：24 个成员 / 16 个文件 / 净 -143 行；@RelayCommand 与测试缝保留项逐条留证 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；受影响分组单测 359/359；每项删除都有 `git grep` 零引用证据；存量未覆盖：同名 helper 聚类、`COAX_*` 开关 ~180 个、SukiUI 去留（记 BACKLOG §2.24） |
 | `done/2026-12-28-agent-runs-stop-and-terminal-timeout.md` | Agent Runs 的 Stop 停不掉、终端 48 分钟不收尾：`Exited` 回调的无参 `WaitForExit()` 被 detached 孙进程继承的管道卡死；`Kill` 只做树杀，脱离父链的 daemon 杀不到，根进程已退出时仍报成功 | 已完成（2026-12-28 归档）：新增作业对象 `ProcessJob`（不设 kill-on-close）、2 s 有界排空、`wait_for_exit` 的 `MaxWaitMs` 截断（超时只交还控制权、不强杀）；`Coax.Spike agent-terminal` RESULT PASS（新增 3 条检查），定向回归 109/109，`build.ps1 -Dev -Fast` 0 warning / 0 error |
 | `done/2026-12-28-session-tab-busy-stale.md` | 回合已结束但左栏会话行仍显示 Running：会话行状态在 `OnTurnCompleted`（持回合槽）时被快照；槽释放后的 `OnTurnBusyChanged` 补刷 `UpdateSessionTab`，按真实 Busy 重写行状态 | 已完成（2026-12-28 归档）：新增 `SessionTabBusyRefreshTests` 2 例；相关回归 43/43；`probe.ps1 shot ask-user -Full` 8/8（`askUser.tab.idle status=Idle`），截图 80c 左栏 Idle |
@@ -195,4 +204,3 @@ Vue 面板与 ASP.NET 宿主在提交 `8947029` 移除，上述 10 篇仅作历�
 2. 新文档先放 `todo/`；代码落地并验收后移入 `done/`；目标代码删除或路线被取代后移入 `deprecated/`；长期未开工的 todo（超过一个迭代周期）按 2026-12-12 归档规则移入 `deprecated/` 并写明原因。
 3. 移动时同步更新本索引与 `BACKLOG.md` 的路径，并检查源码注释中的引用。
 4. 需要继续跟踪的项写入 `BACKLOG.md`，设计文档只保留结论与证据。
-

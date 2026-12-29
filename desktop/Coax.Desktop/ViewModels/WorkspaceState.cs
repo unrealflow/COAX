@@ -114,6 +114,15 @@ public sealed class WorkspaceState
     internal bool FileViewerWired;
     internal bool SourceControlWired;
 
+    /// <summary>
+    /// 布局清单里本工作区的源代码管理折叠 / 视图状态：面板懒加载，恢复时先放这里，
+    /// 首次接线再灌进 VM（不为了恢复布局把面板提前建出来）。
+    /// </summary>
+    internal ScmLayout? PendingScmLayout;
+
+    /// <summary>已构造的源代码管理面板（不触发懒加载）；布局保存只在它存在时读状态。</summary>
+    internal SourceControlViewModel? SourceControlIfConstructed => _sourceControl;
+
     // VPN / 自动化面板同样按首次访问构造：启动路径只建服务，不建面板视图模型。
     // 探针 / 后台工作区可以用 init 共享已有实例。
     private VpnPanelViewModel? _vpnPanel;
@@ -415,7 +424,7 @@ public sealed class WorkspaceState
     public int MentionSeq;
 
     // ── 历史列表（右栏页签之外的浮层） ──
-    public readonly ObservableCollection<SessionListItem> SessionList = [];
+    public readonly BulkObservableCollection<SessionListItem> SessionList = [];
     public string SessionFilter = "";
     public bool HasMoreSessions;
     public string? SessionCursor;
@@ -424,6 +433,16 @@ public sealed class WorkspaceState
     public readonly List<SessionListItem> SessionPage = [];
     /// <summary>历史列表回包的代次：慢回包只写自己这一代，不会覆盖后发起的刷新。</summary>
     public int SessionPageSeq;
+    /// <summary>在飞的分批读取：重新刷新 / 关闭面板时取消，旧批不再回填。</summary>
+    public CancellationTokenSource? SessionStreamCts;
+    /// <summary>后台是否还有更早的批没读（<see cref="HasMoreSessions"/> 的来源）。</summary>
+    public bool SessionStreamDone = true;
+    /// <summary>下一批读取起点：已发出的 summary.json 文件序号（Load More 从这里续读）。</summary>
+    public int SessionStreamFileOffset;
+    /// <summary>已揭示条数（UI 线程写、后台线程读：补齐首屏 N 页后后台收手）。</summary>
+    public int SessionRevealed;
+    /// <summary>分批加载的进度提示（空 = 不在加载）。</summary>
+    public string SessionLoadProgress = "";
     /// <summary>本工作区的置顶会话 id：持久化按 Cwd 分桶，切工作区不会把 A 的标记写到 B。</summary>
     public readonly HashSet<string> PinnedSessions = new(StringComparer.Ordinal);
 

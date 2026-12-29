@@ -276,30 +276,7 @@ public sealed class SuperagentStore
         string? agentSessionModel = null)
     {
         var trimmed = TrimTurnImages(TrimTurns(turns));
-        var array = new JsonArray();
-        foreach (var turn in trimmed)
-        {
-            var tools = new JsonArray();
-            foreach (var tool in turn.Tools)
-            {
-                tools.Add((JsonNode)new JsonObject
-                {
-                    ["name"] = tool.Name,
-                    ["output"] = Cap(tool.Output, SessionRuntime.MaxToolBodyChars),
-                });
-            }
-            array.Add((JsonNode)new JsonObject
-            {
-                ["prompt"] = Cap(turn.Prompt, SessionRuntime.MaxRowChars),
-                ["reply"] = Cap(turn.Reply, SessionRuntime.MaxRowChars),
-                ["tools"] = tools,
-                ["at"] = turn.At.ToString("O"),
-                ["auto"] = turn.Auto,
-                ["usage"] = WriteUsage(turn.Usage),
-                ["segments"] = WriteSegments(turn.Segments),
-                ["images"] = WriteImages(turn.Images),
-            });
-        }
+        var array = WriteTurns(trimmed);
         lock (Gate)
         {
             long rev = 0;
@@ -330,6 +307,134 @@ public sealed class SuperagentStore
         }
         // 落盘成功后清掉本快照不再引用的附图：只动 images 目录，回合正文按原有预算保留。
         Images.Prune(ReferencedImageFiles(trimmed));
+    }
+
+    /// <summary>回合数组的线上格式（session.json 与归档共用；调用方负责裁剪与上限）。</summary>
+    private static JsonArray WriteTurns(IReadOnlyList<SuperagentTurn> turns)
+    {
+        var array = new JsonArray();
+        foreach (var turn in turns)
+        {
+            var tools = new JsonArray();
+            foreach (var tool in turn.Tools)
+            {
+                tools.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = tool.Name,
+                    ["output"] = Cap(tool.Output, SessionRuntime.MaxToolBodyChars),
+                });
+            }
+            array.Add((JsonNode)new JsonObject
+            {
+                ["prompt"] = Cap(turn.Prompt, SessionRuntime.MaxRowChars),
+                ["reply"] = Cap(turn.Reply, SessionRuntime.MaxRowChars),
+                ["tools"] = tools,
+                ["at"] = turn.At.ToString("O"),
+                ["auto"] = turn.Auto,
+                ["usage"] = WriteUsage(turn.Usage),
+                ["segments"] = WriteSegments(turn.Segments),
+                ["images"] = WriteImages(turn.Images),
+            });
+        }
+        return array;
+    }
+
+    // ───────────────────────────── 历史对话归档 ─────────────────────────────
+
+    /// <summary>归档对话的检索条目：时间、首条用户消息、回合数与模型（列表只读文件头，不载入正文）。</summary>
+    public sealed record SuperagentConversationInfo(
+        string Id, DateTimeOffset ArchivedAt, string Title, int TurnCount, string? Model);
+
+    /// <summary>归档目录：每段旧对话一个 JSON，与当前 session.json 分开。</summary>
+    public string ConversationsRoot => Path.Combine(Root, "conversations");
+
+    /// <summary>
+    /// 归档一段对话（新会话 / 载入历史前调用）：回合、压缩摘要与模型写进 <c>conversations/&lt;id&gt;.json</c>。
+    /// 附图属于当前会话的侧车，归档后不再保持引用，因此归档只保留文字回合（正文 / 思考 / 工具摘要）。
+    /// 空对话不产生归档文件。
+    /// </summary>
+    public string? ArchiveConversation(IReadOnlyList<SuperagentTurn> turns,
+        IReadOnlyList<SuperagentCompaction>? compactions, string? model)
+    {
+        if (turns.Count == 0) return null;
+        var archivedAt = DateTimeOffset.UtcNow;
+        var id = archivedAt.ToLocalTime().ToString("yyyyMMdd-HHmmss") + "-" +
+                 Guid.NewGuid().ToString("N")[..8];
+        var plain = turns.Select(turn => turn.Images is null ? turn : turn with { Images = null }).ToList();
+        var root = new JsonObject
+        {
+            ["v"] = 1,
+            ["archivedAt"] = archivedAt.ToString("O"),
+            ["model"] = model,
+            ["turns"] = WriteTurns(plain),
+            ["compactions"] = WriteCompactions(compactions ?? []),
+        };
+        lock (Gate)
+        {
+            Directory.CreateDirectory(ConversationsRoot);
+            AtomicFile.WriteAllText(Path.Combine(ConversationsRoot, id + ".json"),
+                root.ToJsonString(WriteOptions));
+        }
+        return id;
+    }
+
+    /// <summary>列出归档对话（按归档时间倒序）；单个损坏文件跳过，不影响其余条目。</summary>
+    public IReadOnlyList<SuperagentConversationInfo> ListConversations()
+    {
+        if (!Directory.Exists(ConversationsRoot)) return [];
+        var list = new List<SuperagentConversationInfo>();
+        foreach (var path in Directory.EnumerateFiles(ConversationsRoot, "*.json"))
+        {
+            try
+            {
+                var root = JsonNode.Parse(File.ReadAllText(path, new UTF8Encoding(false))) as JsonObject;
+                if (root is null) continue;
+                var turns = ReadTurns(root["turns"] as JsonArray);
+                if (turns.Count == 0) continue;
+                var archivedAt = DateTimeOffset.TryParse(Str(root, "archivedAt"), out var when)
+                    ? when
+                    : File.GetLastWriteTimeUtc(path);
+                var title = turns.FirstOrDefault(turn => !turn.Auto && turn.Prompt.Length > 0)?.Prompt ?? "(empty)";
+                if (title.Length > 80) title = title[..80] + "…";
+                list.Add(new SuperagentConversationInfo(
+                    Path.GetFileNameWithoutExtension(path), archivedAt, title, turns.Count, Str(root, "model")));
+            }
+            catch (Exception)
+            {
+                // 损坏的归档从列表隐藏，文件保留待人工检查。
+            }
+        }
+        return list.OrderByDescending(item => item.ArchivedAt).ToList();
+    }
+
+    /// <summary>读取归档对话的回合与压缩摘要；id 越界 / 文件缺失 / 损坏返回 null。</summary>
+    public SuperagentSnapshot? LoadConversation(string id)
+    {
+        var path = ConversationPath(id);
+        if (path is null || !File.Exists(path)) return null;
+        try
+        {
+            var root = JsonNode.Parse(File.ReadAllText(path, new UTF8Encoding(false))) as JsonObject;
+            if (root is null) return null;
+            return new SuperagentSnapshot(ReadTurns(root["turns"] as JsonArray),
+                ReadCompactions(root["compactions"] as JsonArray), null);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>归档 id 只允许文件名（字母 / 数字 / 连字符），解析后的路径必须仍在归档目录内。</summary>
+    private string? ConversationPath(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        foreach (var ch in id)
+            if (!char.IsLetterOrDigit(ch) && ch != '-' && ch != '_') return null;
+        var full = Path.GetFullPath(Path.Combine(ConversationsRoot, id + ".json"));
+        var rootFull = Path.GetFullPath(ConversationsRoot).TrimEnd(Path.DirectorySeparatorChar) +
+                       Path.DirectorySeparatorChar;
+        return full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) ? full : null;
     }
 
     /// <summary>

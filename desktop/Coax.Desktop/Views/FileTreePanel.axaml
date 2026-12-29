@@ -44,7 +44,7 @@
       </ItemsControl.ItemTemplate>
     </ItemsControl>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
       <Panel>
         <ItemsControl x:Name="FtTree" ItemsSource="{Binding Rows}" IsVisible="{Binding Loaded}">
           <!-- 右键菜单挂在宿主上一次创建，菜单命令按 ContextRow 解析：
