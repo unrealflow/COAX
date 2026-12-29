@@ -146,7 +146,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             onUserMessage: _superAutoContinue.OnUserMessage,
 #if COAX_PROBE
             catalog: SuperagentProbeInjection.CatalogProvider,
-            clientFactory: SuperagentProbeInjection.ClientFactoryProvider,
+            transport: SuperagentProbeInjection.TransportProvider,
 #endif
             streamed: OnSuperStreamed);
         _superSession.ApplyCapability(_superCapability.Url, _superCapability.Token);

@@ -44,9 +44,13 @@ internal static class SuperagentProbeInjection
     /// <summary>注入的模型目录；非探针为 null，<see cref="SuperagentSession"/> 回落真实目录。</summary>
     public static Func<IReadOnlyList<SuperagentModel>>? CatalogProvider => Active && !Live ? () => [ProbeModel] : null;
 
-    /// <summary>注入的聊天客户端工厂；非探针为 null，回落 <see cref="SuperagentClientFactory"/>（独立进程）。</summary>
-    public static Func<SuperagentModel, SuperagentConversationContext, IChatClient>? ClientFactoryProvider =>
-        Active && !Live ? (_, _) => Client : null;
+    /// <summary>
+    /// 注入的回合传输：替身档把 <see cref="Client"/> 包成脚本化事件流（桌面投影取证，不拉子进程）；
+    /// 真实模型档 / 生产为 null，走 <see cref="SuperagentHostProcess"/>。
+    /// </summary>
+    public static Func<string, System.Text.Json.Nodes.JsonObject, CancellationToken,
+        IAsyncEnumerable<System.Text.Json.Nodes.JsonObject>>? TransportProvider =>
+        Active && !Live ? SuperagentProbeTurn.From((_, _) => Client) : null;
 
     public static SuperagentProbeChatClient Client => _client ??= new SuperagentProbeChatClient();
 

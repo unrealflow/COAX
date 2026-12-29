@@ -150,13 +150,9 @@ public partial class MainWindowViewModel
 
     /// <summary>探针：真实组合根装配出的 Super 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
     internal IReadOnlyList<string> ProbeSuperagentToolNames =>
-        _superTools is { } tools
-            ? tools.CreateTools()
-                .Where(t => t is Microsoft.Extensions.AI.AIFunction)
-                .Select(t => ((Microsoft.Extensions.AI.AIFunction)t).Name)
-                .Where(name => name.Length > 0)
-                .ToList()
-            : [];
+                _superTools is { } tools && _superCapability is { } capability
+            ? capability.BuildTools().Select(entry => entry.Name).Where(name => name.Length > 0).ToList()
+: [];
 
     /// <summary>探针：Super 会话登记的命令面（名称 + 参数名），用于核对 session.create 的 task 参数。</summary>
     internal IReadOnlyList<(string Name, IReadOnlyList<string> Params)> ProbeSuperagentCommands =>
