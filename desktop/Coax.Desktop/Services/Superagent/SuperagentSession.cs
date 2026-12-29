@@ -12,17 +12,13 @@ using Coax.Acp;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
-using Microsoft.Agents.AI;
-using Microsoft.Agents.AI.Compaction;
 using Microsoft.Extensions.AI;
-
-#pragma warning disable MAAI001 // MAF 1.29.0 上下文压缩仍标记 Experimental；AOT 与探针由发布链路验证。
 
 namespace Coax.Desktop.Services.Superagent;
 
 /// <summary>
-/// Super agent 的会话运行时（设计文档 §4.1）：一个 MAF <see cref="ChatClientAgent"/>、
-/// 自己的对话历史与行投影。B1 的窗口级 Chat 表面直接渲染 <see cref="Runtime"/> 的行集合。
+/// Super agent 的会话运行时（设计文档 §4.1）：会话循环在 <c>Coax.SuperAgent</c> 子进程里跑，
+/// 这里只负责会话历史 / 归档与事件流 → 会话流行的投影。窗口级 Chat 表面渲染 <see cref="Runtime"/> 的行集合。
 /// </summary>
 public sealed partial class SuperagentSession
 {
@@ -35,7 +31,11 @@ public sealed partial class SuperagentSession
     private readonly Action<string>? _log;
     private readonly Action? _onUserMessage;
     private readonly Func<IReadOnlyList<SuperagentModel>>? _catalog;
-    private readonly Func<SuperagentModel, SuperagentConversationContext, IChatClient>? _clientFactory;
+    /// <summary>
+    /// 回合传输：默认走独立进程的 <c>agent.turn</c> 流；单测注入脚本化事件流验证行投影与落盘，
+    /// 不走模型、不拉子进程。
+    /// </summary>
+    private readonly Func<string, JsonObject, CancellationToken, IAsyncEnumerable<JsonObject>>? _transport;
     private readonly Action? _streamed;
     /// <summary>请求会话身份：对标 Grok Build 的 x-grok-session-id / agent-id，跨重启稳定。</summary>
     private readonly SuperagentConversationContext _headers;
@@ -56,16 +56,10 @@ public sealed partial class SuperagentSession
     /// <summary>对话代次：「新会话」自增；在途回合收尾时据此丢弃上一段对话的落盘。</summary>
     private int _conversationEpoch;
 
-    private AIAgent? _agent;
-    private ChatClientAgentSession? _agentSession;
+    /// <summary>子进程交回的会话状态（不透明 JSON）：下一轮据此只送增量消息。</summary>
     private string? _agentSessionJson;
-    /// <summary>
-    /// 会话历史由 <see cref="ChatClientAgentSession"/> 持有：首轮 / 压缩后 / 换模型时用完整重放播种一次，
-    /// 之后每轮只送新消息。重复送整段历史会让 system 与正文每轮多一份，缓存前缀从第 0 个 token 失效。
-    /// </summary>
+    /// <summary>没有可复用的会话状态：下一轮整段播种（新对话 / 压缩后 / 换模型）。</summary>
     private bool _sessionNeedsSeed = true;
-    /// <summary>已经送进模型的环境快照；未变化时不再重复发送，避免每轮多出几十个未命中 token。</summary>
-    private string? _sentEnvironmentSnapshot;
     private SuperagentModel? _model;
     private string? _modelKey;
     private bool _missingCredentials;
@@ -101,10 +95,15 @@ public sealed partial class SuperagentSession
     private ContextUsage? _turnUsage;
     private ContextUsage? _turnPersistUsage;
 
+    /// <summary>能力通道坐标：每窗口一份，换窗口 / 重启后重新生成。</summary>
+    private string? _capabilityUrl;
+    private string? _capabilityToken;
+
     public SuperagentSession(SessionRuntime runtime, IUiDispatcher ui, ISuperagentToolHost toolHost,
         SuperagentTools tools, SuperagentStore store, Action? changed = null, Action<string>? log = null,
         Action? onUserMessage = null, Func<IReadOnlyList<SuperagentModel>>? catalog = null,
-        Func<SuperagentModel, SuperagentConversationContext, IChatClient>? clientFactory = null, Action? streamed = null)
+        Func<string, JsonObject, CancellationToken, IAsyncEnumerable<JsonObject>>? transport = null,
+        Action? streamed = null)
     {
         _runtime = runtime;
         _ui = ui;
@@ -119,8 +118,8 @@ public sealed partial class SuperagentSession
         _onUserMessage = onUserMessage;
         // 模型目录只用于装配与「能否发送」判定；单测注入空目录即可走「模型未配置」分支。
         _catalog = catalog;
-        // 单测注入替身客户端（阻塞到取消），覆盖发送 / 停止键取消，不触网。
-        _clientFactory = clientFactory;
+        // 单测注入回合传输：同一进程里跑真实会话循环（对本地假 HTTP 端点），覆盖发送 / 停止键取消。
+        _transport = transport;
         // 每个可见分片落行后通知宿主：视图据此走与普通会话相同的「跟随到底」节流。
         _streamed = streamed;
         RefreshModel();
@@ -136,7 +135,7 @@ public sealed partial class SuperagentSession
     public bool Available => _configured;
 
     /// <summary>独立进程可定位：显式注入客户端（探针 / 单测）或 <c>Coax.SuperAgent.exe</c> 存在。</summary>
-    private bool HostReady => _clientFactory is not null || SuperagentHostProcess.Available;
+    private bool HostReady => _transport is not null || SuperagentHostProcess.Available;
 
     private const string MissingHostText =
         "Super agent 必须通过独立进程运行：未找到 Coax.SuperAgent.exe（应用目录 / 开发产物 / COAX_SUPERAGENT_EXE）";
@@ -155,7 +154,7 @@ public sealed partial class SuperagentSession
 
     /// <summary>
     /// 重新读取 <c>superagent.model</c> 与模型目录，只更新「能否发送」与显示名；
-    /// 已装配的 agent 在下一轮由 <see cref="EnsureAgent"/> 按新的 Key 重建（选择下一轮生效）。
+    /// 会话状态按模型序列化：换模型后不还原旧状态，下一轮整段播种（选择下一轮生效）。
     /// </summary>
     public void RefreshModel()
     {
@@ -168,13 +167,112 @@ public sealed partial class SuperagentSession
         _configured = credentials && !_hostMissing;
         _model = model;
         _modelKey = null;
-        _agent = null;
-        // agent session 状态按模型 / provider 序列化：换模型后不得把旧状态交给新 agent。
-        // 换模型后清空会话历史，下一轮用 BuildMessages 重新播种。
-        _agentSession = null;
         _agentSessionJson = null;
         _sessionNeedsSeed = true;
-        _sentEnvironmentSnapshot = null;
+    }
+
+    /// <summary>能力通道坐标：窗口进入 Super 表面后注入；缺坐标时子进程会明确报「能力通道不可用」。</summary>
+    public void ApplyCapability(string url, string token)
+    {
+        _capabilityUrl = url;
+        _capabilityToken = token;
+    }
+
+    /// <summary>
+    /// 按目录选出模型并判定「能否发送」；子进程缺失与模型缺失分开报。
+    /// 只做可用性判定，不装配任何客户端（会话循环在子进程里）。
+    /// </summary>
+    private bool EnsureModel()
+    {
+        var settings = SuperagentPolicy.Read();
+        var model = FindModel(settings.ModelKey);
+        if (model is null || !model.HasCredentials)
+        {
+            _configured = false;
+            _missingCredentials = true;
+            _hostMissing = false;
+            _hostError = null;
+            _model = model;
+            _modelKey = null;
+            return false;
+        }
+        if (!HostReady)
+        {
+            // Super agent 只走独立进程：二进制缺失时明确不可用，不装配任何进程内客户端。
+            _configured = false;
+            _missingCredentials = false;
+            _hostMissing = true;
+            _hostError = MissingHostText;
+            _model = model;
+            _modelKey = null;
+            _log?.Invoke(MissingHostText);
+            return false;
+        }
+        _configured = true;
+        _missingCredentials = false;
+        _hostMissing = false;
+        _hostError = null;
+        if (!string.Equals(_modelKey, model.Key, StringComparison.Ordinal))
+        {
+            // 换模型：会话状态按模型序列化，不能把旧状态交给新模型。
+            _agentSessionJson = null;
+            _sessionNeedsSeed = true;
+        }
+        _model = model;
+        _modelKey = model.Key;
+        return true;
+    }
+
+    /// <summary>回合传输：默认是独立进程的 NDJSON 流；单测注入脚本化事件流。</summary>
+    private IAsyncEnumerable<JsonObject> TurnTransport(string op, JsonObject payload, CancellationToken ct) =>
+        _transport is { } transport
+            ? transport(op, payload, ct)
+            : SuperagentHostProcess.StreamAsync(op, payload, ct);
+
+    /// <summary>最近一次压缩摘要：作为系统消息进模型上下文（被压缩的回合仍留在会话流里）。</summary>
+    private string? LatestSummary() =>
+        _compactions.Count > 0 && !string.IsNullOrWhiteSpace(_compactions[^1].Summary)
+            ? _compactions[^1].Summary
+            : null;
+
+    /// <summary>交给子进程的历史回合：只取摘要边界之后的保留回合，附图按侧车引用回读字节。</summary>
+    private IReadOnlyList<SuperagentContextTurn> BuildContextTurns()
+    {
+        var boundary = _compactions.Count > 0 ? _compactions[^1].ToAt : DateTimeOffset.MinValue;
+        var turns = new List<SuperagentContextTurn>();
+        foreach (var turn in _turns)
+        {
+            if (turn.At <= boundary) continue;
+            turns.Add(new SuperagentContextTurn(
+                turn.Prompt,
+                turn.Reply,
+                LoadTurnImages(turn.Images),
+                turn.Tools.Select(tool => new SuperagentContextTool(tool.Name, tool.Output)).ToList()));
+        }
+        return turns;
+    }
+
+    /// <summary>子进程交回的分段（落盘 schema 同源）：刷新后按同一顺序回放思考 / 正文 / 工具。</summary>
+    private static List<SuperagentSegment> DecodeSegments(JsonNode? node)
+    {
+        var list = new List<SuperagentSegment>();
+        if (node is not JsonArray array) return list;
+        foreach (var item in array)
+        {
+            if (item is not JsonObject json) continue;
+            var kind = (string?)json["kind"] switch
+            {
+                "thought" => SuperagentSegmentKind.Thought,
+                "tool" => SuperagentSegmentKind.Tool,
+                _ => SuperagentSegmentKind.Assistant,
+            };
+            list.Add(new SuperagentSegment(kind,
+                (string?)json["text"] ?? "",
+                (string?)json["name"],
+                (string?)json["call"],
+                (bool?)json["failed"] == true));
+        }
+        return list;
     }
 
     public bool Busy => _runtime.Busy;
@@ -194,7 +292,8 @@ public sealed partial class SuperagentSession
     public string ModelName => _model?.DisplayName ?? "";
 
     /// <summary>
-    /// 用户发送一条消息：真实用户回合（落 UserRow），流式投影为助手 / 工具 / 系统行。
+    /// 用户发送一条消息：真实用户回合（落 UserRow）。回合循环在 <c>Coax.SuperAgent</c> 里跑，
+    /// 这里只把事件流投影成行并把结果写进归档。
     /// 返回是否真正开了一个回合（忙碌早退 / 模型不可用返回 false，自动继续轮据此回退额度）。
     /// </summary>
     public async Task<bool> SendAsync(string prompt, IReadOnlyList<ImageAttachment>? images = null,
@@ -223,32 +322,17 @@ public sealed partial class SuperagentSession
 
         var reply = new StringBuilder();
         var toolCalls = new List<SuperagentStoredTool>();
-        var toolNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        List<SuperagentSegment> segments = [];
         AssistantRow? assistant = null;
         ThoughtRow? thought = null;
         string? failure = null;
-        TranscriptRow? turnAnchor = null;
+        var cancelled = false;
         var requestSent = false;
-        var seededThisTurn = false;
-        List<SuperagentSendImage>? sendImages = null;
+        TranscriptRow? turnAnchor = null;
         List<SuperagentTurnImage>? storedImages = null;
+        string? agentSession = null;
 
-        // 按真实到达顺序记录思考 / 正文 / 工具段：刷新后按同一顺序回放，思考不丢。
-        var segments = new List<SuperagentSegment>();
-        var toolSegments = new Dictionary<string, int>(StringComparer.Ordinal);
-        void AppendSegment(SuperagentSegmentKind kind, string chunk)
-        {
-            if (string.IsNullOrEmpty(chunk)) return;
-            if (segments.Count > 0 && segments[^1].Kind == kind)
-            {
-                var last = segments[^1];
-                segments[^1] = last with { Text = Cap(last.Text + chunk, SessionRuntime.MaxRowChars) };
-                return;
-            }
-            segments.Add(new SuperagentSegment(kind, Cap(chunk, SessionRuntime.MaxRowChars)));
-        }
-
-        // 思考 / 正文 / 工具按模型返回顺序逐段成行：正文遇到工具调用即收口，
+        // 思考 / 正文 / 工具按子进程上报的顺序逐段成行：正文遇到工具调用即收口，
         // 工具结果之后的正文另起一条，避免整回合正文都写回第一条气泡。
         async Task CloseThoughtAsync()
         {
@@ -280,7 +364,7 @@ public sealed partial class SuperagentSession
         var modelUnavailable = false;
         try
         {
-            if (!EnsureAgent())
+            if (!EnsureModel())
             {
                 await AppendSystemAsync(_hostMissing
                     ? MissingHostText + "。用 build.ps1 编出独立进程后重试。"
@@ -290,15 +374,11 @@ public sealed partial class SuperagentSession
                 modelUnavailable = true;
                 return false;
             }
-            if (!await EnsureAgentSessionAsync())
-            {
-                await AppendSystemAsync("Super agent 会话状态初始化失败，请查看 Inspector 日志。");
-                modelUnavailable = true;
-                return false;
-            }
 
-            // 图片在会话就绪后才落侧车：模型没配置 / 会话初始化失败不产生孤儿文件。
-            (sendImages, storedImages) = PrepareImages(attachments);
+            // 图片在回合开始后才落侧车：模型没配置 / 回合没开起来不产生孤儿文件。
+            var prepared = PrepareImages(attachments);
+            var sendImages = prepared.Send;
+            storedImages = prepared.Stored;
 
             cts = new CancellationTokenSource();
             lock (_ctsGate) _cts = cts;
@@ -312,7 +392,6 @@ public sealed partial class SuperagentSession
                 _runtime.StatusText = "Super agent · " + ModelName;
                 _runtime.StatusState = "running";
                 // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
-                // 普通 ACP 会话同样保留上一回合用量；发一次消息就让输入栏环 / hover 面板归零是回归。
             });
             _changed?.Invoke();
             started = true;
@@ -329,63 +408,77 @@ public sealed partial class SuperagentSession
                     _runtime.Rows.Add(row);
                 });
 
-                var replay = await BuildMessagesAsync(prompt, sendImages).ConfigureAwait(true);
-                if (await ShouldCompactBeforeSendAsync(replay))
+                if (_transport is null)
                 {
-                    await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · Compacting context…");
-                    await CompactAsync(manual: false, ct, expectedEpoch: conversation);
-                    replay = await BuildMessagesAsync(prompt, sendImages).ConfigureAwait(true);
+                    // 协议 2：旧子进程没有会话循环。版本不匹配时明确报错，不静默退化成「没有工具」。
+                    var host = SuperagentHostProcess.Current;
+                    if (host is null || !host.Capabilities.Contains("agent.turn"))
+                    {
+                        var reason = "Coax.SuperAgent.exe 未提供 agent.turn（协议 " +
+                                     (host?.Protocol.ToString() ?? "?") + "）：用 build.ps1 重编独立进程";
+                        failure = reason;
+                        await AppendSystemAsync(reason);
+                        return true;
+                    }
                 }
-                // 会话已经有历史时只送新消息；整段重放会让 system 与正文每轮再复制一份，
-                // 请求前缀每次从第 0 个 token 变化，cache 只能整段重建。
-                seededThisTurn = _sessionNeedsSeed;
-                var requestMessages = _sessionNeedsSeed
-                    ? replay
-                    : await BuildDeltaMessagesAsync(prompt, sendImages).ConfigureAwait(true);
-                requestSent = true;
-                // 回合边界：配合客户端的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
+                var environment = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
+                // 回合边界：配合子进程的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
                 _headers.BeginTurn(_turns.Count + 1);
-                var header = _headers.Snapshot();
-                _log?.Invoke($"Super agent 回合开始：{(seededThisTurn ? "整段播种" : "增量发送")}，" +
-                             $"历史回合={_turns.Count}，session={header.SessionId} turn={header.TurnIndex}");
-                // 推理强度随运行时镜像：下拉切换后下一轮生效；启动时由 agents.json 的
-                // superagent.reasoningEffort 恢复，普通 ACP 会话不受影响。
-                var runOptions = SuperagentReasoningEfforts.CreateRunOptions(
-                    _runtime.EffortId, _model?.MaxOutputTokens);
-                await foreach (var update in _agent!.RunStreamingAsync(requestMessages, _agentSession, runOptions, ct).ConfigureAwait(false))
+                _log?.Invoke($"Super agent 回合开始：历史回合={_turns.Count}，session={_headers.Snapshot().SessionId}");
+                var request = new SuperagentTurnRequest(
+                    Guid.NewGuid().ToString("N"),
+                    _model!,
+                    _modelKey,
+                    _headers.Snapshot(),
+                    ConversationReset: _agentSessionJson is null,
+                    System: "",
+                    Summary: LatestSummary(),
+                    Turns: BuildContextTurns(),
+                    Environment: environment,
+                    Prompt: prompt,
+                    Images: sendImages ?? [],
+                    AgentSessionJson: _agentSessionJson,
+                    EffortId: _runtime.EffortId,
+                    MaxOutputTokens: _model?.MaxOutputTokens,
+                    CapabilityUrl: _capabilityUrl,
+                    CapabilityToken: _capabilityToken);
+                requestSent = true;
+                var payload = SuperagentTurnWire.EncodeRequest(request);
+                await foreach (var frame in TurnTransport("agent.turn", payload, ct).ConfigureAwait(false))
                 {
                     if (ct.IsCancellationRequested) break;
-                    foreach (var content in update.Contents)
+                    switch ((string?)frame["ev"])
                     {
-                        switch (content)
+                        case "delta":
                         {
-                            case TextReasoningContent reasoning
-                                when !string.IsNullOrEmpty(reasoning.Text):
+                            var text = (string?)frame["text"] ?? "";
+                            if (text.Length == 0) break;
+                            if ((string?)frame["kind"] == "thought")
+                            {
                                 // 思考块自成一段：后面的正文 / 工具从新行开始。
-                                AppendSegment(SuperagentSegmentKind.Thought, reasoning.Text);
                                 await CloseAssistantAsync();
                                 await _ui.InvokeAsync(() =>
                                 {
                                     if (thought is not { } row)
                                     {
                                         // 首个非空分片才建行；纯空白分片不制造空行。
-                                        if (string.IsNullOrWhiteSpace(reasoning.Text)) return;
-                                        row = new ThoughtRow(reasoning.Text);
+                                        if (string.IsNullOrWhiteSpace(text)) return;
+                                        row = new ThoughtRow(text);
                                         thought = row;
                                         _runtime.ThoughtRow = row;
                                         _runtime.Rows.Add(row);
                                     }
                                     else
                                     {
-                                        row.AppendStreaming(reasoning.Text);
+                                        row.AppendStreaming(text);
                                         row.FlushStreaming();
                                     }
                                     _streamed?.Invoke();
                                 });
-                                break;
-                            case TextContent text when !string.IsNullOrEmpty(text.Text):
-                                reply.Append(text.Text);
-                                AppendSegment(SuperagentSegmentKind.Assistant, text.Text);
+                            }
+                            else
+                            {
+                                reply.Append(text);
                                 await CloseThoughtAsync();
                                 await _ui.InvokeAsync(() =>
                                 {
@@ -395,48 +488,58 @@ public sealed partial class SuperagentSession
                                         assistant = row;
                                         _runtime.Rows.Add(row);
                                     }
-                                    row.AppendStreaming(text.Text);
+                                    row.AppendStreaming(text);
                                     row.FlushStreaming();
                                     _streamed?.Invoke();
                                 });
-                                break;
-                            case FunctionCallContent call:
-                                toolNames[call.CallId] = call.Name;
-                                toolSegments[call.CallId] = segments.Count;
-                                segments.Add(new SuperagentSegment(
-                                    SuperagentSegmentKind.Tool, string.Empty, call.Name, call.CallId));
-                                await CloseThoughtAsync();
-                                await CloseAssistantAsync();
-                                await _ui.InvokeAsync(() => AddToolRow(call));
-                                break;
-                            case FunctionResultContent result:
-                                var output = ResultText(result.Result);
-                                toolCalls.Add(new SuperagentStoredTool(
-                                    toolNames.GetValueOrDefault(result.CallId, "tool"),
-                                    Cap(output, SessionRuntime.MaxToolBodyChars)));
-                                if (toolSegments.TryGetValue(result.CallId, out var segmentIndex) &&
-                                    segmentIndex < segments.Count)
-                                {
-                                    segments[segmentIndex] = segments[segmentIndex] with
-                                    {
-                                        Text = Cap(output, SessionRuntime.MaxToolBodyChars),
-                                        Failed = result.Exception is not null,
-                                    };
-                                }
-                                await _ui.InvokeAsync(() => CompleteToolRow(result.CallId, output,
-                                    result.Exception is not null));
-                                break;
-                            case UsageContent { Details: { } details }:
-                                CaptureUsage(details);
-                                break;
+                            }
+                            break;
                         }
+                        case "tool.call":
+                        {
+                            var callId = (string?)frame["call"] ?? "";
+                            var name = (string?)frame["name"] ?? "tool";
+                            await CloseThoughtAsync();
+                            await CloseAssistantAsync();
+                            await _ui.InvokeAsync(() => AddToolRow(callId, name, frame["args"] as JsonObject));
+                            break;
+                        }
+                        case "tool.result":
+                        {
+                            var callId = (string?)frame["call"] ?? "";
+                            var name = (string?)frame["name"] ?? "tool";
+                            var output = (string?)frame["output"] ?? "";
+                            var failed = (bool?)frame["failed"] == true;
+                            toolCalls.Add(new SuperagentStoredTool(name, Cap(output, SessionRuntime.MaxToolBodyChars)));
+                            await _ui.InvokeAsync(() => CompleteToolRow(callId, output, failed));
+                            break;
+                        }
+                        case "usage":
+                            if (SuperagentTurnWire.DecodeUsage(frame) is { } usage) CaptureUsage(usage);
+                            break;
+                        case "status":
+                            if ((string?)frame["text"] is { Length: > 0 } status)
+                                await _ui.InvokeAsync(() => _runtime.StatusText = "Super agent · " + status);
+                            break;
+                        case "turn.end":
+                        {
+                            if ((string?)frame["failure"] is { Length: > 0 } text) failure = text;
+                            cancelled = (bool?)frame["cancelled"] == true;
+                            if ((string?)frame["agentSession"] is { Length: > 0 } session) agentSession = session;
+                            segments = DecodeSegments(frame["segments"]);
+                            if ((string?)frame["reply"] is { Length: > 0 } full && reply.Length == 0)
+                                reply.Append(full);
+                            break;
+                        }
+                        case "log":
+                            _log?.Invoke((string?)frame["message"] ?? "");
+                            break;
+                        case "error":
+                            failure = (string?)frame["message"] ?? "回合失败";
+                            break;
                     }
                 }
-
-                if (ct.IsCancellationRequested)
-                {
-                    await AppendSystemAsync("已取消当前回合");
-                }
+                if (cancelled) await AppendSystemAsync("已取消当前回合");
             }
             catch (OperationCanceledException)
             {
@@ -456,20 +559,16 @@ public sealed partial class SuperagentSession
             {
                 if (started)
                 {
-                    // 请求已交给会话（MAF 会把输入消息并入历史）：下一轮起只送新消息。
-                    if (requestSent && _agentSession is not null &&
+                    // 子进程交回的会话状态是下一轮的增量依据：整段播种只发生在新对话 / 换模型后。
+                    if (requestSent && agentSession is { Length: > 0 } &&
                         conversation == Volatile.Read(ref _conversationEpoch))
-                    {
-                        if (seededThisTurn) _sentEnvironmentSnapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
-                        _sessionNeedsSeed = false;
-                    }
+                        _agentSessionJson = agentSession;
                     // 回合结束（完成 / 取消 / 异常）都要收口当前思考与正文段。
                     await CloseThoughtAsync();
                     await CloseAssistantAsync();
                 }
                 await _ui.InvokeAsync(() =>
                 {
-                    // 释放自己那一代回合槽；与状态切换在同一 UI 回调内完成。
                     _runtime.EndTurn(slotToken);
                     if (!started)
                     {
@@ -513,7 +612,8 @@ public sealed partial class SuperagentSession
                     // 用户在回合收尾前点了「新会话」：上一段对话的回合不再写进新对话。
                     if (conversation == Volatile.Read(ref _conversationEpoch))
                     {
-                        RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments, conversation, turnAnchor, storedImages);
+                        RecordTurn(prompt, reply.ToString(), toolCalls, autoContinue, turnUsage, segments,
+                            conversation, turnAnchor, storedImages);
                         ScheduleBackgroundCompaction(conversation);
                     }
                     LastTurnEndedAt = DateTimeOffset.UtcNow;
@@ -604,10 +704,8 @@ public sealed partial class SuperagentSession
         _turns.Clear();
         _compactions.Clear();
         _turnAnchors.Clear();
-        _agentSession = null;
         _agentSessionJson = null;
         _sessionNeedsSeed = true;
-        _sentEnvironmentSnapshot = null;
         LastUserText = null;
         // 新对话要换上游会话身份；agent 身份保持不变。
         _headers.NewConversation();
@@ -692,175 +790,27 @@ public sealed partial class SuperagentSession
     }
 
     /// <summary>按 <c>superagent.model</c> 装配 agent；模型变化在下一轮生效。</summary>
-    private bool EnsureAgent()
-    {
-        var settings = SuperagentPolicy.Read();
-        var model = FindModel(settings.ModelKey);
-        if (model is null || !model.HasCredentials)
-        {
-            _configured = false;
-            _missingCredentials = true;
-            _hostMissing = false;
-            _hostError = null;
-            _agent = null;
-            _model = model;
-            _modelKey = null;
-            return false;
-        }
-        if (!HostReady)
-        {
-            // Super agent 只走独立进程：二进制缺失时明确不可用，不装配任何进程内客户端。
-            _configured = false;
-            _missingCredentials = false;
-            _hostMissing = true;
-            _hostError = MissingHostText;
-            _agent = null;
-            _model = model;
-            _modelKey = null;
-            _log?.Invoke(MissingHostText);
-            return false;
-        }
-        _configured = true;
-        _missingCredentials = false;
-        _hostMissing = false;
-        _hostError = null;
-        if (_agent is not null && string.Equals(_modelKey, model.Key, StringComparison.Ordinal)) return true;
-
-        _model = model;
-        _modelKey = model.Key;
-        IChatClient client;
-        try
-        {
-            client = _clientFactory is { } factory
-                ? factory(model!, _headers)
-                : SuperagentClientFactory.CreateIChatClient(model!, _log, _headers);
-        }
-        catch (SuperagentHostException ex) when (ex.Kind == SuperagentHostFailureKind.ExeMissing)
-        {
-            // 定位成功后被删 / 替换失败的竞态：按不可用处理，保留可读原因。
-            _configured = false;
-            _hostMissing = true;
-            _hostError = ex.Message;
-            _agent = null;
-            _modelKey = null;
-            _log?.Invoke(ex.Message);
-            return false;
-        }
-        _agent = SuperagentClientFactory.CreateAgent(model!, new ChatClientAgentOptions
-        {
-            Id = "coax-superagent",
-            Name = "Super agent",
-            ChatOptions = new ChatOptions { Tools = _tools.CreateTools().ToList() },
-        }, client);
-        return true;
-    }
 
     /// <summary>恢复或新建 MAF agent session：跨回合复用，持久化时序列化。</summary>
-    private async Task<bool> EnsureAgentSessionAsync()
-    {
-        if (_agent is null) return false;
-        if (_agentSession is not null) return true;
-        if (!string.IsNullOrWhiteSpace(_agentSessionJson))
-        {
-            try
-            {
-                using var document = JsonDocument.Parse(_agentSessionJson);
-                if (await _agent.DeserializeSessionAsync(document.RootElement.Clone()) is ChatClientAgentSession restored)
-                {
-                    _agentSession = restored;
-                    return true;
-                }
-            }
-            catch (Exception ex)
-            {
-                _log?.Invoke("Super agent 会话状态恢复失败（按新会话继续）：" + ex.Message);
-            }
-        }
-        _agentSession = await _agent.CreateSessionAsync() as ChatClientAgentSession;
-        return _agentSession is not null;
-    }
 
     /// <summary>
     /// 模型上下文：基础 system → 最新摘要 system → 摘要边界之后的回合 → 本轮输入。
     /// 被压缩的回合仍留在 <c>_turns</c> 供会话流回放，只有摘要进入模型。
     /// </summary>
-    private async Task<List<ChatMessage>> BuildMessagesAsync(string? currentPrompt = null,
-        IReadOnlyList<SuperagentSendImage>? currentImages = null)
-    {
-        var messages = new List<ChatMessage>(_turns.Count * 2 + 3)
-        {
-            new(ChatRole.System, BuildSystemPrompt()),
-        };
-        var boundary = DateTimeOffset.MinValue;
-        if (_compactions.Count > 0)
-        {
-            var latest = _compactions[^1];
-            boundary = latest.ToAt;
-            if (!string.IsNullOrWhiteSpace(latest.Summary))
-                messages.Add(new ChatMessage(ChatRole.System, "【上下文摘要】\n" + latest.Summary));
-        }
-        foreach (var turn in _turns)
-        {
-            if (turn.At <= boundary) continue;
-            // 纯图回合的 prompt 为空：只要还留着图，就必须保留这条 user 消息，否则引用会断。
-            var turnImages = LoadTurnImages(turn.Images);
-            if (turn.Prompt.Length > 0 || turnImages.Count > 0)
-                messages.Add(BuildUserMessage(turn.Prompt, turnImages));
-            if (turn.Reply.Length > 0) messages.Add(new ChatMessage(ChatRole.Assistant, turn.Reply));
-        }
-        var currentText = string.IsNullOrWhiteSpace(currentPrompt)
-            ? ""
-            : AppendEnvironment(currentPrompt, await BuildEnvironmentSnapshotAsync().ConfigureAwait(true));
-        if (currentText.Length > 0 || currentImages is { Count: > 0 })
-            messages.Add(BuildUserMessage(currentText, currentImages));
-        return messages;
-    }
 
     /// <summary>
     /// 追加型回合只送新消息。环境快照只在变化时附带：未变化时重复发送会让每轮多出几十个
     /// 未命中 token，长期会话的 Cache 命中率被这部分拖低。
     /// </summary>
-    private async Task<List<ChatMessage>> BuildDeltaMessagesAsync(string prompt,
-        IReadOnlyList<SuperagentSendImage>? images = null)
-    {
-        var snapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
-        var text = prompt;
-        if (!string.IsNullOrWhiteSpace(snapshot) &&
-            !string.Equals(snapshot, _sentEnvironmentSnapshot, StringComparison.Ordinal))
-        {
-            _sentEnvironmentSnapshot = snapshot;
-            text = AppendEnvironment(prompt, snapshot);
-        }
-        return [BuildUserMessage(text, images)];
-    }
 
     /// <summary>用户消息：正文 + 每张图一个 <see cref="DataContent"/>（Anthropic 适配器映射成 image 块）。</summary>
-    private static ChatMessage BuildUserMessage(string text, IReadOnlyList<SuperagentSendImage>? images)
-    {
-        if (images is not { Count: > 0 }) return new ChatMessage(ChatRole.User, text);
-        var contents = new List<AIContent>(images.Count + 1);
-        if (!string.IsNullOrEmpty(text)) contents.Add(new TextContent(text));
-        foreach (var image in images)
-        {
-            contents.Add(new DataContent(image.Data, image.MimeType)
-            {
-                // 压缩门槛按像素估算图片 token；MAF 的分组估算只数文本，这里带上原始尺寸。
-                AdditionalProperties = new AdditionalPropertiesDictionary
-                {
-                    ["pixelWidth"] = image.Width,
-                    ["pixelHeight"] = image.Height,
-                },
-            });
-        }
-        return new ChatMessage(ChatRole.User, contents);
-    }
 
     /// <summary>发送前把 composer 附件转成请求字节与落盘引用；坏 base64 / 非图片媒体类型跳过并记日志。</summary>
-    private (List<SuperagentSendImage>? Send, List<SuperagentTurnImage>? Stored) PrepareImages(
+    private (List<SuperagentBlob>? Send, List<SuperagentTurnImage>? Stored) PrepareImages(
         IReadOnlyList<ImageAttachment>? images)
     {
         if (images is not { Count: > 0 }) return (null, null);
-        var send = new List<SuperagentSendImage>(images.Count);
+        var send = new List<SuperagentBlob>(images.Count);
         var stored = new List<SuperagentTurnImage>(images.Count);
         foreach (var image in images)
         {
@@ -879,7 +829,7 @@ public sealed partial class SuperagentSession
             // 缩图后的字节统一是 JPEG（ImageSendPolicy 输出），媒体类型必须跟实际字节一致。
             var mime = image.Scaled ? "image/jpeg" : image.MimeType;
             if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
-            send.Add(new SuperagentSendImage(bytes, mime, image.PixelWidth, image.PixelHeight));
+            send.Add(new SuperagentBlob(bytes, mime, image.PixelWidth, image.PixelHeight));
             stored.Add(_store.Images.Save(bytes, mime, image.PixelWidth, image.PixelHeight));
         }
         return (send.Count > 0 ? send : null, stored.Count > 0 ? stored : null);
@@ -914,76 +864,21 @@ public sealed partial class SuperagentSession
     }
 
     /// <summary>重放历史回合：按引用回读侧车字节；文件缺失的图跳过（回合正文照常重放）。</summary>
-    private List<SuperagentSendImage> LoadTurnImages(IReadOnlyList<SuperagentTurnImage>? images)
+    private List<SuperagentBlob> LoadTurnImages(IReadOnlyList<SuperagentTurnImage>? images)
     {
         if (images is not { Count: > 0 }) return [];
-        var list = new List<SuperagentSendImage>(images.Count);
+        var list = new List<SuperagentBlob>(images.Count);
         foreach (var image in images)
         {
             if (_store.Images.Read(image) is not { Length: > 0 } bytes) continue;
-            list.Add(new SuperagentSendImage(bytes, image.MimeType, image.Width, image.Height));
+            list.Add(new SuperagentBlob(bytes, image.MimeType, image.Width, image.Height));
         }
         return list;
     }
 
     /// <summary>图片 token 估算：Anthropic 的经验值 ≈ 像素 / 750；没有尺寸时按字节兜底。</summary>
-    private static long EstimateImageTokens(IEnumerable<ChatMessage> messages)
-    {
-        long total = 0;
-        foreach (var message in messages)
-        {
-            foreach (var content in message.Contents)
-            {
-                if (content is not DataContent data || !data.HasTopLevelMediaType("image")) continue;
-                total += EstimateImageTokens(data);
-            }
-        }
-        return total;
-    }
 
-    private static long EstimateImageTokens(DataContent data)
-    {
-        if (data.AdditionalProperties is { } props &&
-            props.TryGetValue<int>("pixelWidth", out var width) &&
-            props.TryGetValue<int>("pixelHeight", out var height) && width > 0 && height > 0)
-            return Math.Max(1, (long)width * height / 750);
-        return Math.Max(1, data.Data.Length / 1500L);
-    }
 
-    private static string AppendEnvironment(string prompt, string snapshot) =>
-        string.IsNullOrWhiteSpace(snapshot) ? prompt : prompt + "\n\n【环境快照】\n" + snapshot;
-
-    /// <summary>
-    /// 系统提示：身份 + 全局 AGENT.md（最高优先级）+ 工具契约指针。
-    /// 行为规则全部放 <c>~/.chatacp/AGENT.md</c>，代码只留身份与优先级，增删规则不用改代码。
-    /// </summary>
-    private string BuildSystemPrompt()
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine("你是 Coax 桌面端的 Super agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
-        // 全局行为约定：优先级高于内置提示；system 只在播种时发送，改动在新会话或换模型后生效。
-        var instructions = SuperagentInstructions.Load(_log);
-        if (instructions.Length > 0)
-        {
-            builder.AppendLine();
-            builder.AppendLine("【最高优先级 · 全局 AGENT.md】");
-            builder.AppendLine("以下是本会话的行为规则，优先级高于本提示的其余任何内容；发生冲突时一律按它执行。");
-            builder.AppendLine(instructions);
-        }
-        builder.AppendLine();
-        builder.AppendLine("【图片】");
-        builder.AppendLine("- read_file 可读任意路径的文件；图片会作为图像内容返回（长边缩到 1568），直接看图判断，不要凭文件名猜内容。");
-        builder.AppendLine("- 工作区内的图片路径可以写进 TODO 的正文 / 验收，后续会话按路径回看。");
-        builder.AppendLine("- 临时目录（%TEMP% 等）的图片只在本回合读取内容；不要把临时路径写进 TODO（会被清理），" +
-                           "需要留证时把结论或图片复制到工作区后再引用。");
-        builder.AppendLine();
-        builder.AppendLine("【工具契约】");
-        builder.AppendLine("工具清单、参数与错误码以框架下发的各工具说明为准；本提示不重复工具规则。" +
-                           (instructions.Length > 0
-                               ? ""
-                               : "AGENT.md 缺失时按默认行为：先结论后背景；失败如实说明；高风险操作走 coax_do 并等待用户授权。"));
-        return builder.ToString();
-    }
 
     /// <summary>实时环境快照：工作区清单与搜索可用性。只进本轮用户消息，不进 system。后台线程调用时异步封送到 UI 线程。</summary>
     private async Task<string> BuildEnvironmentSnapshotAsync()
@@ -1036,18 +931,15 @@ public sealed partial class SuperagentSession
     /// 成本口径累加到本回合与会话累计；上下文口径只记最后一次调用的 prompt。
     /// Anthropic 的 <c>input_tokens</c> 不含缓存读写，prompt 取三者之和。
     /// </summary>
-    private void CaptureUsage(UsageDetails details)
+    private void CaptureUsage(SuperagentCallUsage details)
     {
         // 未上报（null）与显式 0 必须区分：缓存字段未上报时面板显示 –，0 显示 0.0%。
-        var input = details.InputTokenCount ?? 0;
-        var cached = details.CachedInputTokenCount;
-        var creation = CountOfNullable(details, "cache_creation_input_tokens");
-        var output = details.OutputTokenCount ?? 0;
-        var apiMs = CountOf(details, "api_duration_ms");
-        var prompt = input + (cached ?? 0) + (creation ?? 0);
-        var model = string.IsNullOrWhiteSpace(_model?.DisplayName)
-            ? _model?.ModelId ?? "Super agent"
-            : _model!.DisplayName;
+        var cached = details.Cached;
+        var creation = details.CacheCreation;
+        var output = details.Output;
+        var apiMs = details.ApiMs;
+        var prompt = details.Prompt;
+        var model = string.IsNullOrWhiteSpace(details.Model) ? "Super agent" : details.Model;
 
         lock (_usageGate)
         {
@@ -1124,12 +1016,7 @@ public sealed partial class SuperagentSession
         ResetTurnUsage();
         for (var i = 0; i < calls; i++)
         {
-            CaptureUsage(new UsageDetails
-            {
-                InputTokenCount = prompt,
-                OutputTokenCount = output,
-                TotalTokenCount = prompt + output,
-            });
+            CaptureUsage(new SuperagentCallUsage("Probe", prompt, output, prompt, null, null, 0));
         }
     }
 
@@ -1167,11 +1054,7 @@ public sealed partial class SuperagentSession
     /// <summary>未上报保持 null；任一次上报（含 0）后按真实值累加。</summary>
     private static long? Sum(long? sum, long? value) => value is null ? sum : (sum ?? 0) + value;
 
-    private static long CountOf(UsageDetails details, string key) =>
-        CountOfNullable(details, key) ?? 0;
 
-    private static long? CountOfNullable(UsageDetails details, string key) =>
-        details.AdditionalCounts is { } counts && counts.TryGetValue(key, out var value) ? value : null;
 
     /// <summary>按模型累计（Super 会话目前单模型；模型切换后按名分桶，与会话累计同源）。</summary>
     private sealed class SuperagentModelUsage
@@ -1184,22 +1067,19 @@ public sealed partial class SuperagentSession
         public int Calls { get; set; }
     }
 
-    private void AddToolRow(FunctionCallContent call)
+    /// <summary>工具行：子进程上报的调用输入是原样 JSON（能力通道的 arguments），只做展示截断。</summary>
+    private void AddToolRow(string callId, string name, JsonObject? arguments)
     {
-        var row = new ToolRow(call.CallId, call.Name, "other", call.Name)
+        var row = new ToolRow(callId, name, "other", name)
         {
             Status = "in_progress",
         };
-        if (call.Arguments is { Count: > 0 } arguments)
+        if (arguments is { Count: > 0 })
         {
-            var input = new JsonObject();
-            foreach (var (key, value) in arguments)
-            {
-                if (ToJsonNode(value) is { } node) input[key] = node;
-            }
-            row.Sections.Add(new ToolSection("输入", "input", Cap(input.ToDisplayJson(), SessionRuntime.MaxToolBodyChars)));
+            row.Sections.Add(new ToolSection("输入", "input",
+                Cap(arguments.ToDisplayJson(), SessionRuntime.MaxToolBodyChars)));
         }
-        _runtime.ToolRows[call.CallId] = row;
+        _runtime.ToolRows[callId] = row;
         _runtime.Rows.Add(row);
     }
 
@@ -1225,7 +1105,6 @@ public sealed partial class SuperagentSession
         _agentSessionJson = sameModel ? snapshot.AgentSessionJson : null;
         // 有可恢复的会话历史时只送新消息；没有则首轮整段播种。
         _sessionNeedsSeed = string.IsNullOrWhiteSpace(_agentSessionJson);
-        _sentEnvironmentSnapshot = null;
         if (!string.IsNullOrWhiteSpace(_agentSessionJson))
             _log?.Invoke($"Super agent 会话已恢复：{snapshot.Turns.Count} 个回合，后续回合只发送增量消息");
         if (!sameModel && !string.IsNullOrWhiteSpace(snapshot.AgentSessionJson))
@@ -1415,18 +1294,11 @@ public sealed partial class SuperagentSession
 
         var snapshot = _turns.ToList();
         var compactions = _compactions.ToList();
-        var agentRef = _agent;
-        var sessionRef = _agentSession;
+        var agentSessionJson = _agentSessionJson;
         var modelKey = _modelKey;
         var epoch = Interlocked.Increment(ref _saveEpoch);
         EnqueuePersist("历史写盘失败", async () =>
         {
-            string? agentSessionJson = null;
-            if (agentRef is not null && sessionRef is not null)
-            {
-                try { agentSessionJson = (await agentRef.SerializeSessionAsync(sessionRef)).GetRawText(); }
-                catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
-            }
             lock (_saveGate)
             {
                 // 只落最新一代快照：连续回合的旧快照晚到时不覆盖新回合。
@@ -1442,13 +1314,6 @@ public sealed partial class SuperagentSession
     /// <summary>保留最近 2 个用户回合原文；更早的回合进入摘要。</summary>
     private const int CompactionKeepTurns = 2;
 
-    /// <summary>摘要上限（字符）；超长截断并写日志。</summary>
-    private const int MaxSummaryChars = 4000;
-
-    private const string SummarizationPrompt =
-        "你是 Coax Super agent 的上下文压缩器。请把下面的早期对话压缩成一段中文摘要，固定四段：\n" +
-        "1. 任务与目标\n2. 关键决定\n3. 工具与结果\n4. 未完成与风险\n" +
-        "只保留后续回合继续工作必需的事实，不要寒暄，不要编造。";
 
     /// <summary>输入预算 = 上下文窗口 − 最大输出；窗口缺失回落 ChatACP 缺省值。</summary>
     private int InputBudget()
@@ -1509,62 +1374,7 @@ public sealed partial class SuperagentSession
         }
     }
 
-    private static int EstimateTokens(IEnumerable<ChatMessage> messages) =>
-        BuildIndex(messages.ToList()).IncludedTokenCount;
-
-    /// <summary>
-    /// 手工构造消息分组（MAF 1.29.0 的 <c>Create*</c> 工厂是 internal）：system / 用户回合 / 助手文本 /
-    /// 工具组，token 数按 UTF-8 字节 / 4 估算。
-    /// </summary>
-    private static CompactionMessageIndex BuildIndex(IReadOnlyList<ChatMessage> messages)
-    {
-        var index = new CompactionMessageIndex(new List<CompactionMessageGroup>());
-        var turn = 0;
-        foreach (var message in messages)
-        {
-            CompactionGroupKind kind;
-            int? turnIndex;
-            if (message.Role == ChatRole.System)
-            {
-                kind = CompactionGroupKind.System;
-                turnIndex = null;
-            }
-            else if (message.Role == ChatRole.User)
-            {
-                turn++;
-                kind = CompactionGroupKind.User;
-                turnIndex = turn;
-            }
-            else
-            {
-                kind = message.Contents.Any(content => content is FunctionCallContent)
-                    ? CompactionGroupKind.ToolCall
-                    : CompactionGroupKind.AssistantText;
-                turnIndex = turn;
-            }
-            index.AddGroup(kind, [message], turnIndex);
-        }
-        return index;
-    }
-
-    /// <summary>发送前估算 ≥90% 输入预算时同步压缩一次。</summary>
-    private Task<bool> ShouldCompactBeforeSendAsync(List<ChatMessage> replay)
-    {
-        if (_turns.Count < 3 || !CompactionAllowed()) return Task.FromResult(false);
-        // 会话已有历史时，实际上下文 = 上一次调用的 prompt + 本轮新增消息；
-        // 整段重放只用于播种，拿它估算会漏掉工具轨迹。
-        long context;
-        lock (_usageGate) context = _lastPromptTokens;
-        if (context > 0 && replay.Count > 0)
-            context += EstimateTokens([replay[^1]]) + EstimateImageTokens([replay[^1]]);
-        else
-            context = EstimateTokens(replay) + EstimateImageTokens(replay);
-        var budget = InputBudget();
-        var due = context >= budget * 0.9;
-        if (due) _compactLog.Write($"check pre-send ctx={context} budget={budget} turns={_turns.Count} -> compact");
-        return Task.FromResult(due);
-    }
-
+    
     /// <summary>
     /// 后台压缩门槛（上下文口径）：可压缩回合 ≥ 4 且<b>最近一次 prompt</b> ≥ 70% 输入预算。
     /// 回合内工具循环的累加输入只进成本展示；拿累加和判门槛会让压缩提前击穿。
@@ -1620,7 +1430,6 @@ public sealed partial class SuperagentSession
             return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
         if (Interlocked.CompareExchange(ref _compacting, 1, 0) != 0)
             return SuperagentOutcome.Fail("COMPACTION_IN_PROGRESS", "已有压缩在进行中");
-        var stage = "guard";
         long startContext;
         lock (_usageGate) startContext = _lastPromptTokens;
         _compactLog.Write($"start manual={manual} ctx={startContext} budget={InputBudget()}");
@@ -1639,70 +1448,49 @@ public sealed partial class SuperagentSession
             }
             if (conversation != Volatile.Read(ref _conversationEpoch))
                 return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
-
-            // 回合正文与摘要列表只在 UI 线程写：先在 UI 线程取一致快照，后台只做摘要调用。
-            var input = await _ui.InvokeAsync(() =>
+            if (_turns.Count <= CompactionKeepTurns)
             {
-                if (conversation != Volatile.Read(ref _conversationEpoch)) return null;
-                if (_turns.Count <= CompactionKeepTurns) return null;
-                var candidates = _turns.Take(_turns.Count - CompactionKeepTurns).ToList();
-                if (candidates.Count == 0) return null;
-                return new CompactionInput(
-                    candidates,
-                    _compactions.Count > 0 ? _compactions[^1].Summary : null,
-                    _compactions.Count > 0 ? _compactions[^1].FromAt : candidates[0].At);
-            }).ConfigureAwait(false);
-            if (input is null)
-            {
-                var stale = conversation != Volatile.Read(ref _conversationEpoch);
-                _compactLog.Write(stale ? "fail stage=stale (snapshot)" : "fail stage=no-turns");
-                return stale
-                    ? SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩")
-                    : SuperagentOutcome.Fail("COMPACT_NO_TURNS", "没有可压缩的早期回合");
+                _compactLog.Write("fail stage=no-turns");
+                return SuperagentOutcome.Fail("COMPACT_NO_TURNS", "没有可压缩的早期回合");
             }
 
-            stage = "build";
-            var clock = Stopwatch.StartNew();
-            var budget = InputBudget();
-            var messages = BuildCompactionInput(input.Candidates, input.PreviousSummary);
-            var before = BuildIndex(messages);
-            var tokensBefore = before.IncludedTokenCount;
-            var minGroups = Math.Clamp(RecentGroupCount(before), 2, 32);
-            _compactLog.Write($"input turns={input.Candidates.Count} before={tokensBefore} " +
-                              $"minGroups={minGroups} budget={budget}");
-            var client = _clientFactory is { } factory
-                ? factory(model, _headers)
-                : SuperagentClientFactory.CreateIChatClient(model, _log, _headers);
-            var strategy = new PipelineCompactionStrategy(
-                new ToolResultCompactionStrategy(
-                    CompactionTriggers.TokensExceed((int)(budget * 0.5)), minGroups),
-                new SummarizationCompactionStrategy(
-                    client, CompactionTriggers.TokensExceed((int)(budget * 0.7)), minGroups,
-                    SummarizationPrompt, CompactionTriggers.TokensBelow((int)(budget * 0.4))),
-                new TruncationCompactionStrategy(
-                    CompactionTriggers.TokensExceed((int)(budget * 0.9)), minGroups));
-            stage = "strategy";
-            var compacted = (await CompactionProvider.CompactAsync(strategy, messages, logger: null, ct)
-                .ConfigureAwait(false)).ToList();
-            stage = "summary";
-            var summary = ExtractSummary(compacted);
-            var summarySource = "pipeline";
-            if (string.IsNullOrWhiteSpace(summary))
+            // 待压缩回合只在 UI 线程取一致快照：后台摘要调用期间不碰回合 / 摘要集合。
+            var candidates = _turns.Take(_turns.Count - CompactionKeepTurns).ToList();
+            if (candidates.Count == 0)
             {
-                summarySource = "fallback";
-                _log?.Invoke("Super agent 压缩产物没有可识别摘要：回退到自研摘要调用");
-                summary = await SummarizeFallbackAsync(client, input.Candidates, ct).ConfigureAwait(false);
+                _compactLog.Write("fail stage=no-turns");
+                return SuperagentOutcome.Fail("COMPACT_NO_TURNS", "没有可压缩的早期回合");
             }
-            if (string.IsNullOrWhiteSpace(summary))
+            var previousSummary = _compactions.Count > 0 ? _compactions[^1].Summary : null;
+            var request = new SuperagentCompactRequest(model, _modelKey, _headers.Snapshot(),
+                candidates.Select(turn => new SuperagentContextTurn(turn.Prompt, turn.Reply, [],
+                    turn.Tools.Select(tool => new SuperagentContextTool(tool.Name, tool.Output)).ToList())).ToList(),
+                previousSummary, CompactionKeepTurns, InputBudget(), manual);
+            _compactLog.Write($"input turns={candidates.Count} budget={request.Budget}");
+
+            JsonObject? result = null;
+            string? failure = null;
+            await foreach (var frame in TurnTransport("agent.compact",
+                               SuperagentTurnWire.EncodeCompact(request), ct).ConfigureAwait(false))
             {
-                _compactLog.Write($"fail stage=summary-empty elapsed={clock.ElapsedMilliseconds}ms");
-                RegisterCompactionFailure("摘要为空");
-                return SuperagentOutcome.Fail("COMPACTION_EMPTY", "压缩后没有摘要");
+                switch ((string?)frame["ev"])
+                {
+                    case "compaction":
+                        result = frame;
+                        break;
+                    case "error":
+                        failure = (string?)frame["message"] ?? "压缩失败";
+                        break;
+                    case "log":
+                        _log?.Invoke((string?)frame["message"] ?? "");
+                        break;
+                }
             }
-            if (summary.Length > MaxSummaryChars)
+            if (result is null)
             {
-                summary = summary[..MaxSummaryChars];
-                _log?.Invoke($"Super agent 摘要超长：截断到 {MaxSummaryChars} 字符");
+                _compactLog.Write($"fail stage=subprocess {failure}");
+                RegisterCompactionFailure(failure ?? "子进程没有返回压缩结果");
+                return SuperagentOutcome.Fail("COMPACTION_FAILED", failure ?? "子进程没有返回压缩结果");
             }
             if (conversation != Volatile.Read(ref _conversationEpoch))
             {
@@ -1710,67 +1498,52 @@ public sealed partial class SuperagentSession
                 return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
             }
 
-            stage = "record";
-            var tokensAfter = BuildIndex(compacted).IncludedTokenCount;
-            _compactLog.Write($"summary source={summarySource} chars={summary.Length} " +
-                              $"before={tokensBefore} after={tokensAfter} elapsed={clock.ElapsedMilliseconds}ms");
-            var cardIndex = -1;
-            // 摘要落库 / 压缩卡 / 冷却计数同样只在 UI 线程改。
-            var record = await _ui.InvokeAsync(() =>
+            var summary = (string?)result["summary"] ?? "";
+            var tokensBefore = result["tokensBefore"] is JsonValue beforeValue && beforeValue.TryGetValue<long>(out var before) ? before : 0;
+            var tokensAfter = result["tokensAfter"] is JsonValue afterValue && afterValue.TryGetValue<long>(out var after) ? after : 0;
+            var elapsedMs = result["elapsedMs"] is JsonValue msValue && msValue.TryGetValue<long>(out var ms) ? ms : 0;
+            var created = new SuperagentCompaction(DateTimeOffset.UtcNow, summary, candidates[0].At,
+                candidates[^1].At, tokensBefore, tokensAfter, model.DisplayName, elapsedMs);
+            var cardIndex = 0;
+            // 摘要落库 / 压缩卡 / 冷却计数只在 UI 线程改。
+            await _ui.InvokeAsync(() =>
             {
-                if (conversation != Volatile.Read(ref _conversationEpoch)) return null;
-                var created = new SuperagentCompaction(
-                    DateTimeOffset.UtcNow, summary, input.FromAt, input.Candidates[^1].At,
-                    tokensBefore, tokensAfter, model.DisplayName, clock.ElapsedMilliseconds);
                 _compactions.Add(created);
                 if (_compactions.Count > 10) _compactions.RemoveRange(0, _compactions.Count - 10);
-                // 摘要替换了历史边界：旧会话历史不能再复用，下一轮用摘要 + 保留回合重新播种。
-                _agentSession = null;
+                // 摘要替换了历史边界：旧会话状态不能再复用，下一轮用摘要 + 保留回合重新播种。
                 _agentSessionJson = null;
                 _sessionNeedsSeed = true;
-                _sentEnvironmentSnapshot = null;
                 ResetCompactionFailures();
-                // 压缩卡落在摘要边界：最近保留回合的第一行之前；边界回合已被 memory budget 裁掉时
-                // 它之前的行都不在集合里，卡落在当前最早保留行之前。
                 cardIndex = ResolveCompactionInsertIndex(created.ToAt);
-                _runtime.Rows.Insert(cardIndex,
-                    new CompactionRow(
-                        created.TokensBefore, created.TokensAfter, created.ElapsedMs,
-                        pending: false, summary: created.Summary));
+                _runtime.Rows.Insert(cardIndex, new CompactionRow(
+                    created.TokensBefore, created.TokensAfter, created.ElapsedMs,
+                    pending: false, summary: created.Summary));
                 _runtime.StatusText = Available ? "Super agent · " + ModelName : "Super agent · Model not configured";
                 _changed?.Invoke();
-                return created;
             }).ConfigureAwait(false);
-            if (record is null)
-            {
-                _compactLog.Write("fail stage=stale (record)");
-                return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
-            }
 
-            stage = "persist";
             await PersistSnapshotAsync().ConfigureAwait(false);
-            _compactLog.Write($"done before={tokensBefore} after={tokensAfter} turns={input.Candidates.Count} " +
-                              $"cardIdx={cardIndex} compactions={_compactions.Count} " +
-                              $"elapsed={record.ElapsedMs}ms");
+            _compactLog.Write($"done before={tokensBefore} after={tokensAfter} turns={candidates.Count} " +
+                              $"cardIdx={cardIndex} compactions={_compactions.Count} elapsed={elapsedMs}ms");
             _log?.Invoke($"Super agent 上下文已压缩：{tokensBefore} → {tokensAfter} tokens，" +
-                         $"{record.ElapsedMs}ms，覆盖 {input.Candidates.Count} 回合");
+                         $"{elapsedMs}ms，覆盖 {candidates.Count} 回合");
             return SuperagentOutcome.Ok(new JsonObject
             {
                 ["summary"] = summary,
                 ["tokensBefore"] = tokensBefore,
                 ["tokensAfter"] = tokensAfter,
-                ["turns"] = input.Candidates.Count,
-                ["elapsedMs"] = record.ElapsedMs,
+                ["turns"] = candidates.Count,
+                ["elapsedMs"] = elapsedMs,
             });
         }
         catch (OperationCanceledException)
         {
-            _compactLog.Write($"fail stage={stage} cancelled");
+            _compactLog.Write("fail stage=subprocess cancelled");
             return SuperagentOutcome.Fail("COMPACTION_CANCELLED", "压缩已取消");
         }
         catch (Exception ex)
         {
-            _compactLog.Write($"fail stage={stage} {ex.GetType().Name}: {ex.Message}");
+            _compactLog.Write($"fail stage=subprocess {ex.GetType().Name}: {ex.Message}");
             RegisterCompactionFailure(ex.Message);
             return SuperagentOutcome.Fail("COMPACTION_FAILED", ex.Message);
         }
@@ -1781,93 +1554,12 @@ public sealed partial class SuperagentSession
     }
 
     /// <summary>摘要输入：此前摘要 + 待压缩回合的正文 / 工具名与输出（工具输出每条截 2000 字符）。</summary>
-    private List<ChatMessage> BuildCompactionInput(
-        IReadOnlyList<SuperagentTurn> candidates, string? previousSummary)
-    {
-        var messages = new List<ChatMessage>(candidates.Count * 2 + 2);
-        if (previousSummary is { Length: > 0 } summary)
-            messages.Add(new ChatMessage(ChatRole.Assistant, "【此前摘要】\n" + summary));
-        foreach (var turn in candidates)
-        {
-            var prompt = turn.Prompt.Length > 4000 ? turn.Prompt[..4000] : turn.Prompt;
-            messages.Add(new ChatMessage(ChatRole.User, prompt));
-            var reply = new StringBuilder(turn.Reply.Length > 4000 ? turn.Reply[..4000] : turn.Reply);
-            if (turn.Segments is { Count: > 0 } segments)
-            {
-                foreach (var segment in segments.Where(s => s.Kind == SuperagentSegmentKind.Tool))
-                {
-                    reply.Append("\n\n[工具] ").Append(segment.Name ?? "tool").Append('\n')
-                        .Append(segment.Text.Length > 2000 ? segment.Text[..2000] : segment.Text);
-                }
-            }
-            messages.Add(new ChatMessage(ChatRole.Assistant, reply.ToString()));
-        }
-        return messages;
-    }
-
+    
     /// <summary>MAF 产物里识别 Summary 组（assistant + AdditionalProperties[summary]=true）。</summary>
-    private static string? ExtractSummary(IReadOnlyList<ChatMessage> messages)
-    {
-        var parts = new List<string>();
-        foreach (var message in messages)
-        {
-            if (message.Role != ChatRole.Assistant) continue;
-            if (message.AdditionalProperties is not { } properties ||
-                !properties.TryGetValue(CompactionMessageGroup.SummaryPropertyKey, out var marker) ||
-                marker is not true)
-                continue;
-            foreach (var content in message.Contents)
-            {
-                if (content is TextContent { Text: { Length: > 0 } text }) parts.Add(text);
-            }
-        }
-        return parts.Count == 0 ? null : string.Join("\n", parts);
-    }
-
-    private static int RecentGroupCount(CompactionMessageIndex index)
-    {
-        var turns = index.Groups
-            .Where(group => group.TurnIndex is not null)
-            .Select(group => group.TurnIndex!.Value)
-            .Distinct()
-            .OrderBy(turn => turn)
-            .ToList();
-        if (turns.Count == 0) return 4;
-        var keepFrom = turns.Count >= CompactionKeepTurns ? turns[^CompactionKeepTurns] : turns[0];
-        return index.Groups.Count(group => group.TurnIndex is { } turn && turn >= keepFrom);
-    }
-
+    
+    
     /// <summary>MAF 摘要不可识别时的回退：同一 Super 模型、非流式、无工具、最多 800 tokens。</summary>
-    private static async Task<string?> SummarizeFallbackAsync(IChatClient client,
-        IReadOnlyList<SuperagentTurn> candidates, CancellationToken ct)
-    {
-        var transcript = new StringBuilder();
-        foreach (var turn in candidates)
-        {
-            transcript.Append("用户：").Append(turn.Prompt).Append('\n');
-            transcript.Append("助手：").Append(turn.Reply).Append('\n');
-            if (turn.Segments is { Count: > 0 } segments)
-            {
-                foreach (var segment in segments.Where(s => s.Kind == SuperagentSegmentKind.Tool))
-                {
-                    transcript.Append("[工具] ").Append(segment.Name ?? "tool").Append("：")
-                        .Append(segment.Text.Length > 2000 ? segment.Text[..2000] : segment.Text)
-                        .Append('\n');
-                }
-            }
-        }
-        var response = await client.GetResponseAsync(
-            [
-                new ChatMessage(ChatRole.System, SummarizationPrompt),
-                new ChatMessage(ChatRole.User, transcript.ToString()),
-            ],
-            new ChatOptions { MaxOutputTokens = 800 },
-            ct).ConfigureAwait(false);
-        var text = string.Concat(response.Messages.SelectMany(m => m.Contents)
-            .OfType<TextContent>().Select(t => t.Text));
-        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
-    }
-
+    
     /// <summary>压缩完成后的落盘：只写回合 / 摘要 / agent session，不追加回合。</summary>
     private async Task PersistSnapshotAsync()
     {
@@ -1875,19 +1567,13 @@ public sealed partial class SuperagentSession
         var captured = await _ui.InvokeAsync(() => (
             Turns: _turns.ToList(),
             Compactions: _compactions.ToList(),
-            Agent: _agent,
-            Session: _agentSession,
+            AgentSessionJson: _agentSessionJson,
             ModelKey: _modelKey,
             Conversation: Volatile.Read(ref _conversationEpoch))).ConfigureAwait(false);
         var epoch = Interlocked.Increment(ref _saveEpoch);
         EnqueuePersist("压缩落盘失败", async () =>
         {
-            string? agentSessionJson = null;
-            if (captured.Agent is not null && captured.Session is not null)
-            {
-                try { agentSessionJson = (await captured.Agent.SerializeSessionAsync(captured.Session)).GetRawText(); }
-                catch (Exception ex) { _log?.Invoke("Super agent 会话状态序列化失败：" + ex.Message); }
-            }
+            var agentSessionJson = captured.AgentSessionJson;
             lock (_saveGate)
             {
                 if (epoch != Volatile.Read(ref _saveEpoch)) return;
@@ -1976,46 +1662,5 @@ public sealed partial class SuperagentSession
         }
     }
 
-    // ───────────────────────────── 工具 ─────────────────────────────
-
-    private static string ResultText(object? result) => result switch
-    {
-        null => "",
-        string text => text,
-        JsonNode node => node.ToDisplayJson(),
-        JsonElement element => element.ValueKind is JsonValueKind.Undefined ? "" : element.GetRawText(),
-        Exception failure => "error: " + failure.Message,
-        AIContent content => DescribeContent(content),
-        IEnumerable<AIContent> contents => string.Join("\n", contents.Select(DescribeContent)),
-        _ => result.ToString() ?? "",
-    };
-
-    /// <summary>工具结果里的图片只回摘要（路径 / 类型 / 字节数由 read_file 的文本块给出），正文仍进模型。</summary>
-    private static string DescribeContent(AIContent content) => content switch
-    {
-        TextContent text => text.Text ?? "",
-        DataContent data when data.HasTopLevelMediaType("image") =>
-            $"[图片] {data.MediaType ?? "image/*"} · {data.Data.Length} bytes",
-        _ => content.ToString() ?? "",
-    };
-
-    private static JsonNode? ToJsonNode(object? value) => value switch
-    {
-        null => null,
-        JsonNode node => node.DeepClone(),
-        JsonElement element => element.ValueKind is JsonValueKind.Undefined ? null : JsonNode.Parse(element.GetRawText()),
-        string text => JsonValue.Create(text),
-        bool flag => JsonValue.Create(flag),
-        int number => JsonValue.Create(number),
-        long number => JsonValue.Create(number),
-        double number => JsonValue.Create(number),
-        _ => JsonValue.Create(value.ToString()),
-    };
-
     private static string Cap(string text, int max) => text.Length <= max ? text : text[..max];
 }
-
-/// <summary>本轮发送的图片（内存字节）：只存在于请求构造路径，不落 session.json。</summary>
-internal sealed record SuperagentSendImage(byte[] Data, string MimeType, int Width, int Height);
-
-#pragma warning restore MAAI001

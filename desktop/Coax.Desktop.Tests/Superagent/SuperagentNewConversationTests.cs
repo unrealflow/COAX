@@ -85,7 +85,7 @@ public sealed class SuperagentNewConversationTests : IDisposable
             "sk-test", null, 1000, 100,
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [model], clientFactory: (_, _) => new EchoChatClient());
+            catalog: () => [model], transport: SuperagentLoopBridge.From((_, _) => new EchoChatClient()));
         Assert.True(session.Available);
 
         Assert.True(await session.SendAsync("第一问"));
@@ -112,7 +112,7 @@ public sealed class SuperagentNewConversationTests : IDisposable
             new Dictionary<string, string>(), new Dictionary<string, string>(), SuperagentModel.SourceGrok);
         var store = new SuperagentStore(_storeRoot);
         var session = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [model], clientFactory: (_, _) => new BlockingChatClient());
+            catalog: () => [model], transport: SuperagentLoopBridge.From((_, _) => new BlockingChatClient()));
         Assert.True(session.Available);
 
         var send = session.SendAsync("进行中");

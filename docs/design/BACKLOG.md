@@ -431,7 +431,7 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| 会话循环 / 工具面外迁 | 需把 `SuperagentSession`（约 88 KB）与 `ISuperagentToolHost`（15 个方法）改成 RPC，并把会话流行投影成协议 | 未做 |
+| 会话循环 / 工具面外迁 | 会话循环 / 工具 / 压缩 / 用量已移入 `Coax.SuperAgent`（协议 2：`agent.turn` / `agent.compact`），桌面改通用能力通道（MCP 端点 `/mcp/superagent`，工具声明由服务端 `tools/list` 驱动，手写包装 35 → 0）。剩余：探针改真实子进程 + 假 Anthropic 端点、AOT 复证、8 例桌面单测待修（见 `2026-12-29-superagent-agent-host-migration.md` §6） | 部分完成（2026-12-29） |
 | 重载 UI 入口 | 页头 `Restart agent`（Ctrl+R）在 Super 表面重载独立进程（等价 `superagent.reload`），工作区表面仍重启当前会话 | 已完成（2026-12-29） |
 
 ## 13. 空闲态内存 / CPU 二次归因（2026-12-28）

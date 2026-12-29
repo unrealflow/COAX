@@ -88,7 +88,7 @@ public sealed class SuperagentCompactionTests : IDisposable
         var restoredHost = new FakeSuperagentToolHost(_workspace);
         var restoredTools = new SuperagentTools(restoredHost, new CoaxCommandRegistry(ui));
         _ = new SuperagentSession(restoredRuntime, ui, restoredHost, restoredTools, store,
-            catalog: () => [ModelLarge], clientFactory: (_, _) => _client);
+            catalog: () => [ModelLarge], transport: SuperagentLoopBridge.From((_, _) => _client));
 
         AssertBoundaryOrder(restoredRuntime, "restart");
     }
@@ -124,7 +124,7 @@ public sealed class SuperagentCompactionTests : IDisposable
         var host = new FakeSuperagentToolHost(_workspace);
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var restarted = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [ModelLarge], clientFactory: (_, _) => _client);
+            catalog: () => [ModelLarge], transport: SuperagentLoopBridge.From((_, _) => _client));
 
         Assert.Contains(runtime.Rows, row => row is CompactionRow { Pending: false });
         _client.Requests.Clear();
@@ -214,7 +214,7 @@ public sealed class SuperagentCompactionTests : IDisposable
         var host = new FakeSuperagentToolHost(_workspace);
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var session = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [model ?? Model], clientFactory: (_, _) => _client);
+            catalog: () => [model ?? Model], transport: SuperagentLoopBridge.From((_, _) => _client));
         return (session, runtime, store);
     }
 

@@ -46,11 +46,17 @@ internal static class Program
     [
         "chat.stream",
         "chat.complete",
+        "agent.turn",
+        "agent.compact",
+        "mcp.tools",
         "thinking",
         "images",
         "usage",
         "prompt-cache",
     ];
+
+    /// <summary>会话循环单例：换模型 / 新对话时由请求里的 <c>modelKey</c> / <c>reset</c> 自行失效。</summary>
+    private static readonly AgentRuntime Agent = new(line => Console.Error.WriteLine("coax-superagent: " + line));
 
     public static async Task<int> Main(string[] args)
     {
@@ -105,6 +111,14 @@ internal static class Program
                     break;
                 case "chat.complete":
                     Launch(stdout, id, ct => CompleteAsync(stdout, id, request, ct));
+                    break;
+                case "agent.turn":
+                    Launch(stdout, id, ct => Agent.TurnAsync(request,
+                        frame => EmitAsync(stdout, id, frame), ct));
+                    break;
+                case "agent.compact":
+                    Launch(stdout, id, ct => Agent.CompactAsync(request,
+                        frame => EmitAsync(stdout, id, frame), ct));
                     break;
                 case "cancel":
                     if (InFlight.TryGetValue(id, out var cancellation)) cancellation.Cancel();
@@ -200,6 +214,13 @@ internal static class Program
             ["ev"] = "log",
             ["message"] = line,
         }), context);
+    }
+
+    private static async Task EmitAsync(System.IO.StreamWriter stdout, string id, JsonObject frame)
+    {
+        if ((string?)frame["id"] is not { Length: > 0 }) frame["id"] = id;
+        Write(stdout, frame);
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     private static void Write(System.IO.StreamWriter stdout, JsonObject frame)

@@ -169,7 +169,7 @@ public sealed class SuperagentHeaderParityTests : IDisposable
             var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
             return new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(storeRoot),
                 catalog: () => [model],
-                clientFactory: (m, ctx) => new AnthropicMessagesChatClient(m, log: null, context: ctx));
+                transport: SuperagentLoopBridge.From((m, ctx) => new AnthropicMessagesChatClient(m, log: null, context: ctx)));
         }
 
         var first = NewSession();

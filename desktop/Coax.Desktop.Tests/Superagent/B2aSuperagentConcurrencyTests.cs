@@ -51,7 +51,7 @@ public sealed class B2aSuperagentConcurrencyTests : IDisposable
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var client = new GateChatClient();
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [Model], clientFactory: (_, _) => client);
+            catalog: () => [Model], transport: SuperagentLoopBridge.From((_, _) => client));
         Assert.True(session.Available);
 
         using var gate = new ManualResetEventSlim(false);
@@ -88,7 +88,7 @@ public sealed class B2aSuperagentConcurrencyTests : IDisposable
         var host = new FakeSuperagentToolHost(_workspace);
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(_storeRoot),
-            catalog: () => [Model], clientFactory: (_, _) => new BlockingChatClient());
+            catalog: () => [Model], transport: SuperagentLoopBridge.From((_, _) => new BlockingChatClient()));
         Assert.True(session.Available);
 
         var sendA = session.SendAsync("A");
@@ -120,7 +120,7 @@ public sealed class B2aSuperagentConcurrencyTests : IDisposable
         var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
         var store = new SuperagentStore(_storeRoot);
         var session = new SuperagentSession(runtime, ui, host, tools, store,
-            catalog: () => [Model], clientFactory: (_, _) => new EchoChatClient());
+            catalog: () => [Model], transport: SuperagentLoopBridge.From((_, _) => new EchoChatClient()));
         Assert.True(session.Available);
         var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         session.PersistFailed += message => failed.TrySetResult(message);

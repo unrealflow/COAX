@@ -47,6 +47,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
     private SuperagentSession? _superSession;
     private SuperagentStore? _superStore;
     private SuperagentTools? _superTools;
+    /// <summary>通用能力通道（本机 loopback MCP）：工具清单来自命令注册表 + 通用工具面。</summary>
+    private SuperagentCapabilityServer? _superCapability;
     private CoaxCommandRegistry? _superRegistry;
 
     /// <summary>独立进程缺失只提示一次（每个窗口），避免每次进 Super 表面重复 toast。</summary>
@@ -131,7 +133,10 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "superagent"));
         // 需授权命令弹卡等用户裁决（卡片落在 Super 会话流，设计 2026-12-29 §3）。
         _superRegistry.ApprovalHandler = RequestCommandApprovalAsync;
-        _superTools = new SuperagentTools(this, _superRegistry);
+        _superTools = new SuperagentTools(this);
+        // 能力通道先起来：会话循环在子进程里跑，工具经这里按 tools/list 声明调用。
+        _superCapability = SuperagentCapabilityServer.Start(_superRegistry, _superTools,
+            line => AddLog(line, "superagent"));
         CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
         CoaxCommandRegistry.RegisterSuperagentP1(_superRegistry, this);
         MailCommands.Register(_superRegistry);
@@ -144,6 +149,7 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
             clientFactory: SuperagentProbeInjection.ClientFactoryProvider,
 #endif
             streamed: OnSuperStreamed);
+        _superSession.ApplyCapability(_superCapability.Url, _superCapability.Token);
         // 回合结束立刻补一次延迟派发出队尝试（设计文档 2026-12-16 §4.2）。
         _superSession.TurnEnded += OnSuperTurnEnded;
         _superSession.PersistFailed += OnSuperPersistFailed;

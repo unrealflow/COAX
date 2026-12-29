@@ -340,39 +340,19 @@ public sealed class SuperagentTodoAutomationTests : IDisposable
     }
 
     [Fact]
-    public async Task CreateAutomation_ToolSignature_Resolves_With_SourceGenerated_Json_Context_Only()
+    public void CreateAutomation_ToolSchema_IsDeclaredByCapabilityChannel()
     {
-        // 复刻 NativeAOT：只保留 M.E.AI 的源生成上下文，不带反射回退。
-        // 参数类型必须在该上下文里（IEnumerable<string> 在，string[] 不在），否则创建工具时抛异常。
-        var aotOptions = new JsonSerializerOptions(AIJsonUtilities.DefaultOptions)
-        {
-            TypeInfoResolver = AIJsonUtilities.DefaultOptions.TypeInfoResolverChain[0],
-        };
-        var method = typeof(SuperagentTools).GetMethod(nameof(SuperagentTools.CreateAutomationAsync),
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-
-        var tool = AIFunctionFactory.Create(method!, _tools,
-            new AIFunctionFactoryOptions { SerializerOptions = aotOptions });
-
-        var schema = tool.JsonSchema.GetRawText();
+        // 工具声明不再经 AIFunctionFactory 反射推断：schema 由能力通道 tools/list 直接给出，
+        // 因此 NativeAOT 下不再有「源生成上下文缺 string[] 元数据」这条失败模式。
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());
+        CoaxCommandRegistry.RegisterSuperagentP0(registry, _host);
+        var server = SuperagentCapabilityServer.Start(registry, _tools);
+        var tool = server.BuildTools().Single(entry => entry.Name == "create_automation");
+        var schema = tool.Schema.ToJsonString();
         Assert.Contains("\"channels\"", schema);
         Assert.Contains("\"array\"", schema);
-
-        // 再用模型侧的同形态参数（JSON 数组）走一次封送，确认 AOT 上下文能把它解成 IEnumerable<string>。
-        var arguments = new AIFunctionArguments(new Dictionary<string, object?>
-        {
-            ["workspace"] = "ws",
-            ["name"] = "夜间巡检",
-            ["prompt"] = "汇总",
-            ["scheduleKind"] = "cron",
-            ["cron"] = "30 23 * * *",
-            ["channels"] = JsonDocument.Parse("[\"qa\",\"ops\"]").RootElement.Clone(),
-        });
-        var raw = await tool.InvokeAsync(arguments, CancellationToken.None);
-        Assert.NotNull(raw);
-        Assert.Equal(new[] { "qa", "ops" }, _host.LastAutomationChannels);
+        Assert.Contains("\"scheduleKind\"", schema);
+        _ = server.DisposeAsync();
     }
-
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
 }

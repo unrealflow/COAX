@@ -10,6 +10,8 @@
   <ItemGroup>
     <!-- 只引核心包：与桌面侧同一版本号，避免两端把 IChatClient 契约解析成不同程序集。 -->
     <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <!-- 会话循环（ChatClientAgent + 函数调用 + 上下文压缩）在子进程里跑，与桌面同一 MAF 版本。 -->
+    <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +22,8 @@
     <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentCacheTrace.cs" Link="Shared\SuperagentCacheTrace.cs" />
     <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentConversationContext.cs" Link="Shared\SuperagentConversationContext.cs" />
     <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentModel.cs" Link="Shared\SuperagentModel.cs" />
+    <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentReasoningEfforts.cs" Link="Shared\SuperagentReasoningEfforts.cs" />
+    <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentTurnWire.cs" Link="Shared\SuperagentTurnWire.cs" />
     <Compile Include="..\Coax.Desktop\Services\Superagent\SuperagentWire.cs" Link="Shared\SuperagentWire.cs" />
   </ItemGroup>
 

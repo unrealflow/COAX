@@ -21,7 +21,12 @@ namespace Coax.Desktop.Services.Superagent;
 public static class SuperagentWire
 {
     /// <summary>协议版本：桌面与子进程不一致时拒绝连接（明确报错，不静默降级）。</summary>
-    public const int Protocol = 1;
+    /// <summary>
+    /// 线上协议版本。2：新增 <c>agent.turn</c> / <c>agent.compact</c>（会话循环与工具面在子进程），
+    /// <c>chat.stream</c> / <c>chat.complete</c> 保留给旧桌面。<c>Protocol = 1</c> 的子进程不提供会话循环：
+    /// 桌面握手后检查 <c>capabilities</c>，缺 <c>agent.turn</c> 时明确报「子进程版本过旧」，不静默降级。
+    /// </summary>
+    public const int Protocol = 2;
 
     // ───────────────────────────── 模型 ─────────────────────────────
 

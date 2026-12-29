@@ -17,8 +17,11 @@
   <ItemGroup>
     <!-- U-01：生产程序集不编入探针报告汇总器；单测链接同一源码验证其判定口径。 -->
     <Compile Include="..\Coax.Desktop\Services\ProbeSummary.cs" Link="Services\ProbeSummary.cs" />
-    <!-- Super agent 的 Messages 客户端只在独立进程（Coax.SuperAgent）里运行；协议单测直接编译同一份源码。 -->
+    <!-- Super agent 的 Messages 客户端与会话循环只在独立进程（Coax.SuperAgent）里运行；单测直接编译同一份源码，跑真实循环。 -->
     <Compile Include="..\Coax.SuperAgent\AnthropicMessagesChatClient.cs" Link="Superagent\AnthropicMessagesChatClient.cs" />
+    <Compile Include="..\Coax.SuperAgent\AgentRuntime.cs" Link="Superagent\AgentRuntime.cs" />
+    <Compile Include="..\Coax.SuperAgent\McpToolset.cs" Link="Superagent\McpToolset.cs" />
+    <Compile Include="..\Coax.SuperAgent\GlobalInstructions.cs" Link="Superagent\GlobalInstructions.cs" />
   </ItemGroup>
 
   <ItemGroup>

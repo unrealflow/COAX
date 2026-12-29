@@ -194,7 +194,7 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
             Source: SuperagentModel.SourceGrok);
         var session = new SuperagentSession(runtime, ui, host, tools, store,
             catalog: () => [model],
-            clientFactory: (m, _) => new AnthropicMessagesChatClient(m));
+            transport: SuperagentLoopBridge.From((m, _) => new AnthropicMessagesChatClient(m)));
 
         // 与 Grok 同一套预热提示；上下文养到同一量级后再开测量窗口。
         for (var i = 0; i < WarmupTurns; i++)

@@ -484,8 +484,10 @@ public sealed class SuperagentCapabilityTests : IDisposable
         var config = registry.Describe("config").Single();
         Assert.Contains(config.Params, p => p.Name == "target" && p.Required);
 
-        var tools = _tools.CreateTools().OfType<Microsoft.Extensions.AI.AIFunction>()
-            .Select(tool => tool.Name).ToList();
+        // 工具声明一律来自能力通道的 tools/list（命令别名 + 通用工具面），桌面不再登记 AIFunction。
+        var server = SuperagentCapabilityServer.Start(registry, _tools);
+        var tools = server.BuildTools().Select(tool => tool.Name).ToList();
+        _ = server.DisposeAsync();
         Assert.Contains("automation_get", tools);
         Assert.Contains("automation_logs", tools);
         Assert.Contains("config_read", tools);
@@ -493,6 +495,8 @@ public sealed class SuperagentCapabilityTests : IDisposable
         Assert.Contains("memory_list", tools);
         Assert.Contains("memory_get", tools);
         Assert.Contains("memory_search", tools);
+        Assert.Contains("coax_do", tools);
+        Assert.Contains("create_session", tools);
     }
 
     [Fact]
