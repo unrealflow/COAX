@@ -22,7 +22,13 @@ public sealed class TurnHistoryServiceTests : IDisposable
         DeleteTreeForce(_workspace);
         Directory.CreateDirectory(_workspace);
         DeleteTreeForce(TurnHistoryService.RootFor(_workspace));
-        _service = new TurnHistoryService(_workspace, _ => { });
+        // 生产预算 1.2 s 面向增量回合；CI runner 冷启动（git init + 首次全量哈希、5 MB 文件）会超时，
+        // 超时即进入 60 s 冷却、基线变 Skipped，后续断言连锁失败。测试只看记录语义，不放宽断言。
+        _service = new TurnHistoryService(_workspace, _ => { })
+        {
+            BaselineTimeoutOverrideMs = 15_000,
+            CleanupTimeoutOverrideMs = 15_000,
+        };
     }
 
     [Fact]
