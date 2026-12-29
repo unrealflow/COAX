@@ -1,0 +1,7 @@
+  Failed Coax.Desktop.Tests.ViewModelDependencyTests.ClipboardAndWindowTokensAreDomainOrServiceAbstractions [20 ms]
+  Failed Coax.Desktop.Tests.B4bDesignTokenTests.X11_View_FontSize_Literals_Move_To_Theme_Tokens_And_Small_Floors_Hold [2 ms]
+  Failed Coax.Desktop.Tests.B3_8UiRefactorTests.X07_Icon_Buttons_Have_ToolTip_And_Accessible_Name_And_Sidebar_Filter_Bindings [1 ms]
+  Failed Coax.Desktop.Tests.B3_8UiRefactorTests.X05_Empty_States_And_Headers_Avoid_Config_Paths [5 ms]
+  Failed Coax.Desktop.Tests.B3_8UiRefactorTests.X02_Visible_Labels_Use_Unified_Terms_And_Keep_English_Only_In_ToolTips [10 ms]
+  Failed Coax.Desktop.Tests.B3_8UiRefactorTests.X01_NavEntries_Single_Source_Drives_Rail_And_Expanded_Sidebar [< 1 ms]
+Failed!  - Failed:     6, Passed:  1708, Skipped:     0, Total:  1714, Duration: 2 m 21 s - Coax.Desktop.Tests.dll (net10.0)

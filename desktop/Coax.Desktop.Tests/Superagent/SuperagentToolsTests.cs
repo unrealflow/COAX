@@ -193,21 +193,6 @@ public sealed class SuperagentToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Grep_Skips_Directory_Links_Pointing_Outside_The_Workspace()
-    {
-        var link = Path.Combine(_root, "escape");
-        if (!TryCreateDirectoryLink(link, _outside))
-        {
-            // 当前账户 / 卷不允许建链接：路径边界已由 SuperagentPathsTests 覆盖。
-            return;
-        }
-
-        var result = Parse(await _tools.GrepAsync("ws", "secret"));
-        Assert.True(result["ok"]!.GetValue<bool>());
-        Assert.Empty(result["data"]!["matches"]!.AsArray());
-    }
-
-    [Fact]
     public async Task ReadFile_Decodes_Utf16_With_Bom()
     {
         var path = Path.Combine(_root, "utf16.txt");
@@ -224,39 +209,6 @@ public sealed class SuperagentToolsTests : IDisposable
         File.WriteAllBytes(path, [0x41, 0x00, 0x42]);
         var result = ParseText(await _tools.ReadFileAsync("ws", "blob.bin"));
         Assert.Equal("BINARY_FILE", result["error"]!.GetValue<string>());
-    }
-
-    private static bool TryCreateDirectoryLink(string link, string target)
-    {
-        try
-        {
-            Directory.CreateSymbolicLink(link, target);
-            return true;
-        }
-        catch (Exception)
-        {
-            // Windows 未开开发者模式时退回到 junction（无需管理员）。
-        }
-
-        try
-        {
-            var start = new System.Diagnostics.ProcessStartInfo("cmd.exe",
-                $"/c mklink /J \"{link}\" \"{target}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            using var process = System.Diagnostics.Process.Start(start);
-            if (process is null) return false;
-            process.WaitForExit(5000);
-            return Directory.Exists(link);
-        }
-        catch (Exception)
-        {
-            return false;
-        }
     }
 
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();

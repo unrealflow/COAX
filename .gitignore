@@ -36,6 +36,7 @@ artifacts/
 # 逐个目录放行：整仓 2 GB 不入库，但每次评审必须能复核的当轮证据要提交。
 docs/evidence/*
 !docs/evidence/2026-12-08-jank/
+!docs/evidence/2026-12-29-test-cleanup/
 
 # Session scratch notes
 mock-notes.md

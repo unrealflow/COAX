@@ -215,6 +215,19 @@ public sealed class ToolOutputStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplacingSpilledTextReusesTheSameFile()
+    {
+        using var store = new ToolOutputStore(memoryLimit: 4, directory: _dir);
+        await store.SetAsync(new string('f', 40_000));
+        var files = Directory.GetFiles(_dir);
+
+        await store.SetAsync(new string('s', 45_000));
+
+        Assert.Equal(files.Length, Directory.GetFiles(_dir).Length);
+        Assert.Equal(new string('s', 45_000), await store.ReadAsync());
+    }
+
+    [Fact]
     public void DisposeBeforeDrainReleasesSpillFile()
     {
         var store = new ToolOutputStore(memoryLimit: 64, directory: _dir);

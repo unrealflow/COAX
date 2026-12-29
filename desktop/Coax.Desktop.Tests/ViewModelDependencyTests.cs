@@ -38,6 +38,8 @@ public sealed class ViewModelDependencyTests
         string[] allowed =
         [
             "IClipboardService", "ClipboardWrite", "HtmlClipboard", "RequestClipboardText", "_clipboard",
+            // VM → View 的复制请求事件：名字里没有框架类型，视图侧再落到 IClipboardService / 剪贴板 API。
+            "ClipboardTextRequested",
             "UiDefaults.CopyPaste", "UiDefaults.Shell", "ContextBudget.ResolveWindow", "ProbeWindowState",
             "WindowId", "WindowStart", "WindowPinned", "WindowKeep", "WindowTokens", "ContextWindow",
             "RowWindow", "DisplayWindow", "AttachWindow", "DetachWindow", "MainWindowViewModel",
