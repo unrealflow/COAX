@@ -108,7 +108,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var end = await Finish("t1", baseline);
 
         Assert.False(end.Recorded);
-        Assert.Equal("本轮无改动", end.Note);
+        Assert.Equal("No changes this turn", end.Note);
         Assert.Equal(baseline.BaseCommit, end.Commit);
         Assert.Equal(baseline.BaseCommit, end.PrevCommit);
         Assert.Equal(0, GitRaw("show-ref", "--verify", "--quiet", end.Ref));
@@ -209,7 +209,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         await File.WriteAllTextAsync(file, "v3\n");
         var refused = await _service.RestoreAsync(end.Commit);
         Assert.False(refused.Ok);
-        Assert.Contains("拒绝覆盖", refused.Message);
+        Assert.Contains("refusing to overwrite", refused.Message);
         Assert.Equal("v3\n", await File.ReadAllTextAsync(file));
     }
 
@@ -226,7 +226,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var restored = await _service.RestoreAsync(baseline.BaseCommit);
 
         Assert.False(restored.Ok);
-        Assert.Contains("拒绝覆盖", restored.Message);
+        Assert.Contains("refusing to overwrite", restored.Message);
         Assert.True(File.Exists(Path.Combine(_workspace, "fresh.txt")));
     }
 
@@ -262,9 +262,9 @@ public sealed class TurnHistoryServiceTests : IDisposable
         var end = await _service.EndTurnAsync("非 Git", "t1", "m", baseline);
 
         Assert.False(baseline.Recorded);
-        Assert.Contains("非 Git 工作区", baseline.Note);
+        Assert.Contains("Not a Git workspace", baseline.Note);
         Assert.False(end.Recorded);
-        Assert.Contains("非 Git 工作区", end.Note);
+        Assert.Contains("Not a Git workspace", end.Note);
         Assert.False(Directory.Exists(_service.Root));
         Assert.Empty(await _service.ListAsync());
     }
@@ -513,7 +513,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
 
         var restored = await _service.RestoreAsync(baseline.BaseCommit);
         Assert.True(restored.Ok, restored.Message);
-        Assert.Contains("1 个文件", restored.Message);
+        Assert.Contains("(1 files)", restored.Message);
         Assert.Equal("a1\n", await File.ReadAllTextAsync(a));
         Assert.Equal("b1\n", await File.ReadAllTextAsync(b));
 
@@ -570,7 +570,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
 
         var restored = await _service.RestoreAsync(baseline.BaseCommit);
         Assert.True(restored.Ok, restored.Message);
-        Assert.Contains("1 个文件", restored.Message);
+        Assert.Contains("(1 files)", restored.Message);
         Assert.Equal("k1\n", await File.ReadAllTextAsync(keep));
         Assert.Equal("o1\n", await File.ReadAllTextAsync(other));
         // 被跳过的已跟踪二进制不参与恢复：磁盘保留回合里的修改。
