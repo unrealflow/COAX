@@ -154,18 +154,20 @@ public static class TerminalRestoreStore
     /// 写回某工作区的全部终端页签文本。空文本的页签沿用上一次存档（页签没被打开过时，
     /// 不该把它上一轮的内容抹掉）。只保留当前工作区条目之外的旧数据。
     /// </summary>
-    public static void Save(string? workspace, IReadOnlyList<(string Title, IReadOnlyList<string> Lines)> tabs)
+    public static void Save(string? workspace, IReadOnlyList<(string Title, IReadOnlyList<string> Lines)> tabs,
+        TimeSpan? lockTimeout = null)
     {
         var tagged = new List<(string? Id, string Title, IReadOnlyList<string> Lines)>(tabs.Count);
         foreach (var (title, lines) in tabs) tagged.Add((null, title, lines));
-        Save(workspace, tagged);
+        Save(workspace, tagged, lockTimeout);
     }
 
     /// <summary>
     /// 带稳定 id 的写回（R6）：关掉中间页签后，剩余页签的文本仍按 id 对应。
     /// </summary>
     public static void Save(string? workspace,
-        IReadOnlyList<(string? Id, string Title, IReadOnlyList<string> Lines)> tabs)
+        IReadOnlyList<(string? Id, string Title, IReadOnlyList<string> Lines)> tabs,
+        TimeSpan? lockTimeout = null)
     {
         var key = LayoutStore.WorkspaceKey(workspace);
         try
@@ -196,7 +198,7 @@ public static class TerminalRestoreStore
                 workspaces[key] = entries;
                 state.Workspaces = workspaces;
                 return state;
-            }, Serialize, GetRev, log: Log);
+            }, Serialize, GetRev, log: Log, lockTimeout: lockTimeout);
         }
         catch (Exception ex)
         {

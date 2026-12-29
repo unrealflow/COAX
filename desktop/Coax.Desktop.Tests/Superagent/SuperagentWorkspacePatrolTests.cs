@@ -12,6 +12,10 @@ public sealed class SuperagentWorkspacePatrolTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-16T23:30:00+08:00");
 
+    /// <summary>卡片按本机时区显示会话时间；期望值也必须过同一转换，否则 UTC runner 与 UTC+8 本机结果不同。</summary>
+    private static string Local(string iso) =>
+        DateTimeOffset.Parse(iso).ToLocalTime().ToString("MM-dd HH:mm");
+
     [Fact]
     public void Build_Lists_Running_And_Completed_Unread_Sessions_Per_Workspace()
     {
@@ -33,9 +37,9 @@ public sealed class SuperagentWorkspacePatrolTests
         Assert.Contains("## 工作区巡检 2026-12-16 23:30", report);
         Assert.Contains("### COAX（运行中 1 / 已完成未查看 1）", report);
         Assert.Contains("运行中：", report);
-        Assert.Contains("- 正在改标题栏（run-1，12-16 23:20）", report);
+        Assert.Contains($"- 正在改标题栏（run-1，{Local("2026-12-16T23:20:00+08:00")}）", report);
         Assert.Contains("已完成未查看：", report);
-        Assert.Contains("- 已完成未点开（done-1，12-16 22:00）", report);
+        Assert.Contains($"- 已完成未点开（done-1，{Local("2026-12-16T22:00:00+08:00")}）", report);
         Assert.DoesNotContain("已读会话", report);
         Assert.Contains("无活动工作区：ChatACP、dsh", report);
     }

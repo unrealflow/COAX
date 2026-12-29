@@ -11,7 +11,6 @@ using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 using Xunit;
 using Xunit.Abstractions;
-using Xunit.Sdk;
 
 namespace Coax.Desktop.Tests.Superagent;
 
@@ -50,18 +49,10 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         try { Directory.Delete(_root, true); } catch (Exception) { }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Superagent_CacheHitRate_Is_Not_Lower_Than_GrokBuild()
     {
-        string grok;
-        try
-        {
-            grok = GrokLocation.ResolveExecutable();
-        }
-        catch (FileNotFoundException)
-        {
-            throw SkipException.ForSkip("未安装 grok CLI：跳过 Super agent / Grok Build 缓存对照");
-        }
+        Skip.IfNot(GrokCliFixture.TryResolve(out var grok), GrokCliFixture.MissingReason);
 
         using var provider = new FakeAnthropicProvider();
         provider.Log = line => _output.WriteLine("  " + line);

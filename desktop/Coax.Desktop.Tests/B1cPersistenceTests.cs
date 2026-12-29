@@ -202,9 +202,12 @@ public sealed class B1cPersistenceTests : IDisposable
     public async Task PersistStore_Concurrent_Mutate_Merges_All_Changes()
     {
         var path = Path.Combine(_root, "concurrent.json");
+        // 50 个写者串行过锁，慢 runner 上排队会超过默认 2 s，这里放宽等待；断言仍是合并完整性。
+        var lockTimeout = TimeSpan.FromSeconds(30);
         var tasks = Enumerable.Range(0, 50).Select(i => Task.Run(() =>
             PersistStore.Mutate(path, Parse, static () => new JsonObject(),
-                root => { root[$"k{i}"] = i; return root; }, Serialize, GetRev, maxAttempts: 5))).ToArray();
+                root => { root[$"k{i}"] = i; return root; }, Serialize, GetRev, maxAttempts: 5,
+                lockTimeout: lockTimeout))).ToArray();
         await Task.WhenAll(tasks);
 
         var loaded = PersistStore.Load(path, Parse, static () => new JsonObject());
@@ -297,13 +300,15 @@ public sealed class B1cPersistenceTests : IDisposable
     {
         var home = Path.Combine(_root, "archive-concurrent");
         Directory.CreateDirectory(home);
+        // 50 个写者串行过锁，慢 runner 上排队会超过默认 2 s。
+        var lockTimeout = TimeSpan.FromSeconds(30);
         var addTasks = Enumerable.Range(0, 50)
-            .Select(i => Task.Run(() => SessionArchiveStore.Add(home, "ws", [$"s{i:D2}"]))).ToArray();
+            .Select(i => Task.Run(() => SessionArchiveStore.Add(home, "ws", [$"s{i:D2}"], lockTimeout))).ToArray();
         await Task.WhenAll(addTasks);
         Assert.Equal(50, SessionArchiveStore.Load(home, "ws").Count);
 
         var removeTasks = Enumerable.Range(0, 25)
-            .Select(i => Task.Run(() => SessionArchiveStore.Remove(home, "ws", $"s{i:D2}"))).ToArray();
+            .Select(i => Task.Run(() => SessionArchiveStore.Remove(home, "ws", $"s{i:D2}", lockTimeout))).ToArray();
         await Task.WhenAll(removeTasks);
         var remaining = SessionArchiveStore.Load(home, "ws");
         Assert.Equal(25, remaining.Count);
@@ -345,7 +350,8 @@ public sealed class B1cPersistenceTests : IDisposable
     public async Task TerminalRestore_Concurrent_Save_Preserves_All_Workspaces_And_No_Fixed_Tmp()
     {
         var tasks = Enumerable.Range(0, 20).Select(i => Task.Run(() =>
-            TerminalRestoreStore.Save($"ws-{i}", [("终端", [$"line-{i}"])]))).ToArray();
+            TerminalRestoreStore.Save($"ws-{i}", [("终端", [$"line-{i}"])],
+                TimeSpan.FromSeconds(30)))).ToArray();
         await Task.WhenAll(tasks);
 
         for (var i = 0; i < 20; i++)

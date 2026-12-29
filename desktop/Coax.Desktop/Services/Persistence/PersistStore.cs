@@ -55,16 +55,18 @@ public static class PersistStore
     /// 锁内读改写：取写锁 → 重读磁盘（损坏先隔离再按默认实例重建）→ 变更 → rev+1 原子写回 →
     /// 回读校验 rev；若写前发现磁盘 rev 已被外部改写（非协作写入者）则重试最多 <paramref name="maxAttempts"/> 次。
     /// 写盘异常向上抛出，目标文件保持上一份完整内容。
+    /// <para><paramref name="lockTimeout"/> 默认 <see cref="DefaultLockTimeout"/>（2 s）；
+    /// 并发写者上百个时排队会超过它，调用方按自己的写者规模放宽。</para>
     /// </summary>
     public static T Mutate<T>(string path, Func<string, T> parse, Func<T> createDefault,
         Func<T, T> mutate, Func<T, long, string> serialize, Func<T, long> getRev,
-        int maxAttempts = 3, Action<string>? log = null)
+        int maxAttempts = 3, Action<string>? log = null, TimeSpan? lockTimeout = null)
     {
         if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
         Exception? lastConflict = null;
         for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
-            using var scope = AtomicFile.Acquire(path, DefaultLockTimeout);
+            using var scope = AtomicFile.Acquire(path, lockTimeout ?? DefaultLockTimeout);
             T current;
             long oldRev;
             if (!File.Exists(path))

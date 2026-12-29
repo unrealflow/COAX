@@ -52,7 +52,8 @@ public static class SessionArchiveStore
 
     /// <summary>把 <paramref name="sessionIds"/> 追加进该工作区的归档分桶（已存在的跳过）。</summary>
     /// <returns>实际新增的条数。</returns>
-    public static int Add(string home, string cwd, IEnumerable<string> sessionIds)
+    public static int Add(string home, string cwd, IEnumerable<string> sessionIds,
+        TimeSpan? lockTimeout = null)
     {
         var added = 0;
         var path = PathOf(home);
@@ -69,7 +70,7 @@ public static class SessionArchiveStore
             }
             if (added > 0) WriteBucket(root, cwd, bucket);
             return root;
-        }, Serialize, GetRev, log: Log);
+        }, Serialize, GetRev, log: Log, lockTimeout: lockTimeout);
         return added;
     }
 
@@ -85,7 +86,7 @@ public static class SessionArchiveStore
     }
 
     /// <summary>把会话从归档里取出（取消归档）。</summary>
-    public static bool Remove(string home, string cwd, string sessionId)
+    public static bool Remove(string home, string cwd, string sessionId, TimeSpan? lockTimeout = null)
     {
         var removed = false;
         PersistStore.Mutate(PathOf(home), ParseRoot, static () => new JsonObject(), root =>
@@ -94,7 +95,7 @@ public static class SessionArchiveStore
             removed = bucket.Remove(sessionId);
             if (removed) WriteBucket(root, cwd, bucket);
             return root;
-        }, Serialize, GetRev, log: Log);
+        }, Serialize, GetRev, log: Log, lockTimeout: lockTimeout);
         return removed;
     }
 

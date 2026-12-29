@@ -801,7 +801,9 @@ public sealed class TurnHistoryServiceTests : IDisposable
     public async Task RunGitProcess_Timeout_KillsProcessTree()
     {
         var repo = NewGitRepo();
-        using var service = new TurnHistoryService(repo, _ => { }) { GitTimeoutOverrideMs = 2000 };
+        // 超时必须覆盖脚本里 Start-Process 冷启动（runner 上 > 2 s）：先父进程被 2 s 杀掉，
+        // 子进程还没起来，pid 文件永远不会写，断言等的是不存在的进程。
+        using var service = new TurnHistoryService(repo, _ => { }) { GitTimeoutOverrideMs = 8000 };
         var pidFile = Path.Combine(_root, "timeout.pid");
         var script = WritePs1("parent-timeout.ps1",
             "$child = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' " +
@@ -814,7 +816,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
             clock.Stop();
 
             Assert.True(run.TimedOut, "应超时");
-            Assert.True(clock.ElapsedMilliseconds < 12_000, "耗时 " + clock.ElapsedMilliseconds);
+            Assert.True(clock.ElapsedMilliseconds < 20_000, "耗时 " + clock.ElapsedMilliseconds);
             await WaitUntilAsync(() => TryReadPid(pidFile) is not null, "子进程写 pid", 5000);
             var childPid = TryReadPid(pidFile);
             Assert.NotNull(childPid);
@@ -830,7 +832,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
     public async Task RunGitBytes_Timeout_KillsProcessTree()
     {
         var repo = NewGitRepo();
-        using var service = new TurnHistoryService(repo, _ => { }) { GitTimeoutOverrideMs = 2000 };
+        using var service = new TurnHistoryService(repo, _ => { }) { GitTimeoutOverrideMs = 8000 };
         var pidFile = Path.Combine(_root, "timeout-bytes.pid");
         var script = WritePs1("parent-timeout-bytes.ps1",
             "$child = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' " +
@@ -843,7 +845,7 @@ public sealed class TurnHistoryServiceTests : IDisposable
             clock.Stop();
 
             Assert.Null(bytes);
-            Assert.True(clock.ElapsedMilliseconds < 12_000, "耗时 " + clock.ElapsedMilliseconds);
+            Assert.True(clock.ElapsedMilliseconds < 20_000, "耗时 " + clock.ElapsedMilliseconds);
             await WaitUntilAsync(() => TryReadPid(pidFile) is not null, "子进程写 pid", 5000);
             var childPid = TryReadPid(pidFile);
             Assert.NotNull(childPid);

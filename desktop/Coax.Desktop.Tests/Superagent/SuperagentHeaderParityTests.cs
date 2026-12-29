@@ -36,9 +36,11 @@ public sealed class SuperagentHeaderParityTests : IDisposable
         try { Directory.Delete(_root, true); } catch (Exception) { }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Grok_Build_And_Super_Agent_Headers_Are_Comparable()
     {
+        Skip.IfNot(GrokCliFixture.TryResolve(out var grokExecutable), GrokCliFixture.MissingReason);
+
         using var provider = new FakeAnthropicProvider();
         var workspace = Path.Combine(_root, "ws");
         Directory.CreateDirectory(workspace);
@@ -76,7 +78,7 @@ public sealed class SuperagentHeaderParityTests : IDisposable
             ["GROK_MODELS_BASE_URL"] = provider.BaseUrl + "/v1",
             ["XAI_API_KEY"] = "test-key",
         };
-        await RunProcessAsync(FindGrokExecutable(), [
+        await RunProcessAsync(grokExecutable, [
             "-p", "probe headers",
             "-m", "fake-test",
             "--cwd", workspace,
@@ -246,14 +248,6 @@ public sealed class SuperagentHeaderParityTests : IDisposable
         name.Contains("api-key", StringComparison.OrdinalIgnoreCase)
             ? "<redacted:" + value.Length + ">"
             : value;
-
-    private static string FindGrokExecutable()
-    {
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".grok", "bin", OperatingSystem.IsWindows() ? "grok.exe" : "grok");
-        if (File.Exists(path)) return path;
-        return "grok";
-    }
 
     private static async Task RunProcessAsync(string executable, IReadOnlyList<string> arguments,
         string workingDirectory, IReadOnlyDictionary<string, string> environment, TimeSpan timeout)
