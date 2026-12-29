@@ -111,7 +111,9 @@ public static class PressureScenario
             {
                 spilledSeen |= queue.Spilling;
                 memPeak = Math.Max(memPeak, queue.Bytes);
-                backlogPeak = Math.Max(backlogPeak, queue.Bytes + queue.SpillBytes);
+                // 总量必须在同一把锁内取：分开读 Bytes / SpillBytes 会跨过溢出状态切换，重复计数。
+                var backlog = queue.BacklogBytes;
+                backlogPeak = Math.Max(backlogPeak, backlog);
                 agePeakMs = Math.Max(agePeakMs, queue.Age.TotalMilliseconds);
                 stalls = Math.Max(stalls, queue.Stalls);
             }

@@ -78,10 +78,13 @@ internal static class TerminalVtScenario
             $"cwd={s.WorkingDirectory}");
         s.Feed("\x1b]8;;https://example.com\x1b\\L\x1b]8;;\x1b\\");
         Check("OSC8 链接挂到单元格", s.LinkOf(1) == "https://example.com", $"link={s.LinkOf(1)}");
+        // OSC 52 写剪贴板已按 B1-3 / S-10 关闭（TerminalOscPolicy.ClipboardWriteEnabled=false）：
+        // 断言写入请求被策略拒绝，不再期望 VtScreen 抛出 ClipboardWrite。
         string? clip = null;
         s.ClipboardWrite += text => clip = text;
         s.Feed("\x1b]52;c;" + Convert.ToBase64String("coax-clip"u8.ToArray()) + "\x1b\\");
-        Check("OSC52 剪贴板", clip == "coax-clip", $"clip={clip}");
+        Check("OSC52 写入按策略拒绝", clip is null && !TerminalOscPolicy.ClipboardWriteEnabled,
+            $"clip={clip} enabled={TerminalOscPolicy.ClipboardWriteEnabled}");
 
         // —— OSC 133 / 1337 提示符标记 ——
         var marks = new List<char>();
@@ -194,7 +197,9 @@ internal static class TerminalVtScenario
             $"half={Coax.Desktop.Controls.TerminalRowView.GlyphScale(24, 12):0.000}");
 
         // —— R5：workspace trust 门禁（受限模式不执行工作区来源的 profile）——
+        // 目录必须先存在：门禁在根无法解析时不信任（fail-closed），缺目录会把「外部路径放行」也判成拦截。
         var untrustedRoot = Path.Combine(Path.GetTempPath(), "coax-vt-untrusted");
+        Directory.CreateDirectory(untrustedRoot);
         var gateBlocked = TerminalTrustGate.Apply(
             new TerminalProfileConfig("ws", "工作区脚本", Path.Combine(untrustedRoot, "tools", "shell.ps1"), "", "config"),
             untrustedRoot);

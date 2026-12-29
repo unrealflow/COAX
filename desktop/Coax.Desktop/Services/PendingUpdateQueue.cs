@@ -101,6 +101,8 @@ public sealed class PendingUpdateQueue : IDisposable
     private long _spillParseErrors;
     private long _spillReadFailures;
     private int _spillPendingLen;
+    /// <summary>溢出文件里尚未读回的事件按内存形态估算的字节数（预算口径，与 <see cref="_bytes"/> 同单位）。</summary>
+    private long _spillBudget;
     private string? _spillError;
     private long _spillGeneration;
     /// <summary>进行中的溢出清理数（_gate 保护）：大于 0 时激活需等待，避免新文件被旧清理删除。</summary>
@@ -190,6 +192,12 @@ public sealed class PendingUpdateQueue : IDisposable
     public long ToolUpdates => Interlocked.Read(ref _updTool);
     public long MetaUpdates => Interlocked.Read(ref _updMeta);
     public long CompactUpdates => Interlocked.Read(ref _updCompact);
+
+    /// <summary>总积压（内存 + 溢出文件未读回），按内存形态估算、在锁内一次取齐；背压判定用的同一口径。</summary>
+    public long BacklogBytes
+    {
+        get { lock (_gate) return TotalBytesLocked(); }
+    }
 
     /// <summary>已落盘未读回的字节数（诊断用）。</summary>
     public long SpillBytes
@@ -404,6 +412,9 @@ public sealed class PendingUpdateQueue : IDisposable
                 }
                 _writeQueue.Add(new SpillWrite(update, line, Partial: false));
                 _spillLength += line.Length;
+                // 预算按内存形态（EstimateBytes）记账：读回时同一事件从磁盘行转成内存对象，
+                // 用文件行长度比对 8 MiB 会让读回瞬间凭空涨一倍。
+                _spillBudget += bytes;
                 _spillLinesWritten++;
                 _writerIdle = false;
                 Monitor.PulseAll(_gate);
@@ -412,7 +423,7 @@ public sealed class PendingUpdateQueue : IDisposable
     }
     private enum SpillAction { None, AppendSpill, AppendTail, ActivateSpill }
 
-    private long TotalBytesLocked() => _bytes + Math.Max(0, _spillLength - _spillReadPos) + _spillPendingLen;
+    private long TotalBytesLocked() => _bytes + Math.Max(0, _spillBudget) + _spillPendingLen;
 
     private static bool CanMerge(GrokUpdate previous, GrokUpdate next)
     {
@@ -549,6 +560,7 @@ public sealed class PendingUpdateQueue : IDisposable
             _spillReadPos = 0;
             _spillDiskBytes = 0;
             _spillLength = entries.Sum(e => (long)e.Bytes.Length);
+            _spillBudget = carried.Sum(EstimateBytes);
             _spillLinesWritten = entries.Count;
             _spillLinesRead = 0;
             _spillReadFailures = 0;
@@ -863,11 +875,16 @@ public sealed class PendingUpdateQueue : IDisposable
                 if (_disposed || _closed || _readGeneration != _spillGeneration) return false;
                 if (parsed.Count > 0)
                 {
+                    long moved = 0;
                     foreach (var update in parsed)
                     {
                         _items.Add(update);
-                        _bytes += EstimateBytes(update);
+                        var estimate = EstimateBytes(update);
+                        _bytes += estimate;
+                        moved += estimate;
                     }
+                    // 读回的事件从「溢出预算」转进内存预算，避免同一批事件两处同时计数。
+                    _spillBudget = Math.Max(0, _spillBudget - moved);
                 }
                 _spillReadPos = _readPos;
                 _spillPendingLen = _readLen;
@@ -975,6 +992,7 @@ public sealed class PendingUpdateQueue : IDisposable
             _spillBroken = false;
             _writeQueue.Clear();
             _spillLength = 0;
+            _spillBudget = 0;
             _spillReadPos = 0;
             _spillDiskBytes = 0;
             _spillPendingLen = 0;
@@ -1260,6 +1278,7 @@ public sealed class PendingUpdateQueue : IDisposable
         _spillGeneration++;
         _spillReadPos = 0;
         _spillLength = 0;
+        _spillBudget = 0;
         _spillDiskBytes = 0;
         _spillPendingLen = 0;
         _spillLinesWritten = 0;

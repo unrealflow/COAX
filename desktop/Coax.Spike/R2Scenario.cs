@@ -428,6 +428,7 @@ public static class R2Scenario
                 $"count={keep.Delivered.Count} fill={keep.Fill?.Prompt ?? "null"} preserved={keep.PreservedCount}");
 
             // 有草稿时：展示了但没填入，行状态必须是「草稿已保留」，不能冒充已填入。
+            // 文案跟生产一致（AutomationPanelViewModel.StateText 已英文化）。
             foreach (var row in keep.Delivered) row.Delivered = true;
             fill.Fill!.Applied = true;
             var a = panel.Reminders[0];
@@ -435,9 +436,9 @@ public static class R2Scenario
             var c = panel.Reminders[2];
             Check(failures, "R8-DELIVERY-STATE",
                 !a.Applied && b.Applied && c.Applied
-                && a.StateText == "待处理（草稿已保留）"
-                && c.StateText == "已填入输入框"
-                && b.StateText == "已填入输入框",
+                && a.StateText == "Pending (draft kept)"
+                && c.StateText == "Inserted into composer"
+                && b.StateText == "Inserted into composer",
                 $"a='{a.StateText}' b='{b.StateText}' c='{c.StateText}' applied={a.Applied},{b.Applied},{c.Applied}");
 
             var none = CronReminderDelivery.Build(panel.Reminders, "");

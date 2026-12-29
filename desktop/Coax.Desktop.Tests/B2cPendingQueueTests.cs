@@ -58,7 +58,7 @@ public sealed class B2cPendingQueueTests
 
     private static void FillNearHardLimit(PendingUpdateQueue queue, string chunk)
     {
-        while (queue.Bytes + queue.SpillBytes < PendingUpdateQueue.HardLimitBytes - 220_000)
+        while (queue.BacklogBytes < PendingUpdateQueue.HardLimitBytes - 220_000)
         {
             queue.Enqueue(TextUpdate($"pre-{chunk}"));
             queue.Enqueue(ToolUpdate($"t{queue.PendingCount}"));
