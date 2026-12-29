@@ -37,7 +37,9 @@
   `WheelTarget_UsesStepAndClampsAtBothEnds`、`NotchGate_LetsOnlyDiscreteMouseNotchesThrough`）。
 - 演示页：无头 Edge `?selftest=1` → **8/8**（press / optimistic ×2 / stagger / vk / flip / modal ×2）；截图见
   `artifacts/evidence/2026-12-29-motion/`。
-- `probe.ps1 shot fold -NoBuild -Full`：见 `artifacts/probe/fold-motion/probe.json`（结果填在下方）。
+- `probe.ps1 shot fold -NoBuild -Full`：**36/37**。`anchor.hydrating.wheel` 通过（该探针在滚轮后等 200 ms
+  落定，避免把插值尾帧记成“流式追加跳动”）；唯一红项 `thought.end.chase round=1` 与此前基线一致
+  （`已渲染帧=0px / landed=True reclaimed=False`），与本轮改动无交集。
 
 ## 4. 风险与手感校准
 
