@@ -60,6 +60,22 @@ public sealed record GitStatusBarSnapshot(
 public sealed record ScmDiff(ChangeEntry.DiffPayload? Payload, string? Note);
 
 /// <summary>
+/// 历史提交相对父提交的一条文件变更（Graph 点提交时的左侧文件列表）。
+/// <para>
+/// <see cref="Status"/> 是 <c>git diff-tree --name-status</c> 的首字母（A / M / D / R / C / T）；
+/// 重命名与复制同时给旧路径 <see cref="OldPath"/>（其余为空串）。± 行数来自同一提交的 numstat，
+/// 二进制文件为 -1（不显示计数）。
+/// </para>
+/// </summary>
+public sealed record CommitFileChange(string Path, string OldPath, char Status, int Added, int Removed)
+{
+    /// <summary>该文件在提交里的旧路径（重命名 / 复制前）；没有时等于 <see cref="Path"/>。</summary>
+    public string BeforePath => OldPath.Length > 0 ? OldPath : Path;
+
+    public bool IsBinary => Added < 0 || Removed < 0;
+}
+
+/// <summary>
 /// 源代码管理面板的数据源：把 git 工作树相对 HEAD 的差异读成 <see cref="ChangeEntry"/>，
 /// 复用 Diff 面板同一条渲染链（TextDiff + HunkRow）。
 ///
@@ -354,6 +370,146 @@ public static class SourceControlService
         {
             return new ScmDiff(null, "Failed to read file: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 一次列出提交相对父提交的文件级变更（Graph 点提交 → Diff 弹窗的左侧列表）。
+    /// 两条 git 进程：<c>diff-tree --name-status -M</c> 给状态与路径，<c>diff-tree --numstat -M</c> 给 ± 行数。
+    /// merge / 空提交没有对父提交的 diff，返回空列表（调用方给空态提示）。
+    /// </summary>
+    public static IReadOnlyList<CommitFileChange> ReadCommitFiles(string root, string hash)
+    {
+        if (!IsRepo(root)) return [];
+        var names = RunResult(root,
+            ["diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "-M", hash], 15000);
+        if (!names.Ok) return [];
+        var entries = ParseNameStatusZ(names.Stdout);
+        if (entries.Count == 0) return [];
+
+        var stats = new Dictionary<string, (int Added, int Removed)>(StringComparer.OrdinalIgnoreCase);
+        var numstat = RunResult(root,
+            ["diff-tree", "--no-commit-id", "--numstat", "-r", "-z", "-M", hash], 15000);
+        if (numstat.Ok) stats = ParseNumStatZ(numstat.Stdout);
+
+        var list = new List<CommitFileChange>(entries.Count);
+        foreach (var (status, oldPath, path) in entries)
+        {
+            var stat = stats.TryGetValue(path, out var found) ? found : (Added: -1, Removed: -1);
+            list.Add(new CommitFileChange(path, oldPath, status, stat.Added, stat.Removed));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 历史提交里单个文件的 diff（点左侧文件时在后台线程生成）：
+    /// <c>show &lt;hash&gt;^:旧路径</c> ↔ <c>show &lt;hash&gt;:新路径</c>，与工作区当前 diff 是两份内容。
+    /// </summary>
+    public static ScmDiff LoadCommitDiff(string root, string hash, CommitFileChange change)
+    {
+        try
+        {
+            string? before = null;
+            if (change.Status != 'A')
+            {
+                var oldBlob = ReadBlobAt(root, hash + "^:" + change.BeforePath);
+                if (oldBlob.Note is { } oldNote) return new ScmDiff(null, oldNote);
+                before = oldBlob.Text;
+            }
+            string after;
+            if (change.Status == 'D')
+            {
+                after = "";
+            }
+            else
+            {
+                var newBlob = ReadBlobAt(root, hash + ":" + change.Path);
+                if (newBlob.Note is { } newNote) return new ScmDiff(null, newNote);
+                after = newBlob.Text ?? "";
+            }
+            return new ScmDiff(ChangeEntry.Compute(before, after), null);
+        }
+        catch (Exception ex)
+        {
+            return new ScmDiff(null, "Failed to read the commit: " + ex.Message);
+        }
+    }
+
+    /// <summary>读一个 <c>rev:path</c> 的文本内容；二进制 / 超大 / 读不到时给说明而不是正文。</summary>
+    private static (string? Text, string? Note) ReadBlobAt(string root, string spec)
+    {
+        var size = RunResult(root, ["cat-file", "-s", spec], 8000);
+        // 根提交的 `<hash>^` / 已重命名的旧路径读不到：按空基线处理（diff 显示为全新增）。
+        if (!size.Ok) return (null, null);
+        if (!long.TryParse(size.Stdout.Trim(), out var bytes)) return (null, null);
+        if (bytes > MaxTextBytes) return (null, "File exceeds 2 MB: no text diff generated");
+        if (bytes == 0) return ("", null);
+        var text = Run(root, ["show", spec], 15000);
+        if (text is null) return (null, "Unable to read the file at this commit");
+        if (text.Contains('\0')) return (null, "Binary file: no text diff generated");
+        return (text, null);
+    }
+
+    /// <summary>解析 <c>--name-status -z</c>：<c>M\0path\0</c>，重命名 / 复制是 <c>R100\0old\0new\0</c>。</summary>
+    private static List<(char Status, string OldPath, string Path)> ParseNameStatusZ(string output)
+    {
+        var entries = new List<(char, string, string)>();
+        var tokens = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            var record = tokens[i];
+            if (record.Length == 0) continue;
+            var status = record[0];
+            if (status is 'R' or 'C')
+            {
+                if (i + 2 >= tokens.Length) break;
+                entries.Add((status, tokens[i + 1], tokens[i + 2]));
+                i += 2;
+            }
+            else if (status is 'A' or 'M' or 'D' or 'T')
+            {
+                if (i + 1 >= tokens.Length) break;
+                entries.Add((status, "", tokens[i + 1]));
+                i += 1;
+            }
+            else
+            {
+                // 未知记录无法确定占几个 token：停下，不猜后续字段。
+                break;
+            }
+        }
+        return entries;
+    }
+
+    /// <summary>
+    /// 解析 <c>--numstat -z</c>：普通记录是 <c>added\tremoved\tpath\0</c>；
+    /// 重命名 / 复制是 <c>added\tremoved\t\0old\0new\0</c>（路径字段为空，后两个 token 才是旧 / 新路径），
+    /// 键按新路径。二进制文件的 added / removed 是 <c>-</c>，统一记 -1。
+    /// </summary>
+    private static Dictionary<string, (int Added, int Removed)> ParseNumStatZ(string output)
+    {
+        var map = new Dictionary<string, (int, int)>(StringComparer.OrdinalIgnoreCase);
+        var tokens = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            var record = tokens[i];
+            var tab1 = record.IndexOf('\t');
+            if (tab1 <= 0) continue;
+            var tab2 = record.IndexOf('\t', tab1 + 1);
+            if (tab2 < 0) continue;
+            var addedText = record[..tab1];
+            var removedText = record[(tab1 + 1)..tab2];
+            var path = record[(tab2 + 1)..];
+            if (path.Length == 0)
+            {
+                if (i + 2 >= tokens.Length) break;
+                i += 2;
+                path = tokens[i];
+            }
+            if (path.Length == 0) continue;
+            map[path] = (int.TryParse(addedText, out var added) ? added : -1,
+                int.TryParse(removedText, out var removed) ? removed : -1);
+        }
+        return map;
     }
 
     /// <summary>

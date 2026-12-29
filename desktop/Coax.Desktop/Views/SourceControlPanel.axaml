@@ -163,9 +163,10 @@
       </StackPanel>
     </Border>
 
-    <!-- Git 输出：菜单里的命令与 stdout/stderr 落在这里；失败时自动展开。 -->
+    <!-- Git 输出：菜单里的命令与 stdout/stderr 落在这里；失败时自动展开。
+         高度由上方分隔条拖动（写进布局清单），不再写死 MaxHeight。 -->
     <Border DockPanel.Dock="Bottom" Classes="scmOutputBox" IsVisible="{Binding GitOutputVisible}"
-            Margin="0,6,0,0" MaxHeight="190">
+            Height="{Binding GitOutputHeight}" Margin="0,6,0,0">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Classes="fieldDesc" Text="Git Output" VerticalAlignment="Center" />
@@ -180,97 +181,35 @@
       </DockPanel>
     </Border>
 
-    <!-- 三块区块共用一个滚动面：Changes / Staged Changes → Repositories → Graph。
-         右侧留 12px：Avalonia 的覆盖式滚动条不占布局宽度，不留白时计数与作者会被压住。 -->
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
-      <StackPanel Margin="0,0,12,0">
-        <!-- 1) Changes / Staged Changes：组行 + 文件行（列表 / 树两态）。 -->
-        <ItemsControl x:Name="ChangeList" ItemsSource="{Binding FlatItems}" IsVisible="{Binding ShowFlat}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <StackPanel />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.DataTemplates>
-            <DataTemplate x:DataType="vm:SourceControlGroupRow">
-              <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Key, StringFormat='scm-group:{0}'}"
-                      ToolTip.Tip="{Binding Title}"
-                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleGroupCommand}"
-                      CommandParameter="{Binding Key}">
-                <Button.ContextFlyout>
-                  <MenuFlyout>
-                    <MenuItem Header="Stage All Changes"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageAllCommand}" />
-                    <MenuItem Header="Unstage All Changes"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageAllCommand}" />
-                    <MenuItem Header="Discard All Changes…"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardAllCommand}" />
-                  </MenuFlyout>
-                </Button.ContextFlyout>
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                  <ctl:CoaxIcon Grid.Column="0" Classes="ftArrow scmSectionArrow"
-                                Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
-                  <TextBlock Grid.Column="1" Classes="ftName scmSectionTitle" Text="{Binding Title}"
-                             TextTrimming="CharacterEllipsis" />
-                  <TextBlock Grid.Column="2" Classes="scmCount" Text="{Binding CountText}" />
-                </Grid>
-              </Button>
-            </DataTemplate>
-            <DataTemplate x:DataType="svc:ChangeEntry">
-              <Button Classes="ftRow scmFile" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-list:{0}'}" ToolTip.Tip="{Binding Path}"
-                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
-                      CommandParameter="{Binding}">
-                <Button.ContextFlyout>
-                  <MenuFlyout>
-                    <MenuItem Header="Stage Changes" IsVisible="{Binding CanStage}"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
-                              CommandParameter="{Binding}" />
-                    <MenuItem Header="Unstage" IsVisible="{Binding CanUnstage}"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
-                              CommandParameter="{Binding}" />
-                    <MenuItem Header="Discard Changes…" IsVisible="{Binding GitActionable}"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
-                              CommandParameter="{Binding}" />
-                    <Separator IsVisible="{Binding GitActionable}" />
-                    <MenuItem Header="Open File"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
-                              CommandParameter="{Binding}" />
-                  </MenuFlyout>
-                </Button.ContextFlyout>
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                  <ctl:CoaxIcon Grid.Column="0" Classes="ftIcon" Data="{StaticResource IconFile}" />
-                  <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding FileName}"
-                             TextTrimming="CharacterEllipsis" />
-                  <TextBlock Grid.Column="2" Classes="scmPath" Text="{Binding FolderText}"
-                             TextTrimming="CharacterEllipsis" MaxWidth="120" />
-                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
-                    <TextBlock Classes="scmDelta" Text="{Binding DeltaText}" VerticalAlignment="Center" />
-                    <TextBlock Classes="scmLetter"
-                               Classes.gitNew="{Binding GitIsNew}"
-                               Classes.gitDeleted="{Binding GitIsDeleted}"
-                               Classes.gitModified="{Binding GitIsModified}"
-                               Text="{Binding GitLetter}" />
-                  </StackPanel>
-                </Grid>
-              </Button>
-            </DataTemplate>
-          </ItemsControl.DataTemplates>
-        </ItemsControl>
+    <!-- Git 输出与列表之间的分界：普通 Border 拖动（高度写回 GitOutputHeight，松手落盘）。 -->
+    <Panel DockPanel.Dock="Bottom" Height="6" IsVisible="{Binding GitOutputVisible}">
+      <Border Classes="scmSectionRule" Margin="0" VerticalAlignment="Center" IsHitTestVisible="False" />
+      <Border x:Name="ScmOutputSplitter" AutomationProperties.AutomationId="ScmOutputSplitter"
+              Background="Transparent" Cursor="SizeNorthSouth"
+              PointerPressed="OnGitOutputSplitterPressed"
+              PointerMoved="OnGitOutputSplitterMoved"
+              PointerReleased="OnGitOutputSplitterReleased" />
+    </Panel>
 
-        <!-- Tree view: one directory tree per group, headed by a collapsible group row. -->
-        <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <StackPanel />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:SourceControlNode">
-              <Panel>
-                <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-group:{0}'}"
-                        IsVisible="{Binding IsGroup}" ToolTip.Tip="{Binding Name}"
+    <!-- 三块区块各占一行、各自滚动：分隔条可拖，高度按 VM 的偏好值等比缩放（对齐 VS Code 的 SCM 视图）。
+         折叠的区块只留组行高度，剩余高度让给其余块；行高计算见 SourceControlPanel.axaml.cs 的 ApplySectionRows。 -->
+    <Grid x:Name="ScmSections" RowDefinitions="*,5,*,5,*" Margin="0,0,12,0"
+          SizeChanged="OnScmSectionsSizeChanged">
+      <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
+        <StackPanel>
+          <!-- 1) Changes / Staged Changes：组行 + 文件行（列表 / 树两态）。 -->
+          <ItemsControl x:Name="ChangeList" ItemsSource="{Binding FlatItems}" IsVisible="{Binding ShowFlat}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.DataTemplates>
+              <DataTemplate x:DataType="vm:SourceControlGroupRow">
+                <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Key, StringFormat='scm-group:{0}'}"
+                        ToolTip.Tip="{Binding Title}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleGroupCommand}"
-                        CommandParameter="{Binding Path}">
+                        CommandParameter="{Binding Key}">
                   <Button.ContextFlyout>
                     <MenuFlyout>
                       <MenuItem Header="Stage All Changes"
@@ -284,71 +223,155 @@
                   <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                     <ctl:CoaxIcon Grid.Column="0" Classes="ftArrow scmSectionArrow"
                                   Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
-                    <TextBlock Grid.Column="1" Classes="ftName scmSectionTitle" Text="{Binding Name}"
+                    <TextBlock Grid.Column="1" Classes="ftName scmSectionTitle" Text="{Binding Title}"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock Grid.Column="2" Classes="scmCount" Text="{Binding CountText}" />
                   </Grid>
                 </Button>
-                <Button Classes="ftRow dir scmFolder" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFolder}"
-                        ToolTip.Tip="{Binding Path}"
-                        Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
-                        CommandParameter="{Binding}">
-                  <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}">
-                    <Border Grid.Column="0" Width="{Binding IndentWidth}" />
-                    <ctl:CoaxIcon Grid.Column="1" Classes="ftArrow"
-                                  Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
-                    <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon" Data="{StaticResource IconFolder}" />
-                    <TextBlock Grid.Column="3" Classes="ftName" Text="{Binding Name}"
-                               TextTrimming="CharacterEllipsis" Margin="4,0,4,0" />
-                    <TextBlock Grid.Column="4" Classes="scmCount" Text="{Binding CountText}" />
-                  </Grid>
-                </Button>
-                <Button Classes="ftRow scmFile" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFile}"
-                        ToolTip.Tip="{Binding Path}"
+              </DataTemplate>
+              <DataTemplate x:DataType="svc:ChangeEntry">
+                <Button Classes="ftRow scmFile" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-list:{0}'}" ToolTip.Tip="{Binding Path}"
                         Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
-                        CommandParameter="{Binding Entry}">
+                        CommandParameter="{Binding}">
                   <Button.ContextFlyout>
                     <MenuFlyout>
-                      <MenuItem Header="Stage Changes" IsVisible="{Binding Entry.CanStage}"
+                      <MenuItem Header="Stage Changes" IsVisible="{Binding CanStage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
-                                CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="Unstage" IsVisible="{Binding Entry.CanUnstage}"
+                                CommandParameter="{Binding}" />
+                      <MenuItem Header="Unstage" IsVisible="{Binding CanUnstage}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
-                                CommandParameter="{Binding Entry}" />
-                      <MenuItem Header="Discard Changes…" IsVisible="{Binding Entry.GitActionable}"
+                                CommandParameter="{Binding}" />
+                      <MenuItem Header="Discard Changes…" IsVisible="{Binding GitActionable}"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
-                                CommandParameter="{Binding Entry}" />
-                      <Separator IsVisible="{Binding Entry.GitActionable}" />
+                                CommandParameter="{Binding}" />
+                      <Separator IsVisible="{Binding GitActionable}" />
                       <MenuItem Header="Open File"
                                 Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
-                                CommandParameter="{Binding Entry}" />
+                                CommandParameter="{Binding}" />
                     </MenuFlyout>
                   </Button.ContextFlyout>
-                  <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                    <Border Grid.Column="0" Width="{Binding IndentWidth}" />
-                    <ctl:CoaxIcon Grid.Column="1" Classes="ftIcon" Data="{StaticResource IconFile}" />
-                    <TextBlock Grid.Column="2" Classes="ftName" Text="{Binding Name}"
-                               TextTrimming="CharacterEllipsis" Margin="2,0,0,0" />
-                    <TextBlock Grid.Column="3" Classes="scmDelta" Text="{Binding Entry.DeltaText}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="4" Classes="scmLetter"
-                               Classes.gitNew="{Binding Entry.GitIsNew}"
-                               Classes.gitDeleted="{Binding Entry.GitIsDeleted}"
-                               Classes.gitModified="{Binding Entry.GitIsModified}"
-                               Text="{Binding Entry.GitLetter}" />
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                    <ctl:CoaxIcon Grid.Column="0" Classes="ftIcon" Data="{StaticResource IconFile}" />
+                    <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding FileName}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="2" Classes="scmPath" Text="{Binding FolderText}"
+                               TextTrimming="CharacterEllipsis" MaxWidth="120" />
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+                      <TextBlock Classes="scmDelta" Text="{Binding DeltaText}" VerticalAlignment="Center" />
+                      <TextBlock Classes="scmLetter"
+                                 Classes.gitNew="{Binding GitIsNew}"
+                                 Classes.gitDeleted="{Binding GitIsDeleted}"
+                                 Classes.gitModified="{Binding GitIsModified}"
+                                 Text="{Binding GitLetter}" />
+                    </StackPanel>
                   </Grid>
                 </Button>
-              </Panel>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+              </DataTemplate>
+            </ItemsControl.DataTemplates>
+          </ItemsControl>
 
-        <!-- 0 条改动的空态：组标题下补一行说明（VS Code 的 Changes 组同样保留标题与计数）。 -->
-        <TextBlock Classes="scmSectionEmpty" Text="{Binding ChangesEmptyText}"
-                   IsVisible="{Binding ShowChangesEmptyHint}" Margin="22,0,0,6" />
+          <!-- Tree view: one directory tree per group, headed by a collapsible group row. -->
+          <ItemsControl x:Name="ChangeTree" ItemsSource="{Binding TreeRows}" IsVisible="{Binding ShowTree}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SourceControlNode">
+                <Panel>
+                  <Button Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-group:{0}'}"
+                          IsVisible="{Binding IsGroup}" ToolTip.Tip="{Binding Name}"
+                          Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleGroupCommand}"
+                          CommandParameter="{Binding Path}">
+                    <Button.ContextFlyout>
+                      <MenuFlyout>
+                        <MenuItem Header="Stage All Changes"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageAllCommand}" />
+                        <MenuItem Header="Unstage All Changes"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageAllCommand}" />
+                        <MenuItem Header="Discard All Changes…"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardAllCommand}" />
+                      </MenuFlyout>
+                    </Button.ContextFlyout>
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                      <ctl:CoaxIcon Grid.Column="0" Classes="ftArrow scmSectionArrow"
+                                    Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                      <TextBlock Grid.Column="1" Classes="ftName scmSectionTitle" Text="{Binding Name}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Grid.Column="2" Classes="scmCount" Text="{Binding CountText}" />
+                    </Grid>
+                  </Button>
+                  <Button Classes="ftRow dir scmFolder" AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFolder}"
+                          ToolTip.Tip="{Binding Path}"
+                          Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ToggleFolderCommand}"
+                          CommandParameter="{Binding}">
+                    <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceXs}">
+                      <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                      <ctl:CoaxIcon Grid.Column="1" Classes="ftArrow"
+                                    Data="{Binding IsExpanded, Converter={x:Static conv:ToggleIconConverter.Instance}, ConverterParameter=IconChevronDown|IconChevronRight}" />
+                      <ctl:CoaxIcon Grid.Column="2" Classes="ftIcon" Data="{StaticResource IconFolder}" />
+                      <TextBlock Grid.Column="3" Classes="ftName" Text="{Binding Name}"
+                                 TextTrimming="CharacterEllipsis" Margin="4,0,4,0" />
+                      <TextBlock Grid.Column="4" Classes="scmCount" Text="{Binding CountText}" />
+                    </Grid>
+                  </Button>
+                  <Button Classes="ftRow scmFile" AutomationProperties.AutomationId="{Binding Entry.Path, StringFormat='scm-tree:{0}'}" IsVisible="{Binding IsFile}"
+                          ToolTip.Tip="{Binding Path}"
+                          Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenDiffCommand}"
+                          CommandParameter="{Binding Entry}">
+                    <Button.ContextFlyout>
+                      <MenuFlyout>
+                        <MenuItem Header="Stage Changes" IsVisible="{Binding Entry.CanStage}"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).StageFileCommand}"
+                                  CommandParameter="{Binding Entry}" />
+                        <MenuItem Header="Unstage" IsVisible="{Binding Entry.CanUnstage}"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).UnstageFileCommand}"
+                                  CommandParameter="{Binding Entry}" />
+                        <MenuItem Header="Discard Changes…" IsVisible="{Binding Entry.GitActionable}"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).DiscardFileCommand}"
+                                  CommandParameter="{Binding Entry}" />
+                        <Separator IsVisible="{Binding Entry.GitActionable}" />
+                        <MenuItem Header="Open File"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenFileCommand}"
+                                  CommandParameter="{Binding Entry}" />
+                      </MenuFlyout>
+                    </Button.ContextFlyout>
+                    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                      <Border Grid.Column="0" Width="{Binding IndentWidth}" />
+                      <ctl:CoaxIcon Grid.Column="1" Classes="ftIcon" Data="{StaticResource IconFile}" />
+                      <TextBlock Grid.Column="2" Classes="ftName" Text="{Binding Name}"
+                                 TextTrimming="CharacterEllipsis" Margin="2,0,0,0" />
+                      <TextBlock Grid.Column="3" Classes="scmDelta" Text="{Binding Entry.DeltaText}" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="4" Classes="scmLetter"
+                                 Classes.gitNew="{Binding Entry.GitIsNew}"
+                                 Classes.gitDeleted="{Binding Entry.GitIsDeleted}"
+                                 Classes.gitModified="{Binding Entry.GitIsModified}"
+                                 Text="{Binding Entry.GitLetter}" />
+                    </Grid>
+                  </Button>
+                </Panel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
 
-        <!-- 2) Repositories：工作区里的仓库（单行：名称 / 分支 / ↑↓ / 待提交数），点行切活动仓库。 -->
-        <Border Classes="scmSectionRule" />
-        <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+          <!-- 0 条改动的空态：组标题下补一行说明（VS Code 的 Changes 组同样保留标题与计数）。 -->
+          <TextBlock Classes="scmSectionEmpty" Text="{Binding ChangesEmptyText}"
+                     IsVisible="{Binding ShowChangesEmptyHint}" Margin="22,0,0,6" />
+        </StackPanel>
+      </ScrollViewer>
+
+      <Border Grid.Row="1" Classes="scmSectionRule" Margin="0" VerticalAlignment="Center" IsHitTestVisible="False" />
+      <Border Grid.Row="1" x:Name="ScmChangesSplitter" AutomationProperties.AutomationId="ScmChangesSplitter"
+              Background="Transparent" Cursor="SizeNorthSouth"
+              PointerPressed="OnScmSectionSplitterPressed"
+              PointerMoved="OnScmSectionSplitterMoved"
+              PointerReleased="OnScmSectionSplitterReleased"
+              DoubleTapped="OnScmSectionSplitterDoubleTapped" />
+
+      <!-- 2) Repositories：工作区里的仓库（单行：名称 / 分支 / ↑↓ / 待提交数），点行切活动仓库。 -->
+      <DockPanel Grid.Row="2">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,2,0,0">
           <Button Grid.Column="0" Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="scm-group:repositories"
                   ToolTip.Tip="Git repositories in this workspace"
                   Command="{Binding ToggleRepositoriesCommand}">
@@ -370,57 +393,71 @@
             <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
           </Button>
         </Grid>
-        <ItemsControl ItemsSource="{Binding Repositories}" IsVisible="{Binding ShowRepositories}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <StackPanel />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:RepositoryRow">
-              <Button Classes="ftRow scmRepo" Classes.active="{Binding IsActive}"
-                      AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-repo:{0}'}"
-                      ToolTip.Tip="{Binding Tip}"
-                      Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).SelectRepositoryCommand}"
-                      CommandParameter="{Binding}">
-                <Button.ContextFlyout>
-                  <MenuFlyout>
-                    <MenuItem Header="Open Changes"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).SelectRepositoryCommand}"
-                              CommandParameter="{Binding}" />
-                    <Separator />
-                    <MenuItem Header="Fetch"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoFetchCommand}"
-                              CommandParameter="{Binding}" />
-                    <MenuItem Header="Pull"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoPullCommand}"
-                              CommandParameter="{Binding}" />
-                    <MenuItem Header="Push"
-                              Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoPushCommand}"
-                              CommandParameter="{Binding}" />
-                  </MenuFlyout>
-                </Button.ContextFlyout>
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
-                  <ctl:CoaxIcon Grid.Column="0" Classes="ftIcon" Data="{StaticResource IconRepo}" />
-                  <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}"
-                              IsVisible="{Binding ShowBranch}">
-                    <ctl:CoaxIcon Classes="ftIcon" Data="{StaticResource IconGitBranch}" />
-                    <TextBlock Classes="scmPath" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" MaxWidth="110" />
-                  </StackPanel>
-                  <TextBlock Grid.Column="3" Classes="scmDelta" Text="{Binding SyncText}"
-                             IsVisible="{Binding ShowSync}" VerticalAlignment="Center" />
-                </Grid>
-              </Button>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <TextBlock Classes="scmSectionEmpty" Text="{Binding RepositoriesEmptyText}"
-                   IsVisible="{Binding !HasRepositories}" Margin="22,0,0,6" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
+          <StackPanel>
+            <ItemsControl ItemsSource="{Binding Repositories}" IsVisible="{Binding ShowRepositories}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:RepositoryRow">
+                  <Button Classes="ftRow scmRepo" Classes.active="{Binding IsActive}"
+                          AutomationProperties.AutomationId="{Binding Path, StringFormat='scm-repo:{0}'}"
+                          ToolTip.Tip="{Binding Tip}"
+                          Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).SelectRepositoryCommand}"
+                          CommandParameter="{Binding}">
+                    <Button.ContextFlyout>
+                      <MenuFlyout>
+                        <MenuItem Header="Open Changes"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).SelectRepositoryCommand}"
+                                  CommandParameter="{Binding}" />
+                        <Separator />
+                        <MenuItem Header="Fetch"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoFetchCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="Pull"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoPullCommand}"
+                                  CommandParameter="{Binding}" />
+                        <MenuItem Header="Push"
+                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).RepoPushCommand}"
+                                  CommandParameter="{Binding}" />
+                      </MenuFlyout>
+                    </Button.ContextFlyout>
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
+                      <ctl:CoaxIcon Grid.Column="0" Classes="ftIcon" Data="{StaticResource IconRepo}" />
+                      <TextBlock Grid.Column="1" Classes="ftName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource CoaxSpace2xs}"
+                                  IsVisible="{Binding ShowBranch}">
+                        <ctl:CoaxIcon Classes="ftIcon" Data="{StaticResource IconGitBranch}" />
+                        <TextBlock Classes="scmPath" Text="{Binding Branch}" TextTrimming="CharacterEllipsis" MaxWidth="110" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="3" Classes="scmDelta" Text="{Binding SyncText}"
+                                 IsVisible="{Binding ShowSync}" VerticalAlignment="Center" />
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Classes="scmSectionEmpty" Text="{Binding RepositoriesEmptyText}"
+                       IsVisible="{Binding !HasRepositories}" Margin="22,0,0,6" />
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
 
-        <!-- 3) Graph：面板内的提交列表（圆点 + 标题 + 引用胶囊 + 作者），展开时按需取历史。 -->
-        <Border Classes="scmSectionRule" />
-        <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+      <Border Grid.Row="3" Classes="scmSectionRule" Margin="0" VerticalAlignment="Center" IsHitTestVisible="False" />
+      <Border Grid.Row="3" x:Name="ScmGraphSplitter" AutomationProperties.AutomationId="ScmGraphSplitter"
+              Background="Transparent" Cursor="SizeNorthSouth"
+              PointerPressed="OnScmSectionSplitterPressed"
+              PointerMoved="OnScmSectionSplitterMoved"
+              PointerReleased="OnScmSectionSplitterReleased"
+              DoubleTapped="OnScmSectionSplitterDoubleTapped" />
+
+      <!-- 3) Graph：面板内的提交列表（圆点 + 标题 + 引用胶囊 + 作者），展开时按需取历史。
+           点提交行打开 Diff 覆盖层（左侧 = 该提交的变更文件），不再把 git show 文本倒进 Git Output。 -->
+      <DockPanel Grid.Row="4">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,2,0,0">
           <Button Grid.Column="0" Classes="ftRow dir scmGroup" AutomationProperties.AutomationId="scm-group:graph"
                   ToolTip.Tip="Commit history of the active repository"
                   Command="{Binding ToggleGraphCommand}">
@@ -437,10 +474,8 @@
             <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
           </Button>
         </Grid>
-        <Panel IsVisible="{Binding ShowGraphContent}">
-          <TextBlock Classes="scmSectionEmpty" Text="{Binding GraphEmptyText}"
-                     IsVisible="{Binding ShowGraphEmpty}" Margin="22,0,0,6" />
-          <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True"
+        <Panel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True"
                         IsVisible="{Binding ShowGraphRows}">
             <ItemsControl ItemsSource="{Binding CommitGraphRows}">
               <ItemsControl.ItemsPanel>
@@ -457,11 +492,8 @@
                           CommandParameter="{Binding}">
                     <Button.ContextFlyout>
                       <MenuFlyout>
-                        <MenuItem Header="Show Commit Details"
+                        <MenuItem Header="View Changed Files in Diff"
                                   Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).OpenCommitCommand}"
-                                  CommandParameter="{Binding}" />
-                        <MenuItem Header="Show Commit Diff"
-                                  Command="{Binding $parent[UserControl].((vm:SourceControlViewModel)DataContext).ShowCommitDiffCommand}"
                                   CommandParameter="{Binding}" />
                       </MenuFlyout>
                     </Button.ContextFlyout>
@@ -491,10 +523,12 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
           </ScrollViewer>
+          <TextBlock Classes="scmSectionEmpty" Text="{Binding GraphEmptyText}"
+                     IsVisible="{Binding ShowGraphEmpty}" Margin="22,0,0,6" />
           <TextBlock Classes="scmSectionEmpty" Text="Loading commit graph…"
                      IsVisible="{Binding GraphLoading}" Margin="22,0,0,6" />
         </Panel>
-      </StackPanel>
-    </ScrollViewer>
+      </DockPanel>
+    </Grid>
   </DockPanel>
 </UserControl>

@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-29。目录按状态划分，158 篇文档：待实现 3 篇、已完成 134 篇、废弃 21 篇。
+> 最后整理：2026-12-29。目录按状态划分，166 篇文档：待实现 3 篇、已完成 142 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 133 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 142 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -36,13 +36,21 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（133）
+## 3. 已完成（142）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-29-scm-sections-split-and-commit-diff.md` | 源代码管理三块区块改为稳定分界 + 可拖高度（含 Git Output，高度写进 `ScmLayout` 持久化）；点 Graph 提交打开同一条 Diff 覆盖层（左侧 = `git diff-tree` 的该提交变更文件，单文件 diff 点开才生成），删除「点提交 → `git show` 写 Git Output」旧支路 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`SourceControlSectionsTests` 9/9（新增高度往返 / clamp / 提交文件集映射 / merge 空集 / 旧输出支路移除断言；全量 1710 例仅 1 红来自他人未提交的 `MailPageView.axaml` 字号）；`probe.ps1 shot source-control -Full` 13/13（`scmRows.default [277,111,145]`、拖动写回 `vm=[217,171,145]`、`scmCommitDiff files=10==git expected`、`gitOutput=False`）；真实鼠标拖动未目视 |
+| `done/2026-12-29-test-cleanup.md` | 测试代码清理：删 `B3_8UiRefactorTests`（8 条源码文本断言，4 条已因合法实现改动而红）、重复的 Grep 边界用例、server 端重复的 `ToolOutputStoreTests`（4 条）；补 1 条覆写不新增落盘文件的断言 | 已完成（2026-12-29 归档）：`build.ps1 -Dev` 0 warning / 0 error；桌面 1714 → 1705 条、失败 6 → 1（剩余红为他人未提交的 `MailPageView.axaml` 字号字面量）；server 654/654 |
+| `done/2026-12-29-mail-browse-and-todo-target.md` | 邮箱页可查看邮件（账户选择 / 最近 30 封 / 正文与附件 / 翻页）；Mail 规则新增 `target=todo`，命中后按稳定 id 写入目标工作区 TODO 队列，由自动驾驶起独立会话 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`MailCoreTests` 23/23；`probe.ps1 shot mainpanel -Full` 16/16（`MP12/mail` browse[combo=True selected=probe todoTarget=True]）；真实邮箱服务直调 670 封、可读 GitHub 失败通知；未在真实桌面目视组合链路 |
+| `done/2026-12-29-todo-completion-superagent-gate.md` | TODO 完成权收口：执行会话 `todo_complete` 只提交完成申请（新状态 `review`），Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done 并记录验证者、时间与依据；无 Super 时停在待验证，不重试、不自报完成 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast -NoKill` 0 warning / 0 error；Todo/Superagent/Mcp/B1bHostBridge 定向单测 377/377；新增 / 改写用例见该文 §8；真实宿主 Super 在线确认与 `todo-bound` 探针未跑 |
+| `done/2026-12-29-mail-service-packaging.md` | 发布链路补齐邮箱服务：`publish.ps1` / `publish-aot.ps1` 都发布自包含单文件 `Coax.MailService.exe` 并跑 `--selftest`；`package-integrity` 增 `-RequireMailService`；`run.ps1` / `run-aot.ps1` 缺件即触发重发 | 已完成（2026-12-29 归档）：IL 包 165.3 MiB / 275 文件、AOT 包 127.7 MiB / 17 文件均含邮箱服务，自检 10/10；旧启动目录按新规则判 `必需文件缺失`；`run.ps1 -NoBuild` 启动后桌面从包目录拉起 `Coax.MailService.exe` |
+| `done/2026-12-29-transcript-row-host-recycle.md` | 会话流行容器复用：`TranscriptRowHost` 缓存子树 + 分类型回收池（24），池满释放子树；锚点 / 折叠 / 持久化判定同步 | 已完成（2026-12-29 归档）：build 0/0；相关单测 79/79；行树重建 677→272、存活 `MarkdownView` 1,603→22、live heap 1,710→326 MB，8 分钟扫描末 priv 455 MB |
+| `done/2026-12-29-transcript-scroll-soak-evidence.md` | soak 滚动取证：逐拍记录请求 / 回读偏移、行程与实现区间，到顶自动翻「显示更早」；新增 `--mem-soak-earlier-pages` / `--mem-soak-scroll-stop` | 已完成（2026-12-29 归档）：build 0/0；未翻页 soak 行程仅 2,667 px（4.7 屏）、翻页后 264,895 px / 19 页 / 218 行；停手后对象回落、无无界托管泄漏 |
 | `done/2026-12-29-component-perf-audit.md` | 组件级复核：文件查看器查找防抖 + 命中索引，56 处垂直滚动面全部接平滑滚轮（含 MarkdownView 内 JSON / 代码块），工具输出与回合 diff 分块虚拟化，文件查看器复制族统一重试与失败提示，会话流横幅去 UI 线程读盘，文件树/SCM/会话/面板列表整表 Reset，浮层 200 ms 退场与追加行渐入，字号守卫收口 | 已完成（2026-12-29 归档）：build 0/0；相关单测 74/74（字号守卫转绿）；`ui-surface` 探针 31/31（exit 0，含 `viewer-wheel` 中间帧）；`fold` 36/37（唯一红为既有 `thought.end.chase` 偶发，见该文 §13.5） |
 | `done/2026-12-29-motion-perceived-smoothness.md` | 体感动效：8 个按钮类补 ≤100 ms 按压反馈；会话流滚轮按 48 px/格、55 ms 时间常数插值，精度滚动/修饰键/内层滚动容器/关动效全部旁路 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`TranscriptAutoScrollTests` 6/6（含 2 条新增）；演示页 `todo/2026-12-29-motion-demos.html` 自检 8/8；其余项（乐观更新/弹簧跟随/overscan/边缘渐隐）已存在，Flip 不适用、浮层退出已由 `done/2026-12-29-component-perf-audit.md` 补上，见该文 §2 |
 | `done/2026-12-29-session-history-batched-load.md` | Session history 首屏慢：从「递归遍历整盘 + 每条 summary.json 重读解析」改为按文件 mtime 从新到旧分批异步加载（128 文件/批，首屏 3 页后收手，`Load More` 续读），`summary.json` 解析结果按路径 + mtime + size 缓存 | 已完成（2026-12-29 归档）：真实历史 1 501 文件 / 1.51 MB，首屏首批 128 条 / 57.9 ms（旧递归枚举单项 ~4 s），整盘补齐 101.9 ms，缓存热 0 次解析 / 31.7 ms；`SessionBatchedLoadTests` 5 例 + 原 `SessionDiscoveryTests` 5 例；端到端目视与滚到底自动续读记 BACKLOG §3 |
+| `done/2026-12-29-super-slash-commands.md` | Super 输入栏斜杠命令：Super 会话按 ACP `available_commands_update` 同一契约发布 `/compact` `/new` `/history` `/stop` `/help`，选中即由会话本机执行、原文不进模型 prompt；ACP 表面仍插入文本交给 agent | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；相关单测 69/69；`probe.ps1 shot superagent` 29/29（SA11 全绿）、`probe.ps1 shot slash` 8/8（ACP 插入语义不变）；真实模型压缩与真实桌面目视未走 |
 | `done/2026-12-28-idle-perf-cpu-memory.md` | 按 12-28 内存日志做空闲态对账：`priv` 稳定在 440 MB 硬上限之上导致压缩回路每 45 s 一次（`compact`/`gc` 各 +80/h、`gcPause` +8.2 s/h、`cpuSec` +14 s/h）；改提交触发为「压缩后底座 + 10 MB」并 5 s 后判定收益，claim 看护改文件戳轮询，内存读数去重 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；定向单测 32/32（含 2 条新增）；压低触发线 A/B 同 102 s：`compact` 14→3、`gcPause` 704→222 ms、`privPeak` 282→281；生产 7 会话长序列复测与 `alloc` 剩余归因记 BACKLOG §2.23 |
 | `done/2026-12-28-coax-mail-inbox.md` | COAX 内置邮箱：MailKit 收信（多账户 / OAuth2 / UID 游标）、JSONC 账户与规则、确定顺序求值、Message-Id 去重与每分钟限流、命中后接 `AutomationService.SuperTurn` / 工作区 `RunAgentPrompt`；邮箱面板（账户 / 规则 / 队列 / 日志） | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`--filter FullyQualifiedName~Mail` 21/21；`probe.ps1 shot mainpanel -Full` 16/16（新增 `MP12/mail`：panel=Mail、rows=1/1、editor=True、draftFields=5），截图 `90-mainpanel-mail.png`；真实邮箱端到端与 AOT 运行时未验证，边界见该文 §10 |
 | `done/2026-12-28-superagent-independent-process.md` | Super Agent 模型层拆成独立 exe（`desktop/Coax.SuperAgent`）：stdio NDJSON 协议、懒启动、免重启重载；会话循环 / 工具 / 记忆 / TODO 留在桌面进程 | 已完成（2026-12-28 归档）：独立 build / publish 0 warning；`--selftest` 16/16；`build.ps1` 全量通过（`SUPERAGENT-MERGE added=4`，stage 125.5 MiB）；`probe.ps1 shot superagent` 24/24（SA2/lazy、SA8/reload 为新增）；Superagent 单测 256/256；边界见该文 §8 |

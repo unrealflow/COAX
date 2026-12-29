@@ -241,16 +241,17 @@ public partial class MainWindow
                 after2.BlockedReason == SuperagentBoundTodoLifecycle.EndedWithoutDoneReason,
                 $"status={after2?.Status} reason='{after2?.BlockedReason}' bound='{bound2}'");
 
-            // ───────── TB9：首回合内直接 todo_complete（模拟执行会话提交）→ Done 不得被回收成 Paused ─────────
+            // ───────── TB9：首回合 todo_complete 只提交申请 → Review；Super 确认后才 Done，不得被回收成 Paused ─────────
             var write3 = await Dispatcher.UIThread.InvokeAsync(() =>
                 host.SuperagentCreateTodo(probeWs, "绑定探针 TODO 3", "首回合内完成", null, null, null));
             var todo3 = write3.Created?.Id ?? "";
             host.SuperagentResetCreateLimit();
-            // 派发返回前（首回合在飞）完成条目：回收读到 Done 时只清绑定。
+            // 派发返回前（首回合在飞）提交完成申请：回收读到 Review 时只清绑定。
             var dispatch3Task = host.SuperagentCreateSessionAsync(probeWs, task3, todo3);
             var running3 = await WaitAsync(() =>
                 vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Get(todo3)?.Status == TodoStatus.Running, 30000);
             JsonObject? completion = null;
+            var review3 = (TodoItem?)null;
             if (running3)
             {
                 var autopilot = vm.ProbeRuntimeOf(probeWs)?.Autopilot;
@@ -259,9 +260,21 @@ public partial class MainWindow
                     : await autopilot.CompleteToolAsync(todo3, "首回合完成", null,
                         [new TodoEvidence { Kind = TodoEvidenceKind.Note, Text = "探针在首回合模拟 todo_complete" }],
                         CancellationToken.None);
+                review3 = await Dispatcher.UIThread.InvokeAsync(
+                    () => vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Get(todo3));
             }
             var dispatch3 = await dispatch3Task;
             thirdLocal = dispatch3.Created?.LocalId;
+            // Super 的确认是唯一落 Done 的路径：探针直接调用命令面核心。
+            SuperagentOutcome? super3 = null;
+            if (review3 is { Status: TodoStatus.Review })
+            {
+                var reviewStore = await Dispatcher.UIThread.InvokeAsync(
+                    () => vm.ProbeWorkspaceAt(probeWs)?.TodoStore);
+                if (reviewStore is not null)
+                    super3 = await SuperagentTodoDetail.CompleteAsync(reviewStore, probeWs, todo3, "Super 验证",
+                        TodoPolicy.Read, null);
+            }
             var done3 = await Dispatcher.UIThread.InvokeAsync(
                 () => vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Get(todo3));
             var bound3 = thirdLocal is null
@@ -270,12 +283,16 @@ public partial class MainWindow
             var paused3 = await Dispatcher.UIThread.InvokeAsync(() =>
                 vm.ProbeWorkspaceAt(probeWs)?.TodoStore.RecentEventsFor(todo3, 20)
                     .Count(e => e.Kind == "todo.paused") ?? 0);
-            Check("TB9/done-first-turn",
+            Check("TB9/review-then-done",
                 running3 && completion?["ok"]?.GetValue<bool>() == true &&
-                dispatch3.Created is { Claimed: true } && done3 is { Status: TodoStatus.Done } &&
+                completion?["status"]?.GetValue<string>() == "review" &&
+                review3 is { Status: TodoStatus.Review } && super3 is { Error: null } &&
+                dispatch3.Created is { Claimed: true } &&
+                done3 is { Status: TodoStatus.Done, Review: { State: TodoReviewState.Approved, DecidedBy: "superagent" } } &&
                 bound3.Length == 0 && paused3 == 0,
-                $"running={running3} completeOk={completion?["ok"]} claimed={dispatch3.Created?.Claimed} " +
-                $"status={done3?.Status} bound='{bound3}' paused={paused3} result={completion?.ToJsonString()}");
+                $"running={running3} completeOk={completion?["ok"]} status={review3?.Status} " +
+                $"super={super3?.Error ?? "ok"} claimed={dispatch3.Created?.Claimed} " +
+                $"final={done3?.Status} verifiedBy={done3?.Review?.DecidedBy} bound='{bound3}' paused={paused3}");
         }
         catch (Exception ex)
         {

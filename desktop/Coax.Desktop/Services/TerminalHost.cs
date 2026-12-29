@@ -291,6 +291,13 @@ public sealed class TerminalHost : IDisposable
             }
 
             ShellName = Path.GetFileNameWithoutExtension(shellPath);
+            // 预执行门禁（第一层兜底）：PowerShell 会话在字节进 PTY 前先过文本规则；
+            // AST 门禁由启动脚本注入（TerminalGuardScript），这里覆盖它来不及生效的写入。
+            if (IsPowerShell(shellPath))
+            {
+                session.InputGuard = new TerminalInputGuard(
+                    text => EnqueueInput(session, Encoding.UTF8.GetBytes(text)), Trace);
+            }
             session.StartWriteLoop(WriteLoopAsync);
             // 控件模式不启泵：读循环属于终端控件，两处同时读会把字节流拆散。
             if (pumpOutput) _ = PumpOutputAsync(session, rawSink);
@@ -364,13 +371,20 @@ public sealed class TerminalHost : IDisposable
         if (session is null || text.Length == 0) return Task.CompletedTask;
         try
         {
-            EnqueueInput(session, Encoding.UTF8.GetBytes(text));
+            WriteInput(session, Encoding.UTF8.GetBytes(text));
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
             LastWriteError = ex.GetType().Name + ": " + ex.Message;
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>所有输入写入的统一入口：先过预执行门禁，命中时只回写错误、不再转发原命令。</summary>
+    private void WriteInput(Session session, byte[] bytes)
+    {
+        if (session.InputGuard is { } guard && !guard.TryAccept(bytes)) return;
+        EnqueueInput(session, bytes);
     }
 
     private void EnqueueInput(Session session, byte[] bytes)
@@ -452,13 +466,13 @@ public sealed class TerminalHost : IDisposable
         {
             if (count <= 0 || !_session.Alive) return;
             var copy = offset == 0 && count == buffer.Length ? buffer : buffer.AsSpan(offset, count).ToArray();
-            _host.EnqueueInput(_session, copy);
+            _host.WriteInput(_session, copy);
         }
 
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             if (!cancellationToken.IsCancellationRequested && buffer.Length > 0 && _session.Alive)
-                _host.EnqueueInput(_session, buffer.ToArray());
+                _host.WriteInput(_session, buffer.ToArray());
             return ValueTask.CompletedTask;
         }
     }
@@ -576,7 +590,15 @@ public sealed class TerminalHost : IDisposable
         }
     }
 
-    private static string ResolveShell()
+    /// <summary>shell 是否为 PowerShell（<c>pwsh</c> / Windows PowerShell）。空路径按本机探测结果判断。</summary>
+    internal static bool IsPowerShell(string? shellPath)
+    {
+        var name = Path.GetFileNameWithoutExtension(shellPath ?? ResolveShell());
+        return name.Equals("pwsh", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("powershell", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string ResolveShell()
     {
         foreach (var candidate in new[] { "pwsh.exe", "powershell.exe", "cmd.exe" })
         {
@@ -774,6 +796,8 @@ public sealed class TerminalHost : IDisposable
         public FileStream? Input;
         public FileStream? Output;
         public Stream? InputWriter;
+        /// <summary>PowerShell 会话的预执行门禁（其它 shell 为 null）。</summary>
+        public TerminalInputGuard? InputGuard;
         public readonly Channel<byte[]> Writes = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(InputQueueChunks)
         {
             FullMode = BoundedChannelFullMode.Wait,

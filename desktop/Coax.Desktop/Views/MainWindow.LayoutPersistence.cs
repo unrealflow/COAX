@@ -1009,11 +1009,11 @@ public partial class MainWindow : Window
     /// <summary>锚定窗口测量核心（静态提取便于单测计数）：presenter 缓存可用时不重查。</summary>
     internal static bool TryMeasureAnchorCore(
         TranscriptRow? primary, double primaryTop,
-        ref ContentPresenter? primaryPresenter,
-        List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)> anchorRows,
-        Func<TranscriptRow, ContentPresenter?> findPresenter,
-        Func<ContentPresenter, double?> presenterTop,
-        Func<ContentPresenter?, TranscriptRow, bool> isUsable,
+        ref TranscriptRowHost? primaryPresenter,
+        List<(TranscriptRow Row, double Top, TranscriptRowHost? Presenter)> anchorRows,
+        Func<TranscriptRow, TranscriptRowHost?> findPresenter,
+        Func<TranscriptRowHost, double?> presenterTop,
+        Func<TranscriptRowHost?, TranscriptRow, bool> isUsable,
         out double delta, out bool trusted,
         ref int lookupCount)
     {
@@ -1080,7 +1080,7 @@ public partial class MainWindow : Window
             scroll.Offset = new Vector(scroll.Offset.X, next);
     }
 
-    internal static bool IsUsableAnchorPresenter(ContentPresenter? presenter, TranscriptRow row) =>
+    internal static bool IsUsableAnchorPresenter(TranscriptRowHost? presenter, TranscriptRow row) =>
         presenter is not null &&
         ReferenceEquals(presenter.DataContext, row) &&
         presenter.Bounds.Height > 0 &&
@@ -1090,7 +1090,7 @@ public partial class MainWindow : Window
     private double? PresenterTop(TranscriptRow row) =>
         FindRowPresenter(row) is { } presenter ? PresenterTop(presenter) : null;
 
-    private double? PresenterTop(ContentPresenter presenter)
+    private double? PresenterTop(TranscriptRowHost presenter)
     {
         var scroll = _scroll;
         return scroll is null ? null : presenter.TranslatePoint(default, scroll)?.Y;
@@ -1131,7 +1131,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>行对应的已实现容器（批内成员也能命中）；虚拟化未实现时为 null。</summary>
-    private ContentPresenter? FindRowPresenter(TranscriptRow row)
+    private TranscriptRowHost? FindRowPresenter(TranscriptRow row)
     {
         if (TranscriptList is null) return null;
         if (TranscriptPanel is { } panel)
@@ -1139,12 +1139,12 @@ public partial class MainWindow : Window
             foreach (var (_, candidate, container) in panel.RealizedRowSnapshot)
             {
                 if (!ReferenceEquals(candidate, row)) continue;
-                if (container is ContentPresenter top && top.IsEffectivelyVisible) return top;
+                if (container is TranscriptRowHost top && top.IsEffectivelyVisible) return top;
                 break;
             }
         }
         // 批内成员不在顶层已实现行快照里，沿用树扫描兜底（锚点窗口会缓存 presenter，不在每拍重扫）。
-        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>())
         {
             if (!ReferenceEquals(presenter.DataContext, row)) continue;
             if (!presenter.IsEffectivelyVisible) continue;
@@ -1154,9 +1154,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>视口内的顶层行（批内成员不算），按顶边从上到下；优先读面板已实现行快照。</summary>
-    private List<(TranscriptRow Row, double Top, ContentPresenter Presenter)> VisibleTopLevelRows(int limit)
+    private List<(TranscriptRow Row, double Top, TranscriptRowHost Presenter)> VisibleTopLevelRows(int limit)
     {
-        var rows = new List<(TranscriptRow, double, ContentPresenter)>();
+        var rows = new List<(TranscriptRow, double, TranscriptRowHost)>();
         var scroll = _scroll;
         if (TranscriptList is null || scroll is null) return rows;
         var viewport = scroll.Viewport.Height;
@@ -1164,7 +1164,7 @@ public partial class MainWindow : Window
         {
             foreach (var (_, row, container) in panel.RealizedRowSnapshot)
             {
-                if (container is not ContentPresenter presenter || !presenter.IsEffectivelyVisible) continue;
+                if (container is not TranscriptRowHost presenter || !presenter.IsEffectivelyVisible) continue;
                 var top = presenter.TranslatePoint(default, scroll)?.Y;
                 if (top is null || top < -presenter.Bounds.Height || top > viewport) continue;
                 rows.Add((row, top.Value, presenter));
@@ -1172,7 +1172,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>())
             {
                 if (presenter.DataContext is not TranscriptRow row) continue;
                 if (!presenter.IsEffectivelyVisible) continue;

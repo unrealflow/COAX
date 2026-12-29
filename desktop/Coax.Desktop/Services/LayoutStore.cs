@@ -126,6 +126,36 @@ public sealed class WorkspaceLayout
     public ScmLayout? Scm { get; set; }
 }
 
+/// <summary>
+/// 源代码管理三块区块与 Git Output 的高度口径：面板拖动范围、布局写盘 clamp 与恢复都取这一份，
+/// 三处不各写一套上下限（改动只落这里）。
+/// </summary>
+public static class ScmSectionMetrics
+{
+    /// <summary>展开态区块的最小高度：再矮就折叠（拖动松手时低于这个值按折叠处理）。</summary>
+    public const double MinSectionHeight = 96;
+
+    public const double MaxSectionHeight = 1600;
+
+    public const double MinGitOutputHeight = 90;
+
+    public const double MaxGitOutputHeight = 480;
+
+    public const double DefaultChangesHeight = 420;
+
+    public const double DefaultRepositoriesHeight = 168;
+
+    public const double DefaultGraphHeight = 220;
+
+    public const double DefaultGitOutputHeight = 190;
+
+    public static double ClampSection(double value, double fallback) =>
+        double.IsFinite(value) ? Math.Clamp(value, MinSectionHeight, MaxSectionHeight) : fallback;
+
+    public static double ClampGitOutput(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, MinGitOutputHeight, MaxGitOutputHeight) : DefaultGitOutputHeight;
+}
+
 /// <summary>源代码管理页的三块可折叠区块与列表形态（对齐 VS Code SCM 视图的 Changes / Repositories / Graph）。</summary>
 public sealed class ScmLayout
 {
@@ -143,6 +173,19 @@ public sealed class ScmLayout
 
     /// <summary>提交图默认收起：展开才跑 <c>git log</c>，避免每次打开页签多一条子进程。</summary>
     public bool GraphExpanded { get; set; }
+
+    /// <summary>
+    /// 三块区块的高度（像素；缺字段 = 旧文件，按 <see cref="ScmSectionMetrics"/> 的默认值）。
+    /// 拖动分隔条释放时写入，恢复时按面板实际高度等比缩放。
+    /// </summary>
+    public double? ChangesHeight { get; set; }
+
+    public double? RepositoriesHeight { get; set; }
+
+    public double? GraphHeight { get; set; }
+
+    /// <summary>Git Output 框的高度（像素）；折叠 / 展开仍由面板的按钮控制。</summary>
+    public double? GitOutputHeight { get; set; }
 }
 
 /// <summary>
@@ -263,6 +306,7 @@ public static class LayoutStore
                 ? -1
                 : Math.Clamp(workspace.DetailsActiveTerminal, -1, terminals - 1);
             workspace.PaneTree = NormalizePaneTree(workspace);
+            workspace.Scm = NormalizeScm(workspace.Scm);
         }
 
         // 这里只挡住脏数据：真正的上下限按窗口宽度在 MainWindow.ApplyLayoutColumns 里求值，
@@ -335,6 +379,28 @@ public static class LayoutStore
 
     private static double ClampFinite(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    /// <summary>
+    /// 源代码管理区块高度：拖动上限与面板同源（<see cref="ScmSectionMetrics"/>）。
+    /// 缺字段保留 null（旧文件 = 面板用自己的默认值），脏值（NaN / 越界）回落到默认。
+    /// </summary>
+    private static ScmLayout? NormalizeScm(ScmLayout? scm)
+    {
+        if (scm is null) return null;
+        if (scm.ChangesHeight is { } changes)
+            scm.ChangesHeight = ClampFinite(changes, ScmSectionMetrics.MinSectionHeight,
+                ScmSectionMetrics.MaxSectionHeight, ScmSectionMetrics.DefaultChangesHeight);
+        if (scm.RepositoriesHeight is { } repositories)
+            scm.RepositoriesHeight = ClampFinite(repositories, ScmSectionMetrics.MinSectionHeight,
+                ScmSectionMetrics.MaxSectionHeight, ScmSectionMetrics.DefaultRepositoriesHeight);
+        if (scm.GraphHeight is { } graph)
+            scm.GraphHeight = ClampFinite(graph, ScmSectionMetrics.MinSectionHeight,
+                ScmSectionMetrics.MaxSectionHeight, ScmSectionMetrics.DefaultGraphHeight);
+        if (scm.GitOutputHeight is { } output)
+            scm.GitOutputHeight = ClampFinite(output, ScmSectionMetrics.MinGitOutputHeight,
+                ScmSectionMetrics.MaxGitOutputHeight, ScmSectionMetrics.DefaultGitOutputHeight);
+        return scm;
+    }
 
     /// <summary>
     /// 终端 id 来自磁盘：只收短 token，长度对齐终端页签数（缺的补空串，多出的丢掉）。

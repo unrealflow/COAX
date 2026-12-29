@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Todo;
 using Xunit;
 
@@ -232,12 +233,98 @@ public sealed class TodoAutopilotTests : IDisposable
             }], CancellationToken.None);
         };
         await autopilot.TickOnceAsync(_settings);
-        Assert.Equal(TodoStatus.Done, _store.Get(first)!.Status);
-        Assert.Equal(TodoStatus.Done, _store.Get(second)!.Status);
-        Assert.Equal(TodoStatus.Done, _store.Get(third)!.Status);
+        // 执行会话只能提交申请：三条都停在待验证，不会自报成 Done。
+        Assert.Equal(TodoStatus.Review, _store.Get(first)!.Status);
+        Assert.Equal(TodoStatus.Review, _store.Get(second)!.Status);
+        Assert.Equal(TodoStatus.Review, _store.Get(third)!.Status);
         Assert.Equal(3, _host.Sessions.Count);
         Assert.Equal(3, _host.Sessions.Select(s => s.Created.LocalId).Distinct().Count());
         Assert.Equal(TodoAutopilotPhase.Idle, autopilot.Snapshot().Phase);
+
+        // Super agent 逐条确认后才落 Done（证据复核重跑）。
+        foreach (var id in new[] { first, second, third })
+        {
+            var outcome = await SuperagentTodoDetail.CompleteAsync(_store, _dir, id, "Super 确认",
+                () => _settings, null, CancellationToken.None);
+            Assert.Null(outcome.Error);
+            Assert.Equal(TodoStatus.Done, _store.Get(id)!.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Executor_Completion_Request_Stops_At_Review_Without_Super()
+    {
+        var id = AddItem();
+        Assert.NotNull(_store.Claim(id, out _));
+        var autopilot = NewAutopilot();
+        File.WriteAllText(Path.Combine(_dir, "artifact.txt"), "ok");
+
+        var result = await autopilot.CompleteToolAsync(id, "做完了", "交接给下一项",
+            [new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "artifact.txt" }], CancellationToken.None);
+
+        Assert.True(result["ok"]!.GetValue<bool>());
+        Assert.Equal("review", result["status"]!.GetValue<string>());
+        var item = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Review, item.Status);
+        Assert.Equal(TodoReviewState.Requested, item.Review!.State);
+        Assert.False(string.IsNullOrWhiteSpace(item.Review.RequestedBy));
+        Assert.Equal("交接给下一项", item.Handoff);
+        Assert.DoesNotContain(_store.RecentEventsFor(id, 40), e => e.Kind == "todo.completed");
+        Assert.Contains(_store.RecentEventsFor(id, 40), e => e.Kind == "todo.review.requested");
+
+        // 已在待验证：重复上报不再覆盖申请（不刷新证据 / 时间）。
+        var requestedAt = item.Review.RequestedAt;
+        var again = await autopilot.CompleteToolAsync(id, "又一遍", null, [], CancellationToken.None);
+        Assert.True(again["ok"]!.GetValue<bool>());
+        Assert.Equal(TodoStatus.Review, _store.Get(id)!.Status);
+        Assert.Equal(requestedAt, _store.Get(id)!.Review!.RequestedAt);
+        Assert.Equal(TodoReviewState.Requested, _store.Get(id)!.Review!.State);
+    }
+
+    [Fact]
+    public async Task Super_Rejection_Returns_Review_Item_To_Pending_With_Reason_And_Blocks_At_Limit()
+    {
+        var id = AddItem();
+        Assert.NotNull(_store.Claim(id, out _));
+        var autopilot = NewAutopilot();
+        var path = Path.Combine(_dir, "gone.txt");
+        File.WriteAllText(path, "ok");
+        var submitted = await autopilot.CompleteToolAsync(id, "完成", null,
+            [new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "gone.txt" }], CancellationToken.None);
+        Assert.True(submitted["ok"]!.GetValue<bool>());
+        Assert.Equal(TodoStatus.Review, _store.Get(id)!.Status);
+
+        // 证据在验证前失效：Super 复核不通过，条目退回待处理并带上原因。
+        File.Delete(path);
+        var rejected = await SuperagentTodoDetail.CompleteAsync(_store, _dir, id, null,
+            () => _settings with { MaxVerificationFailures = 5 }, null, CancellationToken.None);
+        Assert.Equal("TODO_CHECK_FAILED", rejected.Error);
+        var afterReject = _store.Get(id)!;
+        Assert.Equal(TodoStatus.Pending, afterReject.Status);
+        Assert.Equal(TodoReviewState.Rejected, afterReject.Review!.State);
+        Assert.Equal("superagent", afterReject.Review.DecidedBy);
+        Assert.Contains("gone.txt", afterReject.Review.Note ?? "");
+        Assert.Equal(1, afterReject.VerificationFailures);
+
+        // 再申请一次：提交时检查项通过，验证前文件被删 → Super 第二次失败达到上限，与既有口径一致转 Blocked。
+        Assert.NotNull(_store.Claim(id, out _));
+        File.WriteAllText(path, "ok");
+        Assert.True(_store.AppendCheck(id, new TodoCheck
+        {
+            Kind = TodoCheckKind.FileContains,
+            Path = "gone.txt",
+            Pattern = "ok",
+        }));
+        Assert.True((await autopilot.CompleteToolAsync(id, "再试", null,
+            [new TodoEvidence { Kind = TodoEvidenceKind.Note, Text = "note only" }],
+            CancellationToken.None))["ok"]!.GetValue<bool>());
+        Assert.Equal(TodoStatus.Review, _store.Get(id)!.Status);
+        File.Delete(path);
+        var blocked = await SuperagentTodoDetail.CompleteAsync(_store, _dir, id, null,
+            () => _settings with { MaxVerificationFailures = 1 }, null, CancellationToken.None);
+        Assert.Equal("TODO_CHECK_FAILED", blocked.Error);
+        Assert.Equal(TodoStatus.Blocked, _store.Get(id)!.Status);
+        Assert.Equal(2, _store.Get(id)!.VerificationFailures);
     }
 
     [Fact]

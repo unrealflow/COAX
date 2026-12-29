@@ -191,11 +191,13 @@
 
 ## 8. 兼容与迁移
 
-1. **阶段一（P0）**：服务实现 + 桌面客户端 + 面板全量切换；首启把现有明文 `password` / `token` 迁移进 DPAPI secrets 文件并改写 JSONC；进程内 `MailInboxHost` 保留但只做转发（一个过渡版本），用 `mail.transport=service|inproc` 开关做 A/B；验收后删除 inproc 分支（`MailInboxHost` 只剩启动 / 停止服务）。
+1. **阶段一（P0）**：服务实现 + 桌面客户端 + 面板全量切换；首启把现有明文 `password` / `token` 迁移进 DPAPI secrets 文件并改写 JSONC。**桌面端不保留进程内回退**（2026-12-29 确认）：`MailInboxHost` 只做派发事件消费（`mail_events_next` → 自动化链路 → `mail_event_ack`），`Coax.MailService` 进程找不到或启动失败时邮箱整页显示不可用，不启动第二份收信实现。
 2. 现有 `MailCoreTests`（规则 / 存储 / 提示词）继续有效；新增 `MailServiceProtocolTests`（握手 / 工具清单 / 校验 / 掩码 / scope / 审计）、`MailSecretsTests`（加密 / 迁移 / 失败回滚）与 `MailServiceClientTests`（懒启动 / 重载 / 崩溃恢复）。
 3. 面板探针 `MP12/mail` 必须保持通过；新增服务探针。
 
 ## 9. 任务拆分与验收
+
+**进度（2026-12-29）**：P0-1 / P0-1b / P0-2 / P0-3 / P0-4 已落地。证据：服务 `--selftest` 10/10 PASS；stdio 并发校验（长轮询 20 s 期间普通调用 0.01 s 返回）；`probe.ps1 shot mainpanel` 16/16 通过（`MP12/mail` rows=1/1、`page='Mail service running'`）；`build.ps1 -Dev -Fast` 0/0 且同时产出 `Coax.MailService.exe`。P1/P2 未开始。
 
 | 编号 | 任务 | 验收 |
 |---|---|---|
@@ -220,7 +222,7 @@
 | Q3 | 凭据首版即加密（覆盖原推荐）：DPAPI `CurrentUser` + 独立 secrets 文件 + 首启迁移 | 见 §7；新增任务 P0-1b；面板「留空 = 保持原值」 |
 | Q4 | 第三方默认只有 `read`；`send` / 写规则按 token 显式勾选 | token 管理面板与 scope 校验进 P1-1 |
 | Q5 | 协议基线 `2025-11-25`，握手兼容 `2025-06-18` | 实现前对照 changelog 逐条核对 |
-| Q6 | 过渡版本保留 `mail.transport=inproc` 开关，验收后删除 | 开关期间坚持服务唯一写者，禁止双写 |
+| Q6 | ~~过渡版本保留 `mail.transport=inproc` 开关~~ **改为：桌面端不保留内置回退**（2026-12-29 二次确认） | 服务进程缺失 / 启动失败 → 面板「Mail service unavailable」，收信与规则全部不可用；桌面端只保留事件消费循环 |
 
 ## 11. 风险
 

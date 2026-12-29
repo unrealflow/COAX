@@ -254,6 +254,17 @@ public partial class MainWindowViewModel
             if (!ReferenceEquals(state, _state)) return;
             OpenSourceControlDiff(entry);
         });
+        // Graph 点提交：同一个 Diff 覆盖层，左侧换成该提交的变更文件（列表先出，单文件 diff 点开才生成）。
+        state.SourceControl.CommitDiffRequested += set => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            OpenCommitDiff(set);
+        });
+        state.SourceControl.CommitDiffLoaded += set => Post(() =>
+        {
+            if (!ReferenceEquals(state, _state)) return;
+            ApplyCommitDiffLoaded(set);
+        });
         // 回合快照：列表 / diff / 恢复都走工作区的影子 Git 服务。
         state.SourceControl.TurnHistoryRequested += () => Post(() =>
         {
@@ -766,6 +777,8 @@ public partial class MainWindowViewModel
             TerminalSnapshotEnabled = TerminalSnapshotEnabled,
             TerminalHistoryEnabled = ShellIntegrationEnabled,
             ShellIntegration = ShellIntegrationEnabled,
+            // 命令类工具（run_terminal / terminal_send）只取全局审批策略里的 deny。
+            ConfirmPolicy = _confirmPolicy,
             // 宿主 MCP 的目录 / 检索命中路径也进 Quick Open。
             PathSeen = path => QuickOpenService.Touch(state.Cwd, path),
             // A3：MCP 工具面经组合根的工厂构造。

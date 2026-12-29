@@ -18,12 +18,13 @@ NativeAOT 一键启动脚本（与仓库根 run.ps1 的 IL 基线并列）。
 默认使用 `artifacts\win-x64-aot\Coax.Desktop.exe`（原生 AOT、无 PDB）。包体缺失、源码比包体新、
 或形态标记不是 aot 时自动调用 desktop\build-aot.ps1 重新发布。普通权限清理后仍被占用时，
 默认申请管理员权限（UAC）结束残留进程；无人值守场景加 -NoElevate 关闭。
-`Coax.AcpHost.exe` 与 `Coax.SuperAgent.exe` 是启动必需件：缺失时先触发重发，重发后仍缺失即退出 2
+`Coax.AcpHost.exe`、`Coax.SuperAgent.exe` 与 `Coax.MailService.exe` 是启动必需件：缺失时先触发重发，
+重发后仍缺失即退出 2
 （Super agent 只走独立进程，桌面进程不含进程内模型客户端）。
 中间目录默认 `artifacts\<Runtime>-aot-stage`：agent 用 desktop\build-aot-stage.ps1 校验发布后，
 启动目录缺失 / 过期或 stage 比启动目录新时，build-aot.ps1 只把 stage 复制到启动目录，不再重编；
 `-NoStage` 关闭该行为，`-StageDir` 指定其它目录。
-自动发布只编本次运行消费的产物：Desktop / AcpHost / SuperAgent 恒发，MockAgent 仅 `--mock` 时发，
+自动发布只编本次运行消费的产物：Desktop / AcpHost / SuperAgent / MailService 恒发，MockAgent 仅 `--mock` 时发，
 Coax.Spike（bench 用的场景运行器）仅在 `-WithSpike` 时发。
 内存记录（memory-yyyyMMdd.log）默认 10 分钟一条；调用方显式给 COAX_MEM_LOG_INTERVAL_MS 时按调用方。
 默认后台启动并打印 STARTED pid=…；加 -Wait 则前台等待，脚本退出码即应用退出码。
@@ -68,6 +69,7 @@ $exe = Join-Path $out 'Coax.Desktop.exe'
 $mockExe = Join-Path $out 'Coax.MockAgent.exe'
 $hostExe = Join-Path $out 'Coax.AcpHost.exe'
 $superExe = Join-Path $out 'Coax.SuperAgent.exe'
+$mailExe = Join-Path $out 'Coax.MailService.exe'
 $formTagPath = Join-Path $repo "artifacts\.publish-form-$Runtime-aot.txt"
 
 # 中间目录：agent 的 AOT 校验产物落这里，启动目录只复制不重编。
@@ -93,6 +95,7 @@ if ($Shot) {
 }
 
 $needBuild = (-not (Test-Path $exe)) -or (-not (Test-Path $hostExe)) -or (-not (Test-Path $superExe)) -or
+    (-not (Test-Path $mailExe)) -or
     ($useMock -and -not (Test-Path $mockExe)) -or $ForceBuild.IsPresent
 # stage 比启动目录新时也要走 build-aot：它会把 stage 复制过来，不重编。
 if ((-not $needBuild) -and $stage) {
@@ -147,6 +150,10 @@ if (-not (Test-Path $hostExe)) {
 }
 if (-not (Test-Path $superExe) -or (Get-Item -LiteralPath $superExe).Length -le 0) {
     Write-Output "MISSING-SUPERAGENT $superExe  （AOT 包需要同目录的 Coax.SuperAgent.exe；用 desktop\publish-aot.ps1 重发）"
+    exit 2
+}
+if (-not (Test-Path $mailExe) -or (Get-Item -LiteralPath $mailExe).Length -le 0) {
+    Write-Output "MISSING-MAILSERVICE $mailExe  （AOT 包需要同目录的 Coax.MailService.exe；用 desktop\publish-aot.ps1 重发）"
     exit 2
 }
 

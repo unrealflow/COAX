@@ -344,6 +344,148 @@ public static class MailQueueStore
 }
 
 /// <summary>
+/// 派发事件：服务只记录「命中并应启动回合」，由桌面（或第三方消费者）取走后启动回合并 ack。
+/// 事件不携带任何凭据，只留账户 / 规则 id 与提示词、正文快照路径。
+/// </summary>
+public sealed record MailDispatchEvent(
+    string Id,
+    string RuleId,
+    string RuleName,
+    string TargetKind,
+    string TargetWorkspace,
+    string AccountId,
+    string MessageId,
+    string Subject,
+    string From,
+    string Folder,
+    string Prompt,
+    string MailFilePath,
+    DateTimeOffset At)
+{
+    public MailRef Mail => new(AccountId, RuleId, MessageId, From, Subject, Folder);
+}
+
+/// <summary>
+/// 派发事件存储（<c>~/.chatacp/coax-mail-events.json</c>）：至少一次投递，ack 后移除。
+/// </summary>
+public static class MailEventStore
+{
+    public const int Capacity = 200;
+    private static readonly object Gate = new();
+    private static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    public static IReadOnlyList<MailDispatchEvent> Load(string home)
+    {
+        var path = MailFiles.Events(home);
+        var list = new List<MailDispatchEvent>();
+        try
+        {
+            if (!File.Exists(path)) return list;
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject root) return list;
+            if (root["events"] is not JsonArray array) return list;
+            foreach (var item in array)
+            {
+                if (item is not JsonObject o) continue;
+                var id = MailAccount.Str(o, "id") ?? "";
+                if (id.Length == 0) continue;
+                list.Add(new MailDispatchEvent(
+                    id,
+                    MailAccount.Str(o, "ruleId") ?? "",
+                    MailAccount.Str(o, "ruleName") ?? "",
+                    MailAccount.Str(o, "targetKind") ?? MailTarget.Super,
+                    MailAccount.Str(o, "targetWorkspace") ?? "",
+                    MailAccount.Str(o, "accountId") ?? "",
+                    MailAccount.Str(o, "messageId") ?? "",
+                    MailAccount.Str(o, "subject") ?? "",
+                    MailAccount.Str(o, "from") ?? "",
+                    MailAccount.Str(o, "folder") ?? "",
+                    MailAccount.Str(o, "prompt") ?? "",
+                    MailAccount.Str(o, "mailFile") ?? "",
+                    DateTimeOffset.TryParse(MailAccount.Str(o, "at"), out var at) ? at : DateTimeOffset.Now));
+            }
+        }
+        catch (Exception)
+        {
+            return list;
+        }
+        return list;
+    }
+
+    public static MailDispatchEvent Add(string home, MailDispatchRequest request)
+    {
+        lock (Gate)
+        {
+            var list = Load(home).ToList();
+            if (list.FirstOrDefault(e =>
+                    string.Equals(e.AccountId, request.Account.Id, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(e.MessageId, request.Mail.MessageId, StringComparison.Ordinal) &&
+                    string.Equals(e.RuleId, request.Rule.Id, StringComparison.Ordinal)) is { } existing)
+                return existing;
+
+            var entry = new MailDispatchEvent(
+                Guid.NewGuid().ToString("n")[..12],
+                request.Rule.Id,
+                request.Rule.Name,
+                request.Rule.Target.Kind,
+                request.Rule.Target.Workspace,
+                request.Account.Id,
+                request.Mail.MessageId,
+                request.Mail.Subject,
+                request.Mail.From,
+                request.Mail.Folder,
+                request.Prompt,
+                request.MailFilePath,
+                DateTimeOffset.Now);
+            list.Add(entry);
+            if (list.Count > Capacity) list.RemoveRange(0, list.Count - Capacity);
+            Save(home, list);
+            return entry;
+        }
+    }
+
+    public static bool Ack(string home, string id)
+    {
+        lock (Gate)
+        {
+            var list = Load(home).ToList();
+            var removed = list.RemoveAll(e => string.Equals(e.Id, id, StringComparison.Ordinal)) > 0;
+            if (removed) Save(home, list);
+            return removed;
+        }
+    }
+
+    private static void Save(string home, IReadOnlyList<MailDispatchEvent> list)
+    {
+        var nodes = new List<JsonNode>();
+        foreach (var e in list)
+        {
+            nodes.Add(new JsonObject
+            {
+                ["id"] = e.Id,
+                ["ruleId"] = e.RuleId,
+                ["ruleName"] = e.RuleName,
+                ["targetKind"] = e.TargetKind,
+                ["targetWorkspace"] = e.TargetWorkspace,
+                ["accountId"] = e.AccountId,
+                ["messageId"] = e.MessageId,
+                ["subject"] = e.Subject,
+                ["from"] = e.From,
+                ["folder"] = e.Folder,
+                ["prompt"] = e.Prompt,
+                ["mailFile"] = e.MailFilePath,
+                ["at"] = e.At.ToString("O"),
+            });
+        }
+        var root = new JsonObject
+        {
+            ["version"] = 1,
+            ["events"] = new JsonArray(nodes.ToArray()),
+        };
+        AtomicFile.WriteAllText(MailFiles.Events(home), root.ToJsonString(JsonOptions) + "\n");
+    }
+}
+
+/// <summary>
 /// 正文隔离副本：命中规则的邮件写一份文本快照到 <c>~/.chatacp/coax-mail-inbox</c>。
 /// 提示词里只放有界引用块；需要全文时 agent 读这个文件（大小 / 类型边界在写入处收紧）。
 /// </summary>

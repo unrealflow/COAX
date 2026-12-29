@@ -76,6 +76,14 @@ public partial class ChangeEntry : ObservableObject
     public static ChangeEntry Pending(string absolutePath, string gitCode, string gitFolder, string gitPath, bool staged = false) =>
         new(absolutePath, gitCode, gitFolder, gitPath, staged);
 
+    /// <summary>
+    /// 历史提交里的一个文件：与源代码管理行同形（状态字母 / 目录 / ± 行数），
+    /// 正文在该行点开时由 <see cref="SourceControlViewModel"/> 从该提交与父提交的 blob 生成。
+    /// <paramref name="source"/> 写进 Diff 面板的副标题，避免被读成工作区未提交的改动。
+    /// </summary>
+    public static ChangeEntry CommitFile(string absolutePath, string gitCode, string gitFolder, string gitPath, string source) =>
+        new(absolutePath, gitCode, gitFolder, gitPath) { Source = source, BaselineKnown = true };
+
     /// <summary>在后台算好的 diff 结果：± 计数与 hunk 视图。写后正文与扁平行视图按需重建。</summary>
     public sealed record DiffPayload(
         string? Before, int Added, int Removed, IReadOnlyList<HunkRow> Hunks);

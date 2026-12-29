@@ -1668,14 +1668,14 @@ public partial class MainWindow
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return;
-            TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row))?.BringIntoView();
         });
         await SettleAsync();
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null || _scroll is null) return;
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             if (presenter is null) return;
             var top = presenter.TranslatePoint(new Point(0, 0), _scroll);
@@ -1696,7 +1696,7 @@ public partial class MainWindow
             if (TranscriptList is null) return $"{stage} rendered=<no-list>";
             var seen = new HashSet<TranscriptRow>();
             var parts = new List<string>();
-            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+            foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>())
             {
                 if (presenter.DataContext is not TranscriptRow row) continue;
                 if (row.Seq < sample.First || row.Seq > sample.Last) continue;
@@ -1755,7 +1755,7 @@ public partial class MainWindow
         var line = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return $"{stage} prompt-geometry=<no-list>";
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, user));
             if (presenter is null) return $"{stage} prompt-geometry=<row-not-realized>";
             var bubble = presenter.GetVisualDescendants().OfType<Border>()
@@ -1975,7 +1975,7 @@ public partial class MainWindow
     private double? PresenterTopAny(TranscriptRow row)
     {
         if (TranscriptList is null || _scroll is null) return null;
-        var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+        var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
             .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
         return presenter?.TranslatePoint(default, _scroll)?.Y;
     }
@@ -1983,7 +1983,7 @@ public partial class MainWindow
     private Button? FindHeaderButton(TranscriptRow row)
     {
         if (TranscriptList is null) return null;
-        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<ContentPresenter>())
+        foreach (var presenter in TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>())
         {
             if (!ReferenceEquals(presenter.DataContext, row)) continue;
             return presenter.GetVisualDescendants().OfType<Button>().FirstOrDefault(b =>
@@ -2052,7 +2052,7 @@ public partial class MainWindow
         return await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return false;
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             if (presenter is null) return false;
             presenter.BringIntoView();
@@ -2079,7 +2079,7 @@ public partial class MainWindow
         return await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return false;
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             if (presenter is null) return false;
             var origin = presenter.TranslatePoint(new Point(0, 0), this);
@@ -2177,7 +2177,7 @@ public partial class MainWindow
         double RowTopOf(object target)
         {
             if (_scroll is null || TranscriptList is null) return double.NaN;
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, target));
             return presenter?.TranslatePoint(new Point(0, 0), _scroll)?.Y ?? double.NaN;
         }
@@ -2403,7 +2403,7 @@ public partial class MainWindow
             {
                 frameNo++;
                 if (_scroll is null) return double.NaN;
-                var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+                var presenter = TranscriptList?.GetVisualDescendants().OfType<TranscriptRowHost>()
                     .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
                 var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
                 if (top is null) return double.NaN;
@@ -2414,7 +2414,7 @@ public partial class MainWindow
             void OnLayout(object? sender, EventArgs e)
             {
                 if (_scroll is null) return;
-                var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+                var presenter = TranscriptList?.GetVisualDescendants().OfType<TranscriptRowHost>()
                     .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
                 var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
                 if (top is null) return;
@@ -2530,7 +2530,7 @@ public partial class MainWindow
         return await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (_scroll is null) return (ThoughtFoldSnapshot?)null;
-            var presenter = TranscriptList?.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList?.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             var top = presenter?.TranslatePoint(new Point(0, 0), _scroll);
             return new ThoughtFoldSnapshot(
@@ -2590,7 +2590,7 @@ public partial class MainWindow
         var line = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return $"{stage} thought-geometry=<no-list>";
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             if (presenter is null) return $"{stage} thought-geometry=<row-not-realized>";
             var host = presenter.GetVisualDescendants().OfType<TailClipHost>().FirstOrDefault();
@@ -2646,7 +2646,7 @@ public partial class MainWindow
         var line = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (TranscriptList is null) return $"{stage} geometry=<no-list>";
-            var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .FirstOrDefault(p => ReferenceEquals(p.DataContext, row));
             if (presenter is null) return $"{stage} geometry=<row-not-realized>";
             var card = presenter.GetVisualDescendants().OfType<Border>()
@@ -2690,7 +2690,7 @@ public partial class MainWindow
         var line = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (_scroll is null || TranscriptList is null) return $"layout {stage} scroll=<null>";
-            var presenters = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+            var presenters = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .Where(p => p.DataContext is TranscriptRow).ToList();
             var roles = string.Join(",", presenters.Select(p => p.DataContext is TranscriptRow r ? r.Role : "?")
                 .Distinct());
@@ -2880,7 +2880,7 @@ public partial class MainWindow
             await Task.Delay(400);
             var rowDiag = await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                var presenters = TranscriptList!.GetVisualDescendants().OfType<ContentPresenter>()
+                var presenters = TranscriptList!.GetVisualDescendants().OfType<TranscriptRowHost>()
                     .Where(p => ReferenceEquals(p.DataContext, tallEnd))
                     .Select(p => $"{p.Bounds.Height:0}").ToList();
                 return $"fold={tallEnd!.FoldMode} foldable={tallEnd.IsFoldable} sections={tallEnd.Sections.Count} " +
@@ -3257,7 +3257,7 @@ public partial class MainWindow
             var state = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (TranscriptList is null || _scroll is null) return (Header: false, Height: -1.0, Placed: false);
-                var presenter = TranscriptList.GetVisualDescendants().OfType<ContentPresenter>()
+                var presenter = TranscriptList.GetVisualDescendants().OfType<TranscriptRowHost>()
                     .FirstOrDefault(p => ReferenceEquals(p.DataContext, tall));
                 var header = FindHeaderButton(tall) is not null;
                 if (presenter is null || presenter.Bounds.Height <= 0) return (Header: header, Height: -1.0, Placed: false);
@@ -3278,7 +3278,7 @@ public partial class MainWindow
             placed = state.Placed;
             if (!placed) await Task.Delay(200);
         }        var presenters = await Dispatcher.UIThread.InvokeAsync(() =>
-            TranscriptList!.GetVisualDescendants().OfType<ContentPresenter>()
+            TranscriptList!.GetVisualDescendants().OfType<TranscriptRowHost>()
                 .Count(p => ReferenceEquals(p.DataContext, tall)));
         if (!realized || height <= 0)
         {

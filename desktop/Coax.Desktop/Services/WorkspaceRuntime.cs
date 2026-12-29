@@ -78,6 +78,9 @@ public sealed class WorkspaceRuntimeOptions
     /// <summary>新终端页签是否注入 shell 集成（P4）。</summary>
     public bool ShellIntegration { get; init; }
 
+    /// <summary>全局审批策略：命令类工具只取其中的 deny 结论（固定终止规则之后的一道扩展）。</summary>
+    public ChatACP.WorkerServer.Core.Workers.ConfirmPolicy? ConfirmPolicy { get; init; }
+
     /// <summary>
     /// TODO 自动驾驶的宿主端口（窗口侧实现：建会话 / 发宿主回合 / 忙闲 / git / 通知）。
     /// 返回 null 表示该工作区不起调度器（探针与极简宿主）。
@@ -162,6 +165,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             TerminalSendTarget = options.TerminalSend,
             TerminalIdleProbe = options.TerminalIdle,
             UiTarget = UiActionRouter.DispatchAsync,
+            ConfirmPolicy = options.ConfirmPolicy,
         };
         Bridge.PathSeen = options.PathSeen;
 

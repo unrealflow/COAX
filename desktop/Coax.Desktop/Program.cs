@@ -63,6 +63,18 @@ internal static class Program
     /// <summary><c>--mem-soak-scroll-probe &lt;毫秒&gt;</c>：手动换页删除后的遗留开关，仅为命令行兼容保留，当前无触发点。</summary>
     public static int MemSoakScrollProbeMs { get; private set; }
 
+    /// <summary>
+    /// <c>--mem-soak-earlier-pages &lt;n&gt;</c>：soak 到顶时最多翻 n 次「显示更早」，0 = 不限。
+    /// 翻满后只滚动不加载，用来把「滚动本身的增长」与「换页灌入历史的增长」分开量。
+    /// </summary>
+    public static int MemSoakEarlierPages { get; private set; }
+
+    /// <summary>
+    /// <c>--mem-soak-scroll-stop &lt;秒&gt;</c>：到点停止写滚动偏移（日志照写），用来量
+    /// 「滚动中暂存的对象」在停手后是否被回收：停手后仍增长才是泄漏。
+    /// </summary>
+    public static int MemSoakScrollStopSec { get; private set; }
+
     /// <summary><c>--mem-soak-second-session &lt;id&gt;</c>：首条回放开始后再并发载入一条会话。</summary>
     public static string? MemSoakSecondSession { get; private set; }
 
@@ -357,6 +369,14 @@ internal static class Program
         {
             if (int.TryParse(v, out var scrollProbeMs)) MemSoakScrollProbeMs = Math.Max(1, scrollProbeMs);
         }),
+        new("--mem-soak-earlier-pages", true, v =>
+        {
+            if (int.TryParse(v, out var earlierPages)) MemSoakEarlierPages = Math.Max(0, earlierPages);
+        }),
+        new("--mem-soak-scroll-stop", true, v =>
+        {
+            if (int.TryParse(v, out var scrollStop)) MemSoakScrollStopSec = Math.Max(0, scrollStop);
+        }),
         new("--mem-soak-second-session", true, v => MemSoakSecondSession = v),
         new("--mem-soak-gc-at", true, v =>
         {
@@ -466,6 +486,8 @@ internal static class Program
         AbRuntimeTarget = "";
         AbRuntimeAtSec = 0;
         MemSoakScrollProbeMs = 0;
+        MemSoakEarlierPages = 0;
+        MemSoakScrollStopSec = 0;
         MemSoakSecondSession = null;
         MemSoakGcAt = 0;
         MemSoakCancelSecond = false;

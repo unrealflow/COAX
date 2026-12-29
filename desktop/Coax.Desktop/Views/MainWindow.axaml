@@ -717,7 +717,7 @@
                   ToolTip.Tip="{Binding LoadEarlierTip}"
                   Command="{Binding LoadEarlierCommand}" />
         </Grid>
-      <ItemsControl x:Name="TranscriptList" ItemsSource="{Binding DisplayRows}">
+      <ctl:TranscriptItemsControl x:Name="TranscriptList" ItemsSource="{Binding DisplayRows}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <!-- 长会话重放 / 后台会话回填时只实现视口内的行；行距由容器主题补（面板没有 Spacing）。
@@ -729,12 +729,12 @@
           </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
         <ItemsControl.ItemContainerTheme>
-          <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
+          <ControlTheme TargetType="ctl:TranscriptRowHost" x:DataType="vm:TranscriptRow">
             <!-- 行距跟随行本身：被组吞并、整行不画的思考行把 12px 一并收起，避免虚空隙。 -->
             <Setter Property="Margin" Value="{Binding ContainerMargin, Converter={x:Static cx:UiThicknessConverter.Instance}}" />
           </ControlTheme>
         </ItemsControl.ItemContainerTheme>
-      </ItemsControl>
+      </ctl:TranscriptItemsControl>
       </DockPanel>
     </ScrollViewer>
 
@@ -2297,7 +2297,7 @@
                                       DataContextChanged="OnWorkerTranscriptContextChanged"
                                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,4,8,10">
-                          <ItemsControl ItemsSource="{Binding WorkerTranscript}">
+                          <ctl:TranscriptItemsControl ItemsSource="{Binding WorkerTranscript}">
                             <ItemsControl.ItemsPanel>
                               <ItemsPanelTemplate>
                                 <!-- 与主会话同一套：视口上下各留 1 个视口的余量，避免边缘跨行整窗重建。
@@ -2307,11 +2307,11 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemContainerTheme>
                               <!-- 虚拟化面板没有 Spacing：行距移到容器主题（同上，隐藏行归零）。 -->
-                              <ControlTheme TargetType="ContentPresenter" x:DataType="vm:TranscriptRow">
+                              <ControlTheme TargetType="ctl:TranscriptRowHost" x:DataType="vm:TranscriptRow">
                                 <Setter Property="Margin" Value="{Binding ContainerMargin, Converter={x:Static cx:UiThicknessConverter.Instance}}" />
                               </ControlTheme>
                             </ItemsControl.ItemContainerTheme>
-                          </ItemsControl>
+                          </ctl:TranscriptItemsControl>
                         </ScrollViewer>
                       </Border>
 

@@ -178,6 +178,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public ObservableCollection<TodoRowViewModel> Running { get; } = [];
 
+    /// <summary>执行会话已提交完成申请、等待 Super agent 验证的条目。</summary>
+    public ObservableCollection<TodoRowViewModel> Review { get; } = [];
+
     public ObservableCollection<TodoRowViewModel> Pending { get; } = [];
 
     public ObservableCollection<TodoRowViewModel> Done { get; } = [];
@@ -215,12 +218,14 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public bool HasRunning => Running.Count > 0;
 
+    public bool HasReview => Review.Count > 0;
+
     public bool HasPending => Pending.Count > 0;
 
     public bool HasDone => Done.Count > 0;
 
     /// <summary>筛完后没有任何条目（已完成也算）：显示空态文案。</summary>
-    public bool IsEmpty => !HasNeedsYou && !HasRunning && !HasPending && !HasDone;
+    public bool IsEmpty => !HasNeedsYou && !HasRunning && !HasReview && !HasPending && !HasDone;
 
     /// <summary>当前是否套了工作区或状态筛选（空态文案据此区分「本来就没有」与「被筛掉」）。</summary>
     public bool IsFiltered => WorkspaceFilterIndex > 0 || StatusFilterIndex > 0;
@@ -246,7 +251,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     private bool _rebuildingFilters;
 
     public ObservableCollection<string> StatusFilters { get; } =
-        ["All Statuses", "Pending", "Running", "Needs You", "Done"];
+        ["All Statuses", "Pending", "Running", "Awaiting verification", "Needs You", "Done"];
 
     [ObservableProperty]
     private int _statusFilterIndex;
@@ -267,6 +272,8 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     public string NeedsYouHeader => $"Needs You ({NeedsYou.Count})";
 
     public string RunningHeader => $"Running ({Running.Count})";
+
+    public string ReviewHeader => $"Awaiting Super verification ({Review.Count})";
 
     public string PendingHeader => $"Pending ({Pending.Count})";
 
@@ -344,6 +351,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
         var needsYou = new List<TodoRowViewModel>();
         var running = new List<TodoRowViewModel>();
+        var review = new List<TodoRowViewModel>();
         var pending = new List<TodoRowViewModel>();
         var done = new List<TodoRowViewModel>();
         foreach (var row in ordered)
@@ -352,6 +360,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             {
                 case TodoStatus.Running:
                     running.Add(row);
+                    break;
+                case TodoStatus.Review:
+                    review.Add(row);
                     break;
                 case TodoStatus.Done:
                     done.Add(row);
@@ -364,6 +375,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         }
         SyncSection(NeedsYou, needsYou);
         SyncSection(Running, running);
+        SyncSection(Review, review);
         SyncSection(Pending, pending);
         SyncSection(Done, done);
         RestoreEditingRow();
@@ -374,6 +386,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
             : "Add a TODO; autopilot takes over after 30 minutes idle.";
         OnPropertyChanged(nameof(HasNeedsYou));
         OnPropertyChanged(nameof(HasRunning));
+        OnPropertyChanged(nameof(HasReview));
         OnPropertyChanged(nameof(HasPending));
         OnPropertyChanged(nameof(HasDone));
         OnPropertyChanged(nameof(IsEmpty));
@@ -382,6 +395,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         OnPropertyChanged(nameof(DoneHeader));
         OnPropertyChanged(nameof(NeedsYouHeader));
         OnPropertyChanged(nameof(RunningHeader));
+        OnPropertyChanged(nameof(ReviewHeader));
         OnPropertyChanged(nameof(PendingHeader));
         RefreshHeader();
     }
@@ -390,6 +404,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         foreach (var row in NeedsYou) yield return row;
         foreach (var row in Running) yield return row;
+        foreach (var row in Review) yield return row;
         foreach (var row in Pending) yield return row;
         foreach (var row in Done) yield return row;
     }
@@ -434,7 +449,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
         _editingRow = null;
         if (previous is null || EditingId.Length == 0) return;
         var store = _editingStore;
-        foreach (var list in new[] { NeedsYou, Running, Pending, Done })
+        foreach (var list in new[] { NeedsYou, Running, Review, Pending, Done })
         {
             foreach (var row in list)
             {
@@ -555,8 +570,9 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     {
         1 => row.Status is TodoStatus.Pending or TodoStatus.Paused,
         2 => row.Status == TodoStatus.Running,
-        3 => TodoNeedsYou.IsNeedsYou(row.Status),
-        4 => row.Status == TodoStatus.Done,
+        3 => row.Status == TodoStatus.Review,
+        4 => TodoNeedsYou.IsNeedsYou(row.Status),
+        5 => row.Status == TodoStatus.Done,
         _ => true,
     };
 
@@ -855,7 +871,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
     /// <summary>列表里按 id 找当前行（刷新后行对象会重建，只能按 id 认）。</summary>
     private TodoRowViewModel? FindRow(string id)
     {
-        foreach (var list in new[] { NeedsYou, Running, Pending, Done })
+        foreach (var list in new[] { NeedsYou, Running, Review, Pending, Done })
         {
             foreach (var row in list)
             {

@@ -1,5 +1,9 @@
 # todo_complete 状态闸门改为黑名单（2026-12-18）
 
+> 语义更新（2026-12-29）：`todo_complete` 不再直接落 Done，只提交完成申请（状态转 `review`），
+> 由 Super agent 的 `todo.complete` 复核后确认；本文的「放行 / Done」表述按新链路理解为「放行 / 转待验证」。
+> 详见 `done/2026-12-29-todo-completion-superagent-gate.md`。
+
 > 目标：让 `todo_complete` 能对「活已经做完、只是没走完上报」的条目直接自报完成，
 > 不再要求目标恰好是队列里唯一进行中的那条。
 

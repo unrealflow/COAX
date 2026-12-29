@@ -34,6 +34,24 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             : Task.FromResult(SuperagentOutcome.Fail("SUPERAGENT_DISABLED", "Super agent 未启用"));
     }
 
+    /// <summary>
+    /// 输入栏选中的 Super 命令：目录与执行都在 <see cref="SuperagentSession"/> 一侧，这里只做两件事——
+    /// 把失败原因显示到输入栏、命令独占整段输入时清空输入框（用户后写的正文保留）。
+    /// </summary>
+    private async Task ExecuteSuperCommandAsync(string name)
+    {
+        if (_superSession is not { } session) return;
+        var commandOnly = SuperagentCommands.IsCommandOnly(InputText, name);
+        var outcome = await session.ExecuteCommandAsync(name).ConfigureAwait(true);
+        if (outcome.Error is { } error)
+        {
+            // 会话已把原因写进会话流，这里再给一次输入栏可读提示。
+            ShowToast($"/{name}: {outcome.Message ?? error}");
+            return;
+        }
+        if (commandOnly) InputText = "";
+    }
+
     // ───────────────────────────── 会话 ─────────────────────────────
 
     async Task<SuperagentOutcome> ISuperagentCommandHost.SessionActivateAsync(
@@ -670,10 +688,13 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
             TodoPolicy.Read, line => AddLog(line, "todo"), ct).ConfigureAwait(true);
         if (outcome.Error is null)
         {
-            // 审计区分：命令面的完成只认机器检查项，日志写明来源。
-            AddLog($"Super agent 将 TODO {id} 标为 Done（工作区 {path}）", "superagent");
-            AddAction($"Completed TODO {id}", "todo", "All machine checks passed");
+            // Super 的完成动作是唯一落 Done 的确认路径：日志写明验证来源与依据。
+            AddLog($"Super agent 验证通过并完成 TODO {id}（工作区 {path}）", "superagent");
+            AddAction($"Completed TODO {id}", "todo", "Super agent verification passed");
         }
+        // 队列由命令面直接写盘，调度器与 TODO 页需要一次外部变更通知。
+        TodoAutopilotForWorkspace(path)?.NotifyExternalChange();
+        _state.TodoPage?.MarkDirty();
         return outcome;
     }
 

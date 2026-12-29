@@ -289,9 +289,10 @@ public sealed class TodoAutopilot : IAsyncDisposable
             try { item = _store.Get(id); }
             catch (Exception ex) { error = "读取队列失败：" + ex.Message; return; }
             if (item is null) { error = "条目不存在"; return; }
-            if (item.Status is TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled)
+            if (item.Status is TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled
+                or TodoStatus.Review)
             {
-                // 直接启动需处理的条目：先回队列，再按指定条目认领。
+                // 直接启动需处理的条目 / 待验证条目：先回队列，再按指定条目认领。
                 if (!_store.Requeue(id, out var requeueError))
                 {
                     error = requeueError ?? "重新入队失败";
@@ -1012,7 +1013,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return true;
         }
 
-        if (after.Status is TodoStatus.Done or TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled)
+        // Review = 执行会话已交完成申请：本项不再续跑，等 Super agent 验证（无 Super 时停在这里）。
+        if (after.Status is TodoStatus.Done or TodoStatus.Review or TodoStatus.Blocked or TodoStatus.Failed
+            or TodoStatus.Cancelled)
         {
             _noProgressStreak = 0;
             _pendingRejection = null;
@@ -1275,8 +1278,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
         var total = settings.MaxTurnsPerTodo;
         var bridgeCredential = _host.BridgeCredential();
         var completionHint = bridgeCredential is null
-            ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
-            : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道";
+            ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）提交完成申请；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
+            : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道；提交的是完成申请，由 Super agent 验证后才算完成";
         if (!continuing)
         {
             var completeChannel = bridgeCredential is null
@@ -1330,13 +1333,14 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 【流水线规则 —— 必须遵守】
 1. 只做这一项，不要顺手改其它 TODO 的东西。
-2. 完成后必须调用 todo_complete（id={item.Id}）。{completeChannel}
+2. 完成后调用 todo_complete 提交完成申请（id={item.Id}）。{completeChannel}
    {completeBody}
+   这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Super 验证」，只有 Super agent 确认后才算完成。
    evidence 要能被宿主复核：
    - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
    - 命令类：kind=command + command + expectExit，命令必须真的能跑通（宿主会重新执行一次）。
-   返回 "ok":true 才算完成，返回 "ok":false 表示被驳回，按 message 修正后重新提交。
-   没有证据的「完成」不算完成，会被驳回并计入一次校验失败。
+   返回 "ok":true 表示完成申请已受理（状态为待验证）；返回 "ok":false 表示申请被驳回，按 message 修正后重新提交。
+   没有证据的申请会被驳回并计入一次校验失败；不要重复提交同一份证据。
 3. 做不了就调 todo_block（优先 MCP 工具；否则同一 TODO 上报通道，name=todo_block，arguments 含 id / reason / need），
    写清卡在哪、需要人做什么；不要硬试第 {Math.Max(0, total - item.Attempts)} 遍。
 4. 不要问「要不要继续」——宿主会自动续跑你。
@@ -1361,7 +1365,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 【上一轮证据】{evidence}
 【上一轮交接】{item.Handoff ?? "（无）"}
 
-完成后调用 todo_complete（id={item.Id}；{completionHint}）；做不了就 todo_block 并说明原因。
+完成后调用 todo_complete 提交完成申请（id={item.Id}；{completionHint}），Super agent 验证后才算完成；做不了就 todo_block 并说明原因。
 """;
         }
 
@@ -1374,7 +1378,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
 {reject}
 
-这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete（id={item.Id}；{completionHint}），
+这次不计为完成（累计校验失败 {item.VerificationFailures}/{settings.MaxVerificationFailures}）。请修正后重新提交 todo_complete 完成申请（id={item.Id}；{completionHint}），
 或者 todo_block 说明为什么做不完。仍是本项第 {item.Attempts}/{total} 回合，不要从头重来。
 """;
         }
@@ -1382,7 +1386,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         return $"""
 继续本项 TODO（第 {item.Attempts}/{total} 回合）。标题：{item.EffectiveTitle}（id={item.Id}）
 
-上次回合结束时没有收到 todo_complete 或 todo_block。请接着做，不要从头重来（{completionHint}）：
+上次回合结束时没有收到 todo_complete 完成申请或 todo_block。请接着做，不要从头重来（{completionHint}）：
 先看一眼当前工作区状态（git status / 相关文件），再决定下一步。
 
 提醒：本项剩下的回合数是 {Math.Max(0, total - item.Attempts + 1)}。如果判断做不完，请立刻 todo_block 并说明原因。
@@ -1414,6 +1418,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 ["pending"] = snapshot.Stats.Pending,
                 ["running"] = snapshot.Stats.Running,
                 ["paused"] = snapshot.Stats.Paused,
+                ["review"] = snapshot.Stats.Review,
                 ["done"] = snapshot.Stats.Done,
                 ["blocked"] = snapshot.Stats.Blocked,
                 ["failed"] = snapshot.Stats.Failed,
@@ -1479,8 +1484,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
     }
 
     /// <summary>
-    /// todo_complete：宿主执行检查项 / 复核证据后才算完成。
-    /// 除 Pending / Cancelled 外都接受上报（含 Paused / Blocked / Failed），复核通过才转 Done。
+    /// todo_complete：执行会话在这里提交「完成申请」。宿主先执行检查项 / 复核证据，
+    /// 通过后条目只转 <see cref="TodoStatus.Review"/>（待 Super 验证），不会直接落 Done；
+    /// 未通过按既有口径累计校验失败。除 Pending / Cancelled 外都接受上报（含 Paused / Blocked / Failed）。
     /// </summary>
     public async Task<JsonObject> CompleteToolAsync(string id, string? summary, string? handoff,
         IReadOnlyList<TodoEvidence> evidence, CancellationToken ct)
@@ -1490,6 +1496,15 @@ public sealed class TodoAutopilot : IAsyncDisposable
         var settings = _settings();
         if (item.Status == TodoStatus.Done)
             return new JsonObject { ["ok"] = true, ["alreadyDone"] = true, ["id"] = id };
+        if (item.Status == TodoStatus.Review)
+            return new JsonObject
+            {
+                ["ok"] = true,
+                ["id"] = id,
+                ["status"] = "review",
+                ["awaitingVerification"] = true,
+                ["message"] = "完成申请已提交，等待 Super agent 验证；不要重复提交",
+            };
         // 状态闸门是黑名单：Pending（还没认领）与 Cancelled（用户撤销）之外都接受，
         // 包括 Paused / Blocked / Failed——它们的活可能已经做完，只是没走完上报。
         // 也因此不再要求「当前进行中的就是这一条」：证据复核仍会拦住没真做完的项。
@@ -1519,24 +1534,26 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 ["ok"] = false,
                 ["error"] = "TODO_EVIDENCE_REJECTED",
-                ["message"] = "宿主复核未通过，不计为完成",
+                ["message"] = "宿主复核未通过，不计为完成申请",
                 ["failures"] = new JsonArray([.. verification.Failures.Select(f => (JsonNode?)f)]),
                 ["verificationFailures"] = failures,
                 ["maxVerificationFailures"] = settings.MaxVerificationFailures,
             };
         }
 
-        if (!_store.Complete(id, evidence, handoff, summary, verification.WeakEvidence))
-            return Error("TODO_WRITE_FAILED", "完成状态落盘失败（队列可能被隔离或锁超时）");
-        _store.AppendEvent("todo.completed", id, "agent",
-            (verification.WeakEvidence ? "weakEvidence " : "") + (summary ?? ""));
-        _host.Log($"[todo] {item.ShortId} 完成（weak={verification.WeakEvidence}）", "todo");
+        // 申请不等于完成：落 Review，由 Super agent 的 todo.complete 验证后才转 Done。
+        if (!_store.RequestReview(id, evidence, handoff, summary, verification.WeakEvidence, "agent"))
+            return Error("TODO_WRITE_FAILED", "完成申请落盘失败（队列可能被隔离或锁超时）");
+        _host.Log($"[todo] {item.ShortId} 提交完成申请，等待 Super 验证（weak={verification.WeakEvidence}）", "todo");
         Raise();
         return new JsonObject
         {
             ["ok"] = true,
             ["id"] = id,
+            ["status"] = "review",
+            ["awaitingVerification"] = true,
             ["weakEvidence"] = verification.WeakEvidence,
+            ["message"] = "完成申请已受理；Super agent 验证通过后才算 Done",
             ["checks"] = new JsonArray([.. verification.Checks.Select(c => (JsonNode?)new JsonObject
             {
                 ["kind"] = c.Kind,
@@ -1557,6 +1574,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(reason)) return Error("TODO_BAD_ARGS", "reason 不能为空");
         if (item.Status == TodoStatus.Done)
             return Error("TODO_ALREADY_DONE", "该条目已完成");
+        if (item.Status == TodoStatus.Review)
+            return Error("TODO_AWAITING_VERIFICATION",
+                "该条目已提交完成申请，等待 Super agent 验证；如需重做请让用户先点重试");
         var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "; needs a human: " + need;
         if (!_store.Block(id, detail, "agent")) return Error("TODO_WRITE_FAILED", "阻塞状态落盘失败");
         _host.Notify(new TodoNotification("TODO needs you", item.ShortId + " " + item.EffectiveTitle + ": " + detail,
@@ -1702,6 +1722,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
     };
 
     private void Raise() => Changed?.Invoke();
+
+    /// <summary>队列被页面 / Super agent 命令等外部路径修改后，通知订阅方（页面 / 监视器）刷新。</summary>
+    public void NotifyExternalChange() => Raise();
 
     private static JsonObject Error(string code, string message) => new()
     {

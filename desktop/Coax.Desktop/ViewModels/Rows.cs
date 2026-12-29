@@ -3182,11 +3182,13 @@ public sealed partial class PermissionCardRow : TranscriptRow
     private readonly Action<PermissionCardRow, string?> _resolve;
 
     public PermissionCardRow(string title, string description, string? pathText,
-        IEnumerable<PermissionOptionViewModel> options, Action<PermissionCardRow, string?> resolve)
+        IEnumerable<PermissionOptionViewModel> options, Action<PermissionCardRow, string?> resolve,
+        bool destructive = false)
     {
         Title = title;
         Description = description;
         PathText = pathText;
+        IsDestructive = destructive;
         Options = new ObservableCollection<PermissionOptionViewModel>(options);
         _resolve = resolve;
     }
@@ -3195,6 +3197,12 @@ public sealed partial class PermissionCardRow : TranscriptRow
     public string Description { get; }
     public string? PathText { get; }
     public bool HasPath => !string.IsNullOrWhiteSpace(PathText);
+
+    /// <summary>
+    /// 破坏性命令在卡上单独标出（Super 命令审批按登记表的 <c>Destructive</c> 传 true；
+    /// ACP 的 <c>session/request_permission</c> 卡保持 false）。
+    /// </summary>
+    public bool IsDestructive { get; }
 
     public ObservableCollection<PermissionOptionViewModel> Options { get; }
 

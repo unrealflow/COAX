@@ -601,6 +601,13 @@ public partial class MainWindowViewModel
         // 同一条目重复打开时 SelectedDiffFile 不变，不会发选中变更：覆盖层每次露出都重算
         // 「Open in Files」的可用性，避免文件在此期间被删掉后按钮仍是旧态。
         if (value && SelectedDiffFile is not null) NotifyDiffOpenInFilesState();
+        // 关掉覆盖层就把历史提交的文件集收掉：下次打开从当前工作区来源重建，不留上一个提交的行。
+        if (!value && _commitDiffSet is not null)
+        {
+            SetDiffFiles(null);
+            _commitDiffSet = null;
+            _diffTitlePrefix = "";
+        }
     }
 
     // OverlayHost.IsHitTestVisible 绑在 OverlayHostInteractive 上：漏通知时弹层可见但整层

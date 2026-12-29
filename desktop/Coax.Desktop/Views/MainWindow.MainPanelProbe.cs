@@ -327,10 +327,13 @@ public partial class MainWindow
                     MailRule.PolicyAuto, true, 0),
             ]);
             await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleMailPageCommand.Execute(null));
-            await Task.Delay(900);
+            // 面板数据来自 Coax.MailService 子进程：等懒启动 + 握手 + 首次工具往返。
+            await Task.Delay(2500);
             var mail = await MeasureMainPanelAsync();
             var rows = await Dispatcher.UIThread.InvokeAsync(() =>
                 vm.MailPage is { } page ? page.Accounts.Count + "/" + page.Rules.Count : "<null>");
+            var pageInfo = await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.MailPage is { } page ? page.StatusText + " | " + page.ConfigError : "<null>");
             var editor = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (vm.MailPage is not { } page || page.Accounts.Count == 0 || page.Rules.Count == 0) return false;
@@ -342,10 +345,23 @@ public partial class MainWindow
             var draftFields = await Dispatcher.UIThread.InvokeAsync(() =>
                 this.GetVisualDescendants().OfType<TextBox>().Count(t => t.IsEffectivelyVisible &&
                     t.Text is { } text && text.Contains("probe", StringComparison.OrdinalIgnoreCase)));
+            var browse = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (vm.MailPage is not { } page) return "null";
+                var combo = this.GetVisualDescendants().OfType<ComboBox>()
+                    .FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == "mail:browse:account");
+                return $"combo={combo?.IsEffectivelyVisible} selected={page.SelectedBrowseAccount?.Id} " +
+                       $"todoTarget={page.TargetOptions.Contains(MailTarget.Todo)}";
+            });
+            var browseOk = browse.Contains("combo=True", StringComparison.Ordinal) &&
+                           browse.Contains("selected=probe", StringComparison.Ordinal) &&
+                           browse.Contains("todoTarget=True", StringComparison.Ordinal);
             Check("MP12/mail",
                 vm.CurrentMainPanel == MainPanel.Mail && mail.MailVisible && mail.DetailsWidth == 0 &&
-                !mail.DetailsVisible && mail.VisibleMainPanels == 1 && rows == "1/1" && editor && draftFields > 0,
-                $"panel={vm.CurrentMainPanel} rows={rows} editor={editor} draftFields={draftFields} " + mail.Describe());
+                !mail.DetailsVisible && mail.VisibleMainPanels == 1 && rows == "1/1" && editor && draftFields > 0 &&
+                browseOk,
+                $"panel={vm.CurrentMainPanel} rows={rows} editor={editor} draftFields={draftFields} " +
+                $"browse[{browse}] page='{pageInfo}' " + mail.Describe());
             await ShotAsync(dir, "90-mainpanel-mail");
             await DumpTreeAsync(dir, "90-mainpanel-mail");
             Save();

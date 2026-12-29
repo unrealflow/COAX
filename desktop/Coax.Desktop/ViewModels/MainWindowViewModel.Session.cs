@@ -2121,17 +2121,20 @@ public partial class MainWindowViewModel
     /// 删除 / 重命名后的旧路径拿不到正文，按钮置灰，原因写在 <see cref="DiffOpenInFilesHint"/> 里。
     /// </summary>
     public bool CanOpenDiffInFiles =>
-        SelectedDiffFile is { } entry && !entry.GitIsDeleted && DiffFileExists(entry.Path);
+        _commitDiffSet is null && SelectedDiffFile is { } entry && !entry.GitIsDeleted &&
+        DiffFileExists(entry.Path);
 
     /// <summary>按钮的 tooltip：可用时给动作说明，不可用时给具体原因（置灰后仍可悬停读到）。</summary>
-    public string DiffOpenInFilesHint => SelectedDiffFile switch
-    {
-        null => "Open the diff file in the Files tab",
-        { GitIsDeleted: true } => "This file is deleted: nothing to open in the Files tab",
-        { } entry when !DiffFileExists(entry.Path) =>
-            "The file no longer exists on disk: nothing to open in the Files tab",
-        _ => "Open this file in the Files tab",
-    };
+    public string DiffOpenInFilesHint => _commitDiffSet is not null
+        ? "History commit diff: this content is from the commit, not the working tree; open the file from the Files tab"
+        : SelectedDiffFile switch
+        {
+            null => "Open the diff file in the Files tab",
+            { GitIsDeleted: true } => "This file is deleted: nothing to open in the Files tab",
+            { } entry when !DiffFileExists(entry.Path) =>
+                "The file no longer exists on disk: nothing to open in the Files tab",
+            _ => "Open this file in the Files tab",
+        };
 
     private static bool DiffFileExists(string path)
     {
@@ -2255,6 +2258,9 @@ public partial class MainWindowViewModel
             OnPropertyChanged(nameof(ShowDiffSplitRows));
             return;
         }
+        // 历史提交的单文件 diff 与源代码管理一样按需生成：点左侧那一行时才跑 git。
+        if (_commitDiffSet is { } commit && commit.TryGet(value, out _) && !value.DiffReady)
+            _ = commit.EnsureDiffAsync(value);
         FillDiffView(value);
     }
 
@@ -2276,7 +2282,8 @@ public partial class MainWindowViewModel
             clock.Restart();
         }
 
-        DiffTitle = $"{value.FileName}  ({value.Folder})   +{value.Added} -{value.Removed}";
+        DiffTitle = (_diffTitlePrefix.Length > 0 ? _diffTitlePrefix + "  ·  " : "") +
+                    $"{value.FileName}  ({value.Folder})   +{value.Added} -{value.Removed}";
         DiffLanguage = FileViewerViewModel.LanguageOf(value.Path);
         Mark("meta");
 

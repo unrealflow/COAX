@@ -166,7 +166,8 @@ function Test-CoaxPackageStructure {
         [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
-        [switch]$RequireSuperAgent
+        [switch]$RequireSuperAgent,
+        [switch]$RequireMailService
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
@@ -195,6 +196,8 @@ function Test-CoaxPackageStructure {
         }
     }
     if ($RequireMockAgent) { $required.Add('Coax.MockAgent.exe') }
+    # 邮箱服务自包含单文件：发布时只落一个 exe（压缩单文件不产生旁挂 dll / deps）。
+    if ($RequireMailService) { $required.Add('Coax.MailService.exe') }
 
     foreach ($name in $required) {
         $path = Join-Path $Dir $name
@@ -270,12 +273,14 @@ function Test-CoaxPackageIntegrity {
         [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
-        [switch]$RequireSuperAgent
+        [switch]$RequireSuperAgent,
+        [switch]$RequireMailService
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
     $structure = Test-CoaxPackageStructure -Dir $Dir -SingleFile:$SingleFile `
-        -RequireMockAgent:$RequireMockAgent -RequireAcpHost:$RequireAcpHost -RequireSuperAgent:$RequireSuperAgent
+        -RequireMockAgent:$RequireMockAgent -RequireAcpHost:$RequireAcpHost -RequireSuperAgent:$RequireSuperAgent `
+        -RequireMailService:$RequireMailService
     foreach ($reason in $structure.Reasons) { $reasons.Add($reason) }
 
     $manifest = $null

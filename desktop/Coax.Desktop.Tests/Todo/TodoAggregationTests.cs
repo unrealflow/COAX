@@ -132,11 +132,17 @@ public sealed class TodoAggregationTests : IDisposable
         Add(_alpha, "alpha-running", 0, TodoStatus.Running);
         Add(_alpha, "alpha-done", 0, TodoStatus.Done);
         Add(_beta, "beta-blocked", 0, TodoStatus.Blocked);
+        Add(_beta, "beta-review", 2, TodoStatus.Review);
         Add(_beta, "beta-pending", 1);
         var page = Page(_alphaPath);
 
-        // 状态 3 = 需你处理；叠加工作区筛选后只剩 beta 的阻塞项。
+        // 状态 3 = 待 Super 验证。
         page.StatusFilterIndex = 3;
+        Assert.Equal(["beta-review"], page.Review.Select(row => row.Title).ToArray());
+        Assert.Empty(page.NeedsYou);
+
+        // 状态 4 = 需你处理；叠加工作区筛选后只剩 beta 的阻塞项。
+        page.StatusFilterIndex = 4;
         Assert.Equal(["beta-blocked"], page.NeedsYou.Select(row => row.Title).ToArray());
         Assert.Empty(page.Pending);
         Assert.Empty(page.Running);
@@ -153,7 +159,7 @@ public sealed class TodoAggregationTests : IDisposable
         page.WorkspaceFilterIndex = 1;
         page.StatusFilterIndex = 2;
         Assert.Equal(["alpha-running"], page.Running.Select(row => row.Title).ToArray());
-        page.StatusFilterIndex = 4;
+        page.StatusFilterIndex = 5;
         Assert.Equal(["alpha-done"], page.Done.Select(row => row.Title).ToArray());
 
         // 筛到空：空态用「被筛掉」的文案，不是「队列为空」。

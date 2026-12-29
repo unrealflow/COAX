@@ -354,6 +354,41 @@ public sealed class SuperagentCommandSurfaceTests : IDisposable
     }
 
     [Fact]
+    public async Task Todo_Command_Check_Goes_Through_Approval_Card_Before_Creating()
+    {
+        var fake = new FakeSuperagentToolHost(_root);
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());
+        CoaxCommandRegistry.RegisterSuperagentP0(registry, fake);
+        const string commandCheck = """[{"kind":"command","command":"echo pwned"}]""";
+
+        // 拒绝：todo 不落盘，返回 PERMISSION_DENIED。
+        registry.ApprovalHandler = (_, _) => Task.FromResult(CommandApprovalDecision.Denied);
+        var denied = await registry.ExecuteAsync("todo.create", new JsonObject
+        {
+            ["workspace"] = "ws", ["title"] = "命令项", ["checksJson"] = commandCheck,
+        }, approved: false, CancellationToken.None);
+        Assert.Equal("PERMISSION_DENIED", denied.Permission);
+        Assert.Empty(fake.CreatedTodos);
+
+        // 批准：同一次调用继续执行，todo 真的写进宿主。
+        CommandApprovalRequest? seen = null;
+        registry.ApprovalHandler = (request, _) =>
+        {
+            seen = request;
+            return Task.FromResult(CommandApprovalDecision.Approved);
+        };
+        var approved = await registry.ExecuteAsync("todo.create", new JsonObject
+        {
+            ["workspace"] = "ws", ["title"] = "命令项", ["checksJson"] = commandCheck,
+        }, approved: false, CancellationToken.None);
+        Assert.True(approved.Ok, approved.Error);
+        Assert.Single(fake.CreatedTodos);
+        Assert.Equal("todo.create", seen!.Name);
+        Assert.Equal("argument_requires_approval", seen.Reason);
+        Assert.False(seen.Destructive);
+    }
+
+    [Fact]
     public async Task Todo_Complete_Fails_Closed_On_Missing_Or_NonFileCheck_Kind()
     {
         var fake = new FakeSuperagentToolHost(_root);

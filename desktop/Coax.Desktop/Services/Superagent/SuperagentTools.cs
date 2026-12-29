@@ -153,7 +153,8 @@ public sealed class SuperagentTools
         {
             AIFunctionFactory.Create(ListWorkspacesAsync, "list_workspaces", "列出工作区（label/path/active/busy/sessionCount）。"),
             AIFunctionFactory.Create(ListRecentSessionsAsync, "list_recent_sessions", "列出某工作区最近会话的标题与更新时间（不读正文）。"),
-            AIFunctionFactory.Create(ListTodosAsync, "list_todos", "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed。"),
+            AIFunctionFactory.Create(ListTodosAsync, "list_todos",
+                "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed，status=review 表示待 Super 验证。"),
             AIFunctionFactory.Create(TodoGetAsync, "todo_get",
                 "读取单条 TODO 的正文 / 验收 / 检查项 / 证据 / 交接 / 最近事件（正文按策略上限截断）。"),
             AIFunctionFactory.Create(ListAutomationsAsync, "list_automations",
@@ -165,6 +166,28 @@ public sealed class SuperagentTools
                 "读取作业最近的跳过 / 失败原因（precheck 非零、错过宽限等）与最近一次执行日志尾部。"),
             AIFunctionFactory.Create(ConfigReadAsync, "config_read",
                 "读取宿主配置：target=cron.json / coax-channels.jsonc / mail / mail-rules（白名单）。凭据与 webhook 已脱敏。"),
+            AIFunctionFactory.Create(MailStatusAsync, "mail_status",
+                "邮箱服务状态：账户 / 规则 / 队列计数（独立进程 Coax.MailService）。"),
+            AIFunctionFactory.Create(MailAccountsAsync, "mail_accounts_list",
+                "账户列表；password / token 恒为掩码，只给 hasPassword / hasToken。"),
+            AIFunctionFactory.Create(MailAccountUpsertAsync, "mail_account_upsert",
+                "新增 / 更新邮箱账户；password / token 省略或留空表示保持原值。account 是 JSON 对象（id 必填）。"),
+            AIFunctionFactory.Create(MailListAsync, "mail_list",
+                "列出邮箱文件夹最近 N 封的头部（uid / 时间 / 发件人 / 主题 / 附件），不改轮询游标。"),
+            AIFunctionFactory.Create(MailReadAsync, "mail_read",
+                "按 UID 读一封：正文文本（截断）+ 附件元数据 + 隔离快照路径。"),
+            AIFunctionFactory.Create(MailRulesAsync, "mail_rules_list", "邮件规则全字段列表。"),
+            AIFunctionFactory.Create(MailRuleValidateAsync, "mail_rule_validate",
+                "只校验不落盘的邮件规则（正则 / 目标 / 限流）。"),
+            AIFunctionFactory.Create(MailRuleUpsertAsync, "mail_rule_upsert",
+                "新增 / 按 id 更新邮件规则（order 升序求值，stopOnFirst 默认 true）。"),
+            AIFunctionFactory.Create(MailRuleDeleteAsync, "mail_rule_delete",
+                "按 id 删除邮件规则（需用户批准）。"),
+            AIFunctionFactory.Create(MailQueueAsync, "mail_queue_list", "待人工批准的邮件派发队列。"),
+            AIFunctionFactory.Create(MailTestAsync, "mail_test",
+                "连接测试：CONNECT + AUTH + EXAMINE，不取邮件。"),
+            AIFunctionFactory.Create(MailSendAsync, "mail_send", "用账户 SMTP 发一封纯文本邮件（需用户批准）。"),
+            AIFunctionFactory.Create(MailLogAsync, "mail_log", "收信日志尾部。"),
             AIFunctionFactory.Create(ReadFileAsync, "read_file",
                 "读取文件：文本返回正文（按 maxBytes 截断）；图片返回图像内容（长边缩到 1568，可直接查看）。" +
                 "相对路径按工作区根解析，绝对路径（工作区内或外）都可读。"),
@@ -185,7 +208,8 @@ public sealed class SuperagentTools
                 "在目标工作区新建会话并立刻发送首条 task（真实用户回合）。task 必须由你整理成可执行任务说明" +
                 "（目标 / 范围 / 验收 / 约束），可以引用用户原文但不得只做转发；与用户最新消息完全相同会被拒绝。" +
                 "task 必须保留用户要求的完整交付与范围，不得降级为最小切片或 MVP。" +
-                "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete；" +
+                "传 todoId 时先认领该 TODO（仅 Pending / Paused）并由本会话执行，完成后在会话内调 todo_complete " +
+                "提交完成申请（由你验证后才算 Done）；" +
                 "不传则是普通派发。"),
             AIFunctionFactory.Create(SendMessageAsync, "send_message", "向已打开的会话追加一条用户消息并发送。"),
             AIFunctionFactory.Create(StopTurnAsync, "stop_turn", "停止会话正在进行的回合（等价 Chat 停止按钮）。"),
@@ -204,7 +228,9 @@ public sealed class SuperagentTools
             AIFunctionFactory.Create(CapabilitiesAsync, "coax_capabilities", "列出已登记的 Coax 命令与参数摘要。"),
             AIFunctionFactory.Create(DoAsync, "coax_do",
                 "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。" +
-                "返回 PERMISSION_REQUIRED / PERMISSION_REQUIRED_AUTO 时改为请用户在界面执行，不要重试。"),
+                "需要授权的命令在会话流弹出授权卡并挂起等待用户决定：批准后本次调用继续执行并返回结果；" +
+                "拒绝返回 PERMISSION_DENIED（不要重试、不要换写法绕过）；超时 PERMISSION_TIMEOUT；" +
+                "回合被停止 PERMISSION_CANCELLED。自动继续轮不弹卡，返回 PERMISSION_REQUIRED_AUTO。"),
         };
         if (SearchAvailable)
         {
@@ -1019,6 +1045,79 @@ public sealed class SuperagentTools
             ? JsonNode.Parse(parameters.Value.GetRawText()) as JsonObject
             : null;
         var result = await _registry.ExecuteAsync(name, args, approved: false, ct, autoContinue: _autoTurn)
+            .ConfigureAwait(false);
+        return result.ToJson().ToJsonString(ResultJson);
+    }
+
+    // ───────────────────────────── 邮箱（独立进程 Coax.MailService） ─────────────────────────────
+
+    internal Task<string> MailStatusAsync(CancellationToken ct = default) =>
+        RunMailAsync("mail.status", new JsonObject(), ct);
+
+    internal Task<string> MailAccountsAsync(CancellationToken ct = default) =>
+        RunMailAsync("mail.accounts", new JsonObject(), ct);
+
+    internal Task<string> MailAccountUpsertAsync(System.Text.Json.JsonElement account,
+        CancellationToken ct = default) =>
+        RunMailAsync("mail.account.upsert",
+            new JsonObject { ["account"] = JsonNode.Parse(account.GetRawText()) }, ct);
+
+    internal Task<string> MailTestAsync(string account, CancellationToken ct = default) =>
+        RunMailAsync("mail.test", new JsonObject { ["account"] = account }, ct);
+
+    internal Task<string> MailListAsync(string account, string? folder = null, int limit = 20,
+        int? beforeUid = null, CancellationToken ct = default)
+    {
+        var args = new JsonObject { ["account"] = account, ["limit"] = Math.Clamp(limit, 1, 50) };
+        if (!string.IsNullOrWhiteSpace(folder)) args["folder"] = folder;
+        if (beforeUid is { } before) args["beforeUid"] = before;
+        return RunMailAsync("mail.list", args, ct);
+    }
+
+    internal Task<string> MailReadAsync(string account, int uid, string? folder = null, int maxChars = 8000,
+        CancellationToken ct = default)
+    {
+        var args = new JsonObject
+        {
+            ["account"] = account,
+            ["uid"] = uid,
+            ["maxChars"] = Math.Clamp(maxChars, 500, 20_000),
+        };
+        if (!string.IsNullOrWhiteSpace(folder)) args["folder"] = folder;
+        return RunMailAsync("mail.read", args, ct);
+    }
+
+    internal Task<string> MailSendAsync(string account, string to, string subject, string text,
+        CancellationToken ct = default) =>
+        RunMailAsync("mail.send", new JsonObject
+        {
+            ["account"] = account,
+            ["to"] = to,
+            ["subject"] = subject,
+            ["text"] = text,
+        }, ct);
+
+    internal Task<string> MailRulesAsync(CancellationToken ct = default) =>
+        RunMailAsync("mail.rules", new JsonObject(), ct);
+
+    internal Task<string> MailRuleValidateAsync(System.Text.Json.JsonElement rule, CancellationToken ct = default) =>
+        RunMailAsync("mail.rule.validate", new JsonObject { ["rule"] = JsonNode.Parse(rule.GetRawText()) }, ct);
+
+    internal Task<string> MailRuleUpsertAsync(System.Text.Json.JsonElement rule, CancellationToken ct = default) =>
+        RunMailAsync("mail.rule.upsert", new JsonObject { ["rule"] = JsonNode.Parse(rule.GetRawText()) }, ct);
+
+    internal Task<string> MailRuleDeleteAsync(string id, CancellationToken ct = default) =>
+        RunMailAsync("mail.rule.delete", new JsonObject { ["id"] = id }, ct);
+
+    internal Task<string> MailQueueAsync(int limit = 20, CancellationToken ct = default) =>
+        RunMailAsync("mail.queue", new JsonObject { ["limit"] = Math.Clamp(limit, 1, 50) }, ct);
+
+    internal Task<string> MailLogAsync(int limit = 50, CancellationToken ct = default) =>
+        RunMailAsync("mail.log", new JsonObject { ["limit"] = Math.Clamp(limit, 1, 200) }, ct);
+
+    private async Task<string> RunMailAsync(string command, JsonObject args, CancellationToken ct)
+    {
+        var result = await _registry.ExecuteAsync(command, args, approved: false, ct, autoContinue: _autoTurn)
             .ConfigureAwait(false);
         return result.ToJson().ToJsonString(ResultJson);
     }

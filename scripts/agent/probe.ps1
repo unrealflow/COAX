@@ -126,12 +126,34 @@ function Build-SuperAgentInto([string]$TargetDir) {
     Write-Output "SUPERAGENT-COPY -> $TargetDir"
 }
 
+# 邮箱服务（Coax.MailService.exe）：桌面端只连这个子进程，影子目录必须有完整依赖（MailKit / MimeKit）才能起来。
+function Build-MailServiceInto([string]$TargetDir) {
+    $project = Join-Path $repo 'desktop\Coax.MailService\Coax.MailService.csproj'
+    if (-not (Test-Path -LiteralPath $project)) {
+        Write-Output "MAILSERVICE-PROJECT-MISSING $project"
+        return
+    }
+    dotnet build $project -c Release -p:UseSharedCompilation=false -v q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "MAILSERVICE-BUILD-FAILED exit=$LASTEXITCODE"
+        return
+    }
+    $releaseDir = Join-Path $repo 'desktop\Coax.MailService\bin\Release\net10.0'
+    if (-not (Test-Path -LiteralPath $releaseDir)) {
+        Write-Output "MAILSERVICE-BIN-MISSING $releaseDir"
+        return
+    }
+    Copy-Item -Path (Join-Path $releaseDir '*') -Destination $TargetDir -Recurse -Force
+    Write-Output "MAILSERVICE-COPY -> $TargetDir"
+}
+
 switch ($Command) {
     'build' {
         $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true; Probe = $true }
         if ($Force) { $buildArgs.Force = $true }
         & (Join-Path $repo 'build.ps1') @buildArgs
         if ($LASTEXITCODE -eq 0) { Build-SuperAgentInto $shadowDir }
+        if ($LASTEXITCODE -eq 0) { Build-MailServiceInto $shadowDir }
         exit $LASTEXITCODE
     }
 
@@ -142,6 +164,7 @@ switch ($Command) {
                 & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
                 if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
                 Build-SuperAgentInto $shadowDir
+                Build-MailServiceInto $shadowDir
             }
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -224,6 +247,7 @@ switch ($Command) {
             & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
             Build-SuperAgentInto $shadowDir
+            Build-MailServiceInto $shadowDir
         }
 
         # 旧报告必须清掉：assert 只看 probe.json，留着上一轮的绿结果会掩盖本轮没跑完。

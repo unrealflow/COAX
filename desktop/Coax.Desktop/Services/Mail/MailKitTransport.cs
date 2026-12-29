@@ -68,6 +68,119 @@ public sealed class MailKitTransport : IMailTransport
         }
     }
 
+    /// <summary>只读浏览：最近 N 封（可按 UID 向前翻页），不改轮询游标。</summary>
+    public async Task<MailBrowseResult> ListAsync(
+        MailAccount account, string? folderName, int limit, uint? beforeUid, CancellationToken ct)
+    {
+        using var client = new ImapClient();
+        try
+        {
+            await ConnectImapAsync(client, account, ct).ConfigureAwait(false);
+            await AuthenticateAsync(client, account, ct).ConfigureAwait(false);
+            var name = string.IsNullOrWhiteSpace(folderName) ? account.Folder : folderName!;
+            var folder = string.Equals(name, "INBOX", StringComparison.OrdinalIgnoreCase)
+                ? client.Inbox
+                : client.GetFolder(name);
+            if (folder is null) return MailBrowseResult.Fail("folder not found: " + name);
+            await folder.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
+            var count = folder.Count;
+            var all = await folder.SearchAsync(SearchQuery.All, ct).ConfigureAwait(false);
+            var wanted = all
+                .Where(u => beforeUid is null || u.Id < beforeUid.Value)
+                .OrderBy(u => u.Id)
+                .TakeLast(Math.Clamp(limit, 1, 50))
+                .ToList();
+            if (wanted.Count == 0) return new MailBrowseResult(true, null, [], count);
+
+            var summaries = await folder.FetchAsync(wanted,
+                MessageSummaryItems.Envelope | MessageSummaryItems.UniqueId |
+                MessageSummaryItems.BodyStructure | MessageSummaryItems.Size, ct).ConfigureAwait(false);
+            var items = new List<MailBrowseItem>(summaries.Count);
+            foreach (var summary in summaries)
+            {
+                if (summary.Envelope is not { } envelope) continue;
+                var uid = summary.UniqueId;
+                items.Add(new MailBrowseItem(
+                    uid.Id,
+                    envelope.Date ?? DateTimeOffset.MinValue,
+                    envelope.From?.ToString() ?? "",
+                    envelope.From?.Mailboxes.FirstOrDefault()?.Address ?? "",
+                    envelope.To?.ToString() ?? "",
+                    envelope.Subject ?? "",
+                    envelope.MessageId ?? "",
+                    HasAttachments(summary.Body),
+                    (int)(summary.Size ?? 0)));
+            }
+            items.Sort((a, b) => b.Uid.CompareTo(a.Uid));
+            return new MailBrowseResult(true, null, items, count);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return MailBrowseResult.Fail(Describe(ex));
+        }
+        finally
+        {
+            try { await client.DisconnectAsync(true, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception) { /* 已断 / 服务器拒绝 QUIT 不影响结果 */ }
+        }
+    }
+
+    /// <summary>按 UID 读单封（只读打开，不移动已读状态）。</summary>
+    public async Task<MailReadResult> ReadAsync(MailAccount account, string? folderName, uint uid, CancellationToken ct)
+    {
+        using var client = new ImapClient();
+        try
+        {
+            await ConnectImapAsync(client, account, ct).ConfigureAwait(false);
+            await AuthenticateAsync(client, account, ct).ConfigureAwait(false);
+            var name = string.IsNullOrWhiteSpace(folderName) ? account.Folder : folderName!;
+            var folder = string.Equals(name, "INBOX", StringComparison.OrdinalIgnoreCase)
+                ? client.Inbox
+                : client.GetFolder(name);
+            if (folder is null) return MailReadResult.Fail("folder not found: " + name);
+            await folder.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
+            var mime = await folder.GetMessageAsync(new UniqueId(uid), ct).ConfigureAwait(false);
+            if (mime is null) return MailReadResult.Fail("uid not found: " + uid);
+            return new MailReadResult(true, null, ToEnvelope(account, folder.FullName, uid, mime));
+        }
+        catch (MessageNotFoundException)
+        {
+            return MailReadResult.Fail("uid not found: " + uid);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return MailReadResult.Fail(Describe(ex));
+        }
+        finally
+        {
+            try { await client.DisconnectAsync(true, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception) { /* 已断 */ }
+        }
+    }
+
+    private static bool HasAttachments(BodyPart? part)
+    {
+        switch (part)
+        {
+            case BodyPartMultipart multipart:
+                foreach (var child in multipart.BodyParts)
+                    if (HasAttachments(child)) return true;
+                return false;
+            case BodyPartBasic basic:
+                return basic.IsAttachment;
+            default:
+                return false;
+        }
+    }
+
     public async Task<MailSendResult> SendAsync(
         MailAccount account, string to, string subject, string text, CancellationToken ct)
     {

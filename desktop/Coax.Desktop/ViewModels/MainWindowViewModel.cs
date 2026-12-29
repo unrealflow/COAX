@@ -797,6 +797,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         MemoryGuard.Busy = () => _activeSession?.Busy == true || _superRuntime?.Busy == true || ReplayActive;
         // 自动化目标 @super：先装 cron 钩子与延迟队列，Super 忙时也能排队。
         StartSuperDispatchQueue();
+        // 邮件规则 target=todo：窗口提供“写入工作区 TODO 队列”的落点。
+        Coax.Desktop.Services.Mail.MailInboxHost.TodoDispatch = CreateMailTodoAsync;
         // Super agent 全局会话默认不启动：首次点击 Super 入口时才创建运行时并拉起独立进程
         // （superagent.enabled 只表示「允许懒启动」，不再等于「启动即拉起」）。
         // TODO 监视 / 派发结果观察窗与 Super 的自动拉起解耦：关掉也照常提示。
@@ -1319,6 +1321,14 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     ObservableCollection<ImageAttachment> IComposerHost.IdleImages => _state.PendingImages;
     IReadOnlyList<SessionRuntime> IComposerHost.SessionRuntimes => _sessionRuntimes;
     bool IComposerHost.IsSuperSurface => IsSuperSurface;
+    bool IComposerHost.SurfaceCommandsRunLocally => ChatSurface is { IsSuperagent: true };
+    bool IComposerHost.TryExecuteSurfaceCommand(string name)
+    {
+        // ACP 表面返回 false：composer 仍把命令插进输入框，由 agent 自己解析。
+        if (ChatSurface is not { IsSuperagent: true }) return false;
+        _ = ExecuteSuperCommandAsync(name);
+        return true;
+    }
     string? IComposerHost.SuperModelName => _superRuntime?.ModelName;
     void IComposerHost.Post(Action action) => Post(action);
     void IComposerHost.PostLoaded(Action action) => _ui.Post(action, UiDispatchPriority.Loaded);
@@ -2442,6 +2452,12 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     [ObservableProperty]
     private ChangeEntry? _selectedDiffFile;
 
+    /// <summary>从 Graph 打开的提交 diff；null 表示 Diff 左栏来自工作区（源代码管理 / 变更台账 / 现场 diff）。</summary>
+    private CommitDiffSet? _commitDiffSet;
+
+    /// <summary>Diff 标题前缀（历史提交时是「commit 短哈希 标题」；工作区来源为空）。</summary>
+    private string _diffTitlePrefix = "";
+
     /// <summary>
     /// Diff 面板左栏的数据源：默认跟 agent 的变更台账；从源代码管理打开时换成该页的 git 变更集。
     /// 两个列表同型（<see cref="ChangeEntry"/>），右侧渲染与 hunk 视图因此完全复用。
@@ -2454,6 +2470,13 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>切换 Diff 左栏数据源；null 回到 agent 变更台账。</summary>
     private void SetDiffFiles(ObservableCollection<ChangeEntry>? files)
     {
+        // 除「历史提交」自己的文件集之外的任何来源都结束提交上下文：标题前缀与 Files 页签入口
+        // 都按来源重算，关弹窗 / 切工作区 / 点工作区文件都走这一处收口。
+        if (!ReferenceEquals(files, _commitDiffSet?.Files))
+        {
+            _commitDiffSet = null;
+            _diffTitlePrefix = "";
+        }
         if (ReferenceEquals(_diffFilesOverride, files)) return;
         foreach (var entry in DiffFiles) entry.IsSelected = false;
         _diffFilesOverride = files;
@@ -2467,6 +2490,38 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         SetDiffFiles(SourceControl.Changes);
         SelectedDiffFile = entry;
         DiffOpen = true;
+    }
+
+    /// <summary>
+    /// Graph 点提交：同一个 Diff 覆盖层，左侧文件列表换成本次提交的变更文件（先空着并提示加载中）。
+    /// 标题前缀写「commit 短哈希 标题」，每条文件的标题都带它，避免被读成工作区未提交的改动。
+    /// </summary>
+    private void OpenCommitDiff(CommitDiffSet set)
+    {
+        _commitDiffSet = set;
+        _diffTitlePrefix = "commit " + set.Title;
+        SetDiffFiles(set.Files);
+        SelectedDiffFile = null;
+        DiffOpen = true;
+        DiffTitle = _diffTitlePrefix;
+        DiffDisplayNote = set.Loaded ? "" : "Loading commit changes…";
+        NotifyDiffOpenInFilesState();
+    }
+
+    /// <summary>提交的文件列表已到：空提交 / merge 给空态说明，否则选中第一条（右侧按需生成 diff）。</summary>
+    private void ApplyCommitDiffLoaded(CommitDiffSet set)
+    {
+        if (!ReferenceEquals(_commitDiffSet, set)) return;
+        if (set.Files.Count == 0)
+        {
+            DiffDisplayNote = "This commit has no file changes (merge commit or empty commit).";
+            DiffTitle = _diffTitlePrefix;
+            NotifyDiffOpenInFilesState();
+            return;
+        }
+        DiffDisplayNote = "";
+        SelectedDiffFile = set.Files[0];
+        NotifyDiffOpenInFilesState();
     }
 
     /// <summary>

@@ -212,6 +212,8 @@ public sealed class SuperSurfaceRoutingTests : IDisposable
         public ObservableCollection<ImageAttachment> IdleImages { get; } = [];
         public IReadOnlyList<SessionRuntime> SessionRuntimes => [];
         public bool IsSuperSurface { get; set; }
+        public bool SurfaceCommandsRunLocally { get; set; }
+        public bool TryExecuteSurfaceCommand(string name) => SurfaceCommandsRunLocally;
         public string? SuperModelName { get; set; }
         public void ApplySuperModel(string displayName) { }
         public void Post(Action action) => action();

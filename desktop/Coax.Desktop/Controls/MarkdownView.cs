@@ -129,6 +129,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     internal int StaleHeightPlaceholdersForTest { get; private set; }
 
     internal int DiscardedLayoutsForTest { get; private set; }
+
+    /// <summary>渲染期补建排版后把 InvalidateMeasure 排到下一拍的次数（渲染回合集成用例观测）。</summary>
+    internal int DeferredMeasurePostsForTest { get; private set; }
     private int _hitBlocksVisited;
     private bool _hitUsedFullScan;
     private int _rebuildGeneration;
@@ -2134,8 +2137,15 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             // X-08 / ui-surface -Full 取证：Render 补建刚进视口的块时高度变化会走到这里，
             // 渲染过程内同步 InvalidateMeasure 会抛「Visual was invalidated during the render pass」，
             // 排到下一拍重测即可（滚动期间 Measure 本来也会补跑）。
-            if (_rendering) Dispatcher.UIThread.Post(() => InvalidateMeasure(), DispatcherPriority.Background);
-            else InvalidateMeasure();
+            if (_rendering)
+            {
+                DeferredMeasurePostsForTest++;
+                Dispatcher.UIThread.Post(() => InvalidateMeasure(), DispatcherPriority.Background);
+            }
+            else
+            {
+                InvalidateMeasure();
+            }
         }
         return layout;
     }

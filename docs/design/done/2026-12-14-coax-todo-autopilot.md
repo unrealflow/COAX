@@ -1,5 +1,9 @@
 # COAX 工作区 TODO 自动驾驶（Todo Autopilot）设计文档
 
+> 语义更新（2026-12-29）：决策 1 的「不做 reviewer 复核门」已被完成权收口取代——执行会话 `todo_complete` 只提交完成申请
+> （状态 `review`），Super agent 的 `todo.complete` 复核后才落 Done。本文中的「完成」表述按新链路理解，详见
+> `done/2026-12-29-todo-completion-superagent-gate.md`。
+
 > 状态：**已实现并回归（首版全量落地，2026-12-14）**。本文是实现契约，不是调研笔记；§22 是 acrew 复核后对原稿的修订，冲突处以 §22 为准；§23 是本轮验收记录。
 > 日期：2026-12-14　基线：`D:\SDK\COAX` main（由 `D:\SDK\COAX-dev2` HEAD `d2ed620` 移入）
 > 关联：`docs/design/done/2026-12-15-coax-superagent-single-session.md`（Super-agent 现行范围：单一全局会话；本文是其 TODO 子集，先落地）。旧的多 Ticket 总纲已归档为 `deprecated/2026-12-14-coax-superagent-implementation.md`。

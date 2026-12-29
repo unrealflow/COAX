@@ -118,6 +118,9 @@
   <Style Selector="Border.statusChip.blocked">
     <Setter Property="Background" Value="{DynamicResource CoaxDanger16}" />
   </Style>
+  <Style Selector="Border.statusChip.review">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+  </Style>
   <Style Selector="Border.statusChip.done">
     <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
   </Style>

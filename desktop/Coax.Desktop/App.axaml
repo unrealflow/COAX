@@ -806,7 +806,12 @@
     <DataTemplate x:DataType="vm:PermissionCardRow">
       <Border Classes="card" Classes.rowEnter="{Binding IsEntering}">
         <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
-          <TextBlock Classes="cardTitle" Text="{Binding Title}" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceSm}">
+            <TextBlock Classes="cardTitle" Text="{Binding Title}" VerticalAlignment="Center" />
+            <Border Classes="cardBadge destructive" IsVisible="{Binding IsDestructive}">
+              <TextBlock Classes="cardBadgeText" Text="destructive" />
+            </Border>
+          </StackPanel>
           <TextBlock Classes="cardDesc" Text="{Binding Description}" />
           <TextBlock Classes="cardPath" Text="{Binding PathText}" IsVisible="{Binding HasPath}" />
           <TextBlock Classes="cardDesc" Text="{Binding ResolvedText}" IsVisible="{Binding IsResolved}" />

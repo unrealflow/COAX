@@ -226,13 +226,22 @@ Super agent 是聊天区里的一个**全局会话**：入口在工作区列表�
 
 授权流程：
 
+> 2026-12-29 落地更正：权限卡已启用，语义收窄为**逐条命令审批**（见
+> `../2026-12-29-superagent-permission-card.md`）。原「允许本轮 / 本轮授权」的 round-scope
+> 设计仍是 BACKLOG P2 项；当前每张卡只决定本次调用。
+
 1. 活动回合内首次调用 `requiresApproval` 命令时，Super 会话插入权限卡：
    「允许 Super 在本轮操作 Coax？范围：终端命令 / 文件写入 / 工作区管理 / 设置 / SCM 写」，
    按钮：允许本轮 / 拒绝。破坏性命令在卡内单独列明。
+   现状：卡片标题是命令名，描述给出授权原因与参数脱敏摘要，按钮为 Approve / Reject，
+   destructive 命令带单独徽章；批准只对本次调用生效。
 2. 允许后，本活动回合及其连续工具调用不再询问；Super 头部状态条显示「操作权限：已授权（本轮）」，可手动撤销。
+   现状：未实现 round-scope，「批准后本轮不再询问」仍需后续批次。
 3. 失效：Super 进入空闲（回合结束且无自动继续）、用户发送新消息、应用退出、手动撤销。
+   现状：未决卡片在回合结束（完成 / 停止 / 异常）时收口为不可点，命令按 `PERMISSION_CANCELLED` 结算。
 4. 自动继续轮遇到需授权命令：不弹卡，返回 `PERMISSION_REQUIRED_AUTO`，Super 写提示等你回来批准；不执行。
-5. 拒绝或失效的命令返回 `PERMISSION_DENIED`；模型应改写方案，不得重复同一命令。
+5. 拒绝或失效的命令返回 `PERMISSION_DENIED`（超时 `PERMISSION_TIMEOUT`、回合取消 `PERMISSION_CANCELLED`）；
+   模型应改写方案，不得重复同一命令。
 
 审计与安全：
 
@@ -467,7 +476,9 @@ Anthropic SSE 逐字流式（本批）。
 
 - `todo_complete` 只校验“有 Running 条目且 id 匹配”，不校验调用会话；`todoId` 绑定是产品语义，不是安全边界。
 - 42px 页面标题条高度在 TODO 页、自动化页、探针与 `ExtendClientAreaTitleBarHeightHint` 各写一份字面量；未抽主题资源。
-- `PERMISSION_DENIED` 返回码未实现：权限卡 UI 未启用，当前只返回 `PERMISSION_REQUIRED` / `PERMISSION_REQUIRED_AUTO`。
+- ~~`PERMISSION_DENIED` 返回码未实现：权限卡 UI 未启用，当前只返回 `PERMISSION_REQUIRED` / `PERMISSION_REQUIRED_AUTO`。~~
+  2026-12-29 已实现：需授权命令在 Super 会话流出卡，批准即执行、拒绝 `PERMISSION_DENIED`、
+  超时 `PERMISSION_TIMEOUT`、回合取消 `PERMISSION_CANCELLED`（见 `../2026-12-29-superagent-permission-card.md`）。
 - 从 Super 返回会话时模型下拉的选中项未在真实宿主断言，`ProjectSessionSurface` 未补 `ScheduleReplayModelSelection`；可能出现一拍 `SelectedIndex=-1`。
 - `superagent-live` 人工档把完整工具面交给真实模型，探针不阻断写类工具、也不断言会话集合未变；本次实际只调了 `list_workspaces`。
 - §9 的滚动位置、Blocked/Paused 提示、回报链接点击、标题截断→替换仍由单测覆盖，未在真实宿主逐项。
@@ -527,4 +538,5 @@ P1 / P2 的验收（Automation、工作流、TODO 写、聊天编辑、终端授
 - Anthropic SSE 逐字流式：已落地，验收见 `done/2026-12-15-superagent-reasoning-streaming.md`。
 - P1：会话 / Automation / 工作流 / TODO 写 / 聊天基础命令已登记；剩余「接受 / 拒绝 hunk、清空选择」与跨工作区搜索结果见命令面文档。
 - P2：终端（读 / 执行）、文件写、源代码管理、工作区增删改、设置修改、视图与导航。
-- 权限卡 UI（本批不触发需授权命令，但注册表与 `PERMISSION_*` 返回码先落）。
+- 权限卡 UI：2026-12-29 已落地（逐条命令审批，Super 会话流卡片 + `PERMISSION_DENIED` / `PERMISSION_TIMEOUT` / `PERMISSION_CANCELLED`，
+  见 `../2026-12-29-superagent-permission-card.md`）；「本轮授权」仍属 BACKLOG P2。

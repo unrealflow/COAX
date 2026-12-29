@@ -365,21 +365,87 @@ public sealed class TodoStore
         return count;
     }
 
-    public bool Complete(string id, IReadOnlyList<TodoEvidence> evidence, string? handoff, string? summary,
+    /// <summary>
+    /// 执行会话提交完成申请：证据已过宿主复核，但状态只落到 <see cref="TodoStatus.Review"/>，
+    /// 记录申请人 / 时间 / 总结，等 Super agent 确认。
+    /// </summary>
+    public bool RequestReview(string id, IReadOnlyList<TodoEvidence> evidence, string? handoff, string? summary,
         bool weakEvidence, string actor = "agent")
     {
         var ok = Mutate(items =>
         {
             var item = items.FirstOrDefault(i => i.Id == id);
             if (item is null) return false;
+            var now = _now();
+            item.Status = TodoStatus.Review;
+            item.EndedAt = null;
+            item.UpdatedAt = now;
+            item.Evidence = [.. evidence.Select(e => e.Clone())];
+            if (!string.IsNullOrWhiteSpace(handoff)) item.Handoff = handoff;
+            item.WeakEvidence = weakEvidence;
+            item.Review = new TodoReviewRequest
+            {
+                State = TodoReviewState.Requested,
+                Summary = summary,
+                RequestedAt = now,
+                RequestedBy = item.LocalSessionId ?? item.SessionId ?? actor,
+            };
+            return true;
+        }, "todo.review.requested", id, actor, summary);
+        return ok;
+    }
+
+    /// <summary>Super agent 验证未通过：退回待处理，保留申请人信息与失败原因（计数由调用方累加）。</summary>
+    public bool RejectReview(string id, string reason, string actor = "superagent")
+    {
+        var ok = Mutate(items =>
+        {
+            var item = items.FirstOrDefault(i => i.Id == id);
+            if (item is null) return false;
+            var now = _now();
+            item.Status = TodoStatus.Pending;
+            item.EndedAt = null;
+            // 原因在条目的原因行可见（下次认领时 Claim 会清掉）。
+            item.BlockedReason = "Super verification rejected: " + reason;
+            item.UpdatedAt = now;
+            var review = item.Review ?? new TodoReviewRequest { RequestedAt = now };
+            review.State = TodoReviewState.Rejected;
+            review.DecidedAt = now;
+            review.DecidedBy = actor;
+            review.Note = reason;
+            item.Review = review;
+            return true;
+        }, "todo.review.rejected", id, actor, reason);
+        return ok;
+    }
+
+    /// <summary>
+    /// 落 Done 的唯一存储入口（执行会话不能直接调到这里）：
+    /// 记录验证者 / 时间 / 依据，清校验失败计数与阻塞原因。
+    /// </summary>
+    public bool Complete(string id, IReadOnlyList<TodoEvidence> evidence, string? handoff, string? summary,
+        bool weakEvidence, string actor = "agent", string? reviewNote = null)
+    {
+        var ok = Mutate(items =>
+        {
+            var item = items.FirstOrDefault(i => i.Id == id);
+            if (item is null) return false;
+            var now = _now();
             item.Status = TodoStatus.Done;
-            item.EndedAt = _now();
-            item.UpdatedAt = _now();
+            item.EndedAt = now;
+            item.UpdatedAt = now;
             item.Evidence = [.. evidence.Select(e => e.Clone())];
             if (!string.IsNullOrWhiteSpace(handoff)) item.Handoff = handoff;
             item.VerificationFailures = 0;
             item.WeakEvidence = weakEvidence;
             item.BlockedReason = null;
+            var review = item.Review ?? new TodoReviewRequest { RequestedAt = now };
+            if (!string.IsNullOrWhiteSpace(summary)) review.Summary = summary;
+            review.State = TodoReviewState.Approved;
+            review.DecidedAt = now;
+            review.DecidedBy = actor;
+            review.Note = reviewNote;
+            item.Review = review;
             return true;
         }, "todo.completed", id, actor, summary);
         return ok;
@@ -446,6 +512,8 @@ public sealed class TodoStore
             item.VerificationFailures = 0;
             item.LastTurnAt = null;
             item.UpdatedAt = _now();
+            // 人点重试 / 直接启动：撤回上一份完成申请，重新走执行 → 申请 → 验证。
+            item.Review = null;
             return true;
         }, "todo.resumed", id, "user");
     }
@@ -803,6 +871,7 @@ public sealed class TodoStore
             ["pending"] = stats.Pending,
             ["running"] = stats.Running,
             ["paused"] = stats.Paused,
+            ["review"] = stats.Review,
             ["done"] = stats.Done,
             ["blocked"] = stats.Blocked,
             ["failed"] = stats.Failed,
@@ -847,6 +916,7 @@ public sealed class TodoStore
         ["bodyTruncated"] = item.BodyTruncated,
         ["weakEvidence"] = item.WeakEvidence,
         ["needsReview"] = item.NeedsReview,
+        ["review"] = item.Review is null ? null : ReviewToJson(item.Review),
     };
 
     internal static TodoItem FromJson(JsonObject obj) => new()
@@ -876,6 +946,34 @@ public sealed class TodoStore
         BodyTruncated = Json.BoolOf(obj, "bodyTruncated") ?? false,
         WeakEvidence = Json.BoolOf(obj, "weakEvidence") ?? false,
         NeedsReview = Json.BoolOf(obj, "needsReview"),
+        Review = obj["review"] is JsonObject review ? ReviewFromJson(review) : null,
+    };
+
+    private static JsonObject ReviewToJson(TodoReviewRequest review) => new()
+    {
+        ["state"] = review.State.ToString().ToLowerInvariant(),
+        ["summary"] = review.Summary,
+        ["requestedAt"] = review.RequestedAt.ToString("O"),
+        ["requestedBy"] = review.RequestedBy,
+        ["decidedAt"] = review.DecidedAt?.ToString("O"),
+        ["decidedBy"] = review.DecidedBy,
+        ["note"] = review.Note,
+    };
+
+    private static TodoReviewRequest ReviewFromJson(JsonObject obj) => new()
+    {
+        State = Json.StrOf(obj, "state")?.ToLowerInvariant() switch
+        {
+            "approved" => TodoReviewState.Approved,
+            "rejected" => TodoReviewState.Rejected,
+            _ => TodoReviewState.Requested,
+        },
+        Summary = Json.StrOf(obj, "summary"),
+        RequestedAt = ParseAt(Json.StrOf(obj, "requestedAt")),
+        RequestedBy = Json.StrOf(obj, "requestedBy"),
+        DecidedAt = DateTimeOffset.TryParse(Json.StrOf(obj, "decidedAt"), out var decided) ? decided : null,
+        DecidedBy = Json.StrOf(obj, "decidedBy"),
+        Note = Json.StrOf(obj, "note"),
     };
 
     private static JsonObject CheckToJson(TodoCheck check) => new()
@@ -939,6 +1037,7 @@ public sealed class TodoStore
     {
         "running" => TodoStatus.Running,
         "paused" => TodoStatus.Paused,
+        "review" => TodoStatus.Review,
         "done" => TodoStatus.Done,
         "blocked" => TodoStatus.Blocked,
         "failed" => TodoStatus.Failed,

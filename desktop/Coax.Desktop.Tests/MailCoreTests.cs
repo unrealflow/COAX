@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Coax.Desktop.Services;
@@ -60,7 +61,7 @@ public sealed class MailCoreTests
         string target = MailTarget.Super,
         string? prompt = null) =>
         new(id, id, enabled, order, match ?? MailMatch.Empty, extract, prompt ?? "do {{rule}} for {{subject}}",
-            new MailTarget(target, target == MailTarget.Session ? "D:\\SDK\\COAX" : "", ""),
+            new MailTarget(target, target is MailTarget.Session or MailTarget.Todo ? "D:\\SDK\\COAX" : "", ""),
             policy, stopOnFirst, maxPerHour);
 
     // ───────────────────────── 规则求值 ─────────────────────────
@@ -242,6 +243,42 @@ public sealed class MailCoreTests
             })!);
         }
         finally { Cleanup(home); }
+    }
+
+    [Fact]
+    public void Target_Todo_ParsesAndRequiresWorkspace()
+    {
+        var parsed = MailTarget.Parse(new JsonObject
+        {
+            ["kind"] = "todo",
+            ["workspace"] = "D:\\SDK\\COAX",
+        });
+        Assert.Equal(MailTarget.Todo, parsed.Kind);
+        Assert.Equal("D:\\SDK\\COAX", parsed.Workspace);
+
+        Assert.Null(MailStore.ValidateRule(Rule("todo", target: MailTarget.Todo)));
+        Assert.Contains("workspace", MailStore.ValidateRule(Rule("todo", target: MailTarget.Todo) with
+        {
+            Target = new MailTarget(MailTarget.Todo, "", ""),
+        })!);
+        Assert.Contains("sessionId", MailStore.ValidateRule(Rule("todo", target: MailTarget.Todo) with
+        {
+            Target = new MailTarget(MailTarget.Todo, "D:\\SDK\\COAX", "s1"),
+        })!);
+    }
+
+    [Fact]
+    public void TodoPlanner_StableIdAndClippedTitle()
+    {
+        var id = MailTodoPlanner.Id("account1", "<m1@example.com>", "aot-gate");
+        Assert.Equal(id, MailTodoPlanner.Id("account1", "<m1@example.com>", "aot-gate"));
+        Assert.NotEqual(id, MailTodoPlanner.Id("account1", "<m2@example.com>", "aot-gate"));
+        Assert.StartsWith("todo-", id);
+        Assert.Equal(13, id.Length);
+
+        Assert.Equal("[Mail] Run failed: aot-gate", MailTodoPlanner.Title("Run failed: aot-gate", "rule"));
+        Assert.Equal("[Mail] rule", MailTodoPlanner.Title("   ", "rule"));
+        Assert.Equal(120, MailTodoPlanner.Title(new string('x', 200), "rule").Length);
     }
 
     [Fact]

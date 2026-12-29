@@ -668,7 +668,7 @@ public sealed class McpBridge : IAsyncDisposable
 
         "chatacp-todo" => Defs(
             ("todo_list", "本工作区 TODO 队列摘要（按状态 / 顺序分页）。只读。", Schema(
-                ("status", "string", "pending | running | paused | done | blocked | failed | cancelled", false),
+                ("status", "string", "pending | running | paused | review | done | blocked | failed | cancelled", false),
                 ("limit", "number", "条数上限 1–100（默认 20）", false),
                 ("offset", "number", "跳过条数（默认 0）", false))),
             ("todo_get", "读单项详情：原文 / 验收条件 / 机器检查项 / 证据 / 交接 / 最近事件。只读。", Schema(
@@ -677,7 +677,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("id", "string", "TODO id", true),
                 ("text", "string", "进展或决策正文", true),
                 ("addAsTodo", "boolean", "另建一条 agent 建议条目（人可在面板里删除）", false))),
-            ("todo_complete", "自报完成；宿主会真的执行检查项 / 复核证据，未通过不计完成。进行中 / 已暂停 / 已阻塞 / 失败的项都可以上报；待做与已取消的项不接受。", Schema(
+            ("todo_complete", "提交完成申请（不直接落 Done）；宿主会真的执行检查项 / 复核证据，未通过不计完成申请。通过后条目转为 review（待 Super agent 验证），只有 Super agent 的 todo.complete 确认后才算 Done。进行中 / 已暂停 / 已阻塞 / 失败的项都可以上报；待做 / 已取消 / 已提交申请的项不接受重复上报。", Schema(
                 ("id", "string", "TODO id", true),
                 ("summary", "string", "一句话总结", false),
                 ("handoff", "string", "交给下一项的交接说明", false),

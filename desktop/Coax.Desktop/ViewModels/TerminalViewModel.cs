@@ -887,18 +887,28 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 启动参数（R5 门禁 + shell 集成 nonce）：自绘与控件两条路径共用，
-    /// 保证「受限模式退回默认 shell」与「nonce 环境」不会在换控件后丢掉。
+    /// 启动参数（R5 门禁 + shell 集成 nonce）：自绘与控件两条路径共用，保证「受限模式退回默认 shell」
+    /// 与「nonce 环境」不会在换控件后丢掉。预执行门禁脚本对 PowerShell 常驻注入，不依赖历史开关；
+    /// internal：单测据此核对注入条件。
     /// </summary>
-    private TerminalStartOptions BuildStartOptions(string? shellOverride)
+    internal TerminalStartOptions BuildStartOptions(string? shellOverride)
     {
         // R5 门禁：未信任工作区里，引用工作区脚本/程序的 profile 不执行，退回默认 shell 并说明原因。
         var (effectiveProfile, trustNotice) = TerminalTrustGate.Apply(_profile, _cwd);
         TrustNotice = trustNotice;
         // 网格用最近一次排版的结果：新页签与已有终端共用右侧栏宽度，ConPTY 创建尺寸直接对齐面板。
         var (startCols, startRows) = ControlGridHint ?? (_host.Columns, _host.RowsCount);
-        var options = TerminalStartOptions.FromProfile(_cwd, effectiveProfile,
-            _history is null ? null : ShellIntegration.Script, startCols, startRows, shellOverride);
+        var options = TerminalStartOptions.FromProfile(_cwd, effectiveProfile, null,
+            startCols, startRows, shellOverride);
+        // 命令历史（OSC 133）与预执行门禁都走 -EncodedCommand：门禁对 PowerShell 常驻，
+        // 不跟 terminal.history 开关走，关掉历史也要拦破坏性命令。
+        var initScript = _history is null ? "" : ShellIntegration.Script;
+        if (Services.TerminalHost.IsPowerShell(options.ShellPath))
+        {
+            if (initScript.Length > 0) initScript += "\n";
+            initScript += TerminalGuardScript.Build();
+        }
+        options = options with { InitScript = initScript.Length == 0 ? null : initScript };
         // nonce 走环境变量进 shell 集成脚本；受限工作区不追加工作区来源的环境（R5）。
         if (_history is not null)
         {

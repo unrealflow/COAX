@@ -255,6 +255,183 @@ public sealed class CoaxCommandRegistryTests : IDisposable
     }
 
     [Fact]
+    public async Task Approval_Card_Approved_Runs_Handler_And_Audits_Approved()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add);
+        registry.Register(
+            new CoaxCommandDescriptor("test.risky", "需要授权", "test",
+                [new("token", "string", true, "密钥")], RequiresApproval: true, Destructive: true),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+
+        CommandApprovalRequest? seen = null;
+        registry.ApprovalHandler = (request, _) =>
+        {
+            seen = request;
+            return Task.FromResult(CommandApprovalDecision.Approved);
+        };
+
+        var result = await registry.ExecuteAsync("test.risky", new JsonObject { ["token"] = "sk-secret" },
+            approved: false, CancellationToken.None);
+
+        // 批准 = 同一次调用以已授权身份继续执行：handler 真的跑了一次，结果原样返回。
+        Assert.True(result.Ok);
+        Assert.Equal(1, calls);
+        Assert.NotNull(seen);
+        Assert.Equal("test.risky", seen.Name);
+        Assert.Equal("requires_approval", seen.Reason);
+        Assert.True(seen.Destructive);
+        // 卡片摘要复用 Summarize：凭据键脱敏，原文不进卡片。
+        Assert.Contains("<redacted>", seen.ArgsSummary);
+        Assert.DoesNotContain("sk-secret", seen.ArgsSummary);
+        // 审计能读到批准终态与执行耗时。
+        var line = Assert.Single(audit);
+        Assert.Contains("decision=approved", line);
+        Assert.Contains("approved=True", line);
+        Assert.Contains("ms=", line);
+        Assert.DoesNotContain("sk-secret", line);
+    }
+
+    [Fact]
+    public async Task Approval_Card_Denied_Skips_Handler_And_Returns_PermissionDenied()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add);
+        registry.Register(
+            new CoaxCommandDescriptor("test.purge", "破坏性命令", "test", [],
+                RequiresApproval: false, Destructive: true),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+        var requested = false;
+        registry.ApprovalHandler = (_, _) =>
+        {
+            requested = true;
+            return Task.FromResult(CommandApprovalDecision.Denied);
+        };
+
+        var result = await registry.ExecuteAsync("test.purge", new JsonObject(), approved: false,
+            CancellationToken.None);
+
+        Assert.True(requested);
+        Assert.False(result.Ok);
+        Assert.Equal("PERMISSION_DENIED", result.Permission);
+        Assert.Equal(0, calls);
+        var line = Assert.Single(audit);
+        Assert.Contains("decision=denied", line);
+        Assert.Contains("reason=destructive", line);
+        Assert.Contains("denied=true", line);
+    }
+
+    [Fact]
+    public async Task Approval_Card_Timeout_Skips_Handler_And_Returns_PermissionTimeout()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add)
+        {
+            ApprovalTimeout = TimeSpan.FromMilliseconds(50),
+        };
+        registry.Register(
+            new CoaxCommandDescriptor("test.risky", "需要授权", "test", [], RequiresApproval: true, Destructive: false),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+        // 卡一直挂着没人点：注册表的截止时间必须终止等待，而不是留一条永远等下去的调用。
+        registry.ApprovalHandler = async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return CommandApprovalDecision.Approved;
+        };
+
+        var result = await registry.ExecuteAsync("test.risky", new JsonObject(), approved: false,
+            CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Equal("PERMISSION_TIMEOUT", result.Permission);
+        Assert.Equal(0, calls);
+        Assert.Contains("decision=timeout", Assert.Single(audit));
+    }
+
+    [Fact]
+    public async Task Approval_Card_Turn_Cancel_Returns_PermissionCancelled()
+    {
+        var calls = 0;
+        var audit = new List<string>();
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher(), audit.Add);
+        registry.Register(
+            new CoaxCommandDescriptor("test.risky", "需要授权", "test", [], RequiresApproval: true, Destructive: false),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+        registry.ApprovalHandler = async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return CommandApprovalDecision.Approved;
+        };
+
+        var result = await registry.ExecuteAsync("test.risky", new JsonObject(), approved: false,
+            new CancellationToken(canceled: true));
+
+        Assert.False(result.Ok);
+        Assert.Equal("PERMISSION_CANCELLED", result.Permission);
+        Assert.Equal(0, calls);
+        Assert.Contains("decision=cancelled", Assert.Single(audit));
+    }
+
+    [Fact]
+    public async Task Auto_Turn_And_Free_Command_Never_Request_Approval()
+    {
+        var calls = 0;
+        var asked = 0;
+        var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());
+        registry.Register(
+            new CoaxCommandDescriptor("test.risky", "需要授权", "test", [], RequiresApproval: true, Destructive: false),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+        registry.Register(
+            new CoaxCommandDescriptor("test.echo", "免审批", "test", [], RequiresApproval: false, Destructive: false),
+            (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(CoaxCommandResult.Success());
+            });
+        registry.ApprovalHandler = (_, _) =>
+        {
+            asked++;
+            return Task.FromResult(CommandApprovalDecision.Approved);
+        };
+
+        // 自动继续轮不能自己批准自己：不弹卡、不询问，给专用码。
+        var auto = await registry.ExecuteAsync("test.risky", new JsonObject(), approved: false,
+            CancellationToken.None, autoContinue: true);
+        Assert.Equal("PERMISSION_REQUIRED_AUTO", auto.Permission);
+
+        // 免审批命令不因为挂了审批表面就多弹一张卡。
+        var free = await registry.ExecuteAsync("test.echo", new JsonObject(), approved: false,
+            CancellationToken.None);
+        Assert.True(free.Ok);
+
+        Assert.Equal(0, asked);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void P0_Registration_Only_Exposes_Free_Commands()
     {
         var registry = new CoaxCommandRegistry(new SynchronousUiDispatcher());

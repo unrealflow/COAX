@@ -113,7 +113,7 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 
 | 项 | 来源 | 状态 |
 |---|---|---|
-| P2 授权域：工作区增删改、终端执行、文件写、SCM 写、设置修改 | 命令面 §3 | 需权限卡与「本轮授权」，按需再开 |
+| P2 授权域：工作区增删改、终端执行、文件写、SCM 写、设置修改 | 命令面 §3 | 权限卡与逐条审批已落地（2026-12-29，见 `2026-12-29-superagent-permission-card.md`）；「本轮授权」/ 一次性票据 / 按工具+参数免问仍待做 |
 | 工具审批（`ToolApprovalAgent` / `ApprovalRequiredAIFunction`） | 对标文档 §5 / §6 B3 | 与 P2 同批 |
 | 后台任务 / Loop、技能 / 评估；文件记忆写（捕获 / dream） | 对标文档 §6 B4 / B5 | 记忆读取已落地（2026-12-18：`memory_list` / `memory_get` / `memory_search`，只读 Grok memory-v2）；其余按需再评估 |
 | Super 子 agent 并行、会话 fork / rewind / export | 对标文档 §4.1 / §4.2 | P2 评估 |
@@ -301,6 +301,17 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 | 第三方接入 | 本地 HTTP + Bearer token，scope（read / write / send / consume / admin）、审计与 token 管理面板 | 待实现 |
 | 凭据加密 | 首版即把 `password` / `token` 迁入 DPAPI `CurrentUser` 加密的 `coax-mail-secrets.json`；JSONC 去凭据、首启迁移、面板「留空 = 保持」（2026-12-29 确认） | 待实现 |
 
+## 2.28 TODO 完成权收口到 Super Agent（2026-12-29）
+
+来源：`done/2026-12-29-todo-completion-superagent-gate.md`。执行会话 `todo_complete` 只提交完成申请（`review`），
+Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码与单测已落地，剩余为真实宿主取证。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 真实宿主 Super 在线确认 | 执行会话提交申请 → SuperagentTodoWatcher 提示 → Super 调 `todo.complete` → 面板从「Awaiting Super verification」转 Done，验证者 / 依据可见 | 待取证 |
+| `todo-bound` 探针 | `probe.ps1 shot todo-bound -Full` 跑改写后的 TB9（申请 → review → Super 确认 → done） | 待运行 |
+| 无 Super 场景 | 关闭 / 不启动 Super，条目停在 review 且不刷屏、不重试 | 单测覆盖申请侧；真实宿主待目视 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|
@@ -438,7 +449,17 @@ Super agent 的授权域 / 工具审批与可选能力不进入本轮；命令�
 浮层 / 模态退场见 `done/2026-12-29-component-perf-audit.md` §5（200 ms 退场 + 遮罩同档淡出）；
 追加行入场见同文 §11（160 ms 渐入，`RenderTransform` 在 Avalonia 12 无 KeyFrame 动画器）。
 
-## 15. 维护方式
+## 15. 会话流滚动取证残余（2026-12-29）
+
+来源：`done/2026-12-29-transcript-scroll-soak-evidence.md`。滚动已可逐拍观测；下面是停手前后 dump 显示的未收口项。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 回收容器保持挂树 | 滚动期 `StyleClassActivator` 每 235 s 增 ~8.8 k、`CompositionDrawListVisual` 停手后仍 +1.1 k；若把回收容器留在视觉树里（只移出视口）应能消掉挂树 / 离树的样式与组合对象 churn。验证：同一 soak（`--mem-soak-earlier-pages 10`）对比 `alloc` / `priv` 曲线 + 锚点 / 折叠单测 | 未做 |
+| 超长单行 | 一条 6,528 字 `AssistantRow` 在 366 px 正文列下实测 6,137 px，滚动条在动而 6,000 多像素都停在这一行内部（观感「滚不动」）。是否给超长消息加内部折叠 / 独立滚动，需要先定交互形态 | 待设计 |
+| 停手后排队操作 | `DispatcherOperation` 在停手 100 s 内 +1.1 MB，尚未区分是取证日志自身还是应用侧排队 | 未取 |
+
+## 16. 维护方式
 
 - 新待实现项先写进对应设计文档，再在本表占一行；本表不复制设计细节。
 - 验收缺口补齐后，把证据路径写回来源文档，再删除本表行。

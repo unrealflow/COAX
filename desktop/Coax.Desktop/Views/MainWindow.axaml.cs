@@ -41,7 +41,7 @@ public partial class MainWindow : Window
     internal int StickyUpdatesForTest => _stickyUpdatesForTest;
 
     // ── 会话流滚动锚定：用户改折叠 / 补历史时，把正在读的那一行钉在视口原位 ──
-    private readonly List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)> _anchorRows = [];
+    private readonly List<(TranscriptRow Row, double Top, TranscriptRowHost? Presenter)> _anchorRows = [];
     private readonly DispatcherTimer _anchorTimer;
     /// <summary>左栏底部内存读数：5 s 刷新一次。</summary>
     private readonly DispatcherTimer _memoryReadoutTimer;
@@ -60,7 +60,7 @@ public partial class MainWindow : Window
     /// <summary>被点行在视口里的初始顶边；点击时未实现则为 NaN。</summary>
     private double _anchorPrimaryTop = double.NaN;
     /// <summary>锚定窗口缓存主行 presenter，失效时才重查（避免每 16 ms 全树扫描）。</summary>
-    private ContentPresenter? _anchorPrimaryPresenter;
+    private TranscriptRowHost? _anchorPrimaryPresenter;
     /// <summary>锚点目标偏移。瞬时 extent 把偏移夹走时保留目标，extent 恢复后补写。</summary>
     private double _anchorTarget;
     private bool _anchorTargetPending;
@@ -71,6 +71,20 @@ public partial class MainWindow : Window
     private bool _memSoakUp;
     private bool _memSoakImagesStarted;
     private bool _memSoakMinimizeScheduled;
+    /// <summary>取证：soak 逐拍滚动日志（请求值 / 回读实际值 / 累计位移）。</summary>
+    private ScrollSoakTrace? _scrollSoakLog;
+    private double _soakObserved;
+    private double _soakObservedMin = double.PositiveInfinity;
+    private double _soakObservedMax = double.NegativeInfinity;
+    private double _soakTravel;
+    private int _soakTicks;
+    private int _soakNoScroll;      // max<=1 的拍数：滚动条没有可用行程
+    private int _soakStuck;         // 请求了位移但回读不动（|delta|<1）的拍数
+    private int _soakUnmoved;       // 请求值与回读值不符的拍数
+    private double _soakRequested;  // 上一拍请求写入的偏移
+    private ItemsControl? _transcriptList;
+    private int _soakEarlierTick;   // 上次触发「显示更早」的拍号
+    private int _soakEarlierPages;
     private bool _abRuntimeScheduled;
     private bool _memSoakGcScheduled;
     /// <summary>当前会话流滚动位置属于哪条会话：切走时把偏移存回它，切回时按它恢复。</summary>
@@ -175,6 +189,10 @@ public partial class MainWindow : Window
             _memoryReadoutTimer.Stop();
             _anchorTimer?.Stop();
             _memSoakTimer?.Stop();
+            _scrollSoakLog?.Line($"# session end ticks={_soakTicks} travel={_soakTravel:0} " +
+                                 $"pages={_soakEarlierPages} items={_transcriptList?.ItemCount ?? -1} " +
+                                 $"observedMin={_soakObservedMin:0} observedMax={_soakObservedMax:0} " +
+                                 $"stuck={_soakStuck} unmoved={_soakUnmoved} noScroll={_soakNoScroll}");
             StopContextPanelTimer();
             StopSettingsDeferredTimer();
             DetachSettingsDeferredHooked();
@@ -190,7 +208,7 @@ public partial class MainWindow : Window
         // 本类自写的 InitializeComponent 只做 AvaloniaXamlLoader.Load，XAML 名称生成器的字段
         // 赋值步骤被它遮住；直接引用的 x:Name 控件在这里按名取一次，否则字段恒为 null
         //（粘性提示头曾因此整段逻辑空转）。
-        TranscriptList = this.FindControl<ItemsControl>("TranscriptList");
+        TranscriptList = this.FindControl<TranscriptItemsControl>("TranscriptList");
         StickyPrompt = this.FindControl<Border>("StickyPrompt");
         StickyPromptText = this.FindControl<TextBlock>("StickyPromptText");
         // 居中内容列与右侧浮动件：宽度 / 右外边距跟着中栏实测宽逐帧校正（见 ApplyChatColumnWidths）。

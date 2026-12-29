@@ -61,10 +61,11 @@ public sealed partial class TodoRowViewModel : ObservableObject
         WeakEvidence = item.WeakEvidence;
         IsTerminal = item.IsTerminal;
         CanRetry = item.Status is TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Paused
-                   or TodoStatus.Cancelled;
+                   or TodoStatus.Cancelled or TodoStatus.Review;
         CanStart = item.Status is TodoStatus.Pending or TodoStatus.Paused or TodoStatus.Blocked
-                   or TodoStatus.Failed or TodoStatus.Cancelled;
-        CanCancel = item.Status is TodoStatus.Pending or TodoStatus.Running or TodoStatus.Paused;
+                   or TodoStatus.Failed or TodoStatus.Cancelled or TodoStatus.Review;
+        CanCancel = item.Status is TodoStatus.Pending or TodoStatus.Running or TodoStatus.Paused
+                    or TodoStatus.Review;
         CanMove = item.Status is TodoStatus.Pending or TodoStatus.Paused;
         SessionLocalId = item.LocalSessionId ?? "";
         HasSession = !string.IsNullOrWhiteSpace(item.LocalSessionId) || !string.IsNullOrWhiteSpace(item.SessionId);
@@ -78,6 +79,8 @@ public sealed partial class TodoRowViewModel : ObservableObject
         {
             TodoStatus.Running => $"Turn {Math.Max(turn, 1)} · {Ago(item.StartedAt ?? item.UpdatedAt)}",
             TodoStatus.Paused => "Paused · resumes on next takeover",
+            TodoStatus.Review => "Awaiting Super verification · requested " +
+                                 Ago(item.Review?.RequestedAt ?? item.UpdatedAt),
             TodoStatus.Done => "Done · " + Ago(item.EndedAt ?? item.UpdatedAt),
             TodoStatus.Blocked or TodoStatus.Failed => "Needs you · " + Ago(item.EndedAt ?? item.UpdatedAt),
             TodoStatus.Cancelled => "Cancelled",
@@ -351,6 +354,7 @@ public sealed partial class TodoRowViewModel : ObservableObject
         TodoStatus.Pending => "Pending",
         TodoStatus.Running => "Running",
         TodoStatus.Paused => "Paused",
+        TodoStatus.Review => "Awaiting verification",
         TodoStatus.Done => "Done",
         TodoStatus.Blocked => "Needs you",
         TodoStatus.Failed => "Failed",
@@ -372,6 +376,19 @@ public sealed partial class TodoRowViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(item.Handoff)) parts.Add("Handoff: " + item.Handoff);
         if (!string.IsNullOrWhiteSpace(item.BlockedReason)) parts.Add("Reason: " + item.BlockedReason);
         if (item.VerificationFailures > 0) parts.Add($"Evidence check failed {item.VerificationFailures}×");
+        if (item.Review is { } review)
+        {
+            parts.Add(review.State switch
+            {
+                TodoReviewState.Requested =>
+                    "Completion requested by " + (review.RequestedBy ?? "agent") + " · " +
+                    Ago(review.RequestedAt) + " · awaiting Super verification",
+                TodoReviewState.Rejected =>
+                    "Super verification rejected by " + (review.DecidedBy ?? "superagent") + ": " + review.Note,
+                _ => "Verified by " + (review.DecidedBy ?? "superagent") + " · " +
+                     (review.Note ?? "approved"),
+            });
+        }
         if (item.BodyTruncated) parts.Add("Body truncated");
         return string.Join("\n", parts);
     }

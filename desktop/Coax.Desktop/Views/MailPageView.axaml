@@ -12,6 +12,23 @@
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
+    <!-- 邮件行整块可点：Button 只做命中区，外观仍由 listCard 决定。 -->
+    <Style Selector="Button.mailRow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.mailRow:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.mailRow:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.listCard.selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
@@ -154,10 +171,10 @@
                   <TextBox Classes="field" Text="{Binding AccountDraft.Username}" PlaceholderText="me@example.com" />
                   <TextBlock Classes="fieldLabel" Text="Password / app password" />
                   <TextBox Classes="field" Text="{Binding AccountDraft.Password}" PasswordChar="●"
-                           PlaceholderText="Required for auth=password" />
+                           PlaceholderText="{Binding AccountDraft.PasswordPlaceholder}" />
                   <TextBlock Classes="fieldLabel" Text="OAuth2 access token" />
                   <TextBox Classes="field" Text="{Binding AccountDraft.Token}" PasswordChar="●"
-                           PlaceholderText="Required for auth=oauth2" />
+                           PlaceholderText="{Binding AccountDraft.TokenPlaceholder}" />
                   <CheckBox Content="Enable this account" IsChecked="{Binding AccountDraft.Enabled}"
                             FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
                   <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,10,0,0"
@@ -175,6 +192,80 @@
               </Grid>
             </StackPanel>
           </Border>
+
+          <!-- ── Messages ── -->
+          <TextBlock Classes="sectionHeader" Text="Messages" Margin="2,10,0,0" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding BrowseAccounts}"
+                      SelectedItem="{Binding SelectedBrowseAccount}" HorizontalAlignment="Stretch"
+                      AutomationProperties.AutomationId="mail:browse:account">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:MailBrowseAccount">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="1" Classes="tool" Content="Refresh messages"
+                    AutomationProperties.AutomationId="mail:browse:refresh"
+                    IsEnabled="{Binding !IsLoadingMessages}"
+                    Command="{Binding RefreshMessagesCommand}" />
+          </Grid>
+          <TextBlock Classes="meta" Text="{Binding MessagesStatus}" Margin="2,6,0,0" />
+          <TextBlock Classes="blockReason" Text="{Binding MessageError}" TextWrapping="Wrap" Margin="2,6,0,0"
+                     IsVisible="{Binding HasMessageError}" />
+
+          <Grid ColumnDefinitions="340,*" ColumnSpacing="12" Margin="0,8,0,0"
+                IsVisible="{Binding HasMessages}">
+            <ScrollViewer Grid.Column="0" MaxHeight="460" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding Messages}"
+                            AutomationProperties.AutomationId="mail:browse:list">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MailBrowseRow">
+                    <Button Classes="mailRow"
+                            Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).OpenMessageCommand}"
+                            CommandParameter="{Binding}">
+                      <Border Classes="listCard" Classes.selected="{Binding IsSelected}" Padding="12,9">
+                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Row="0" Grid.Column="0" Classes="itemTitle" Text="{Binding Subject}" />
+                          <TextBlock Grid.Row="1" Grid.Column="0" Classes="meta" Text="{Binding From}" />
+                          <TextBlock Grid.Row="0" Grid.Column="1" Classes="meta" Text="{Binding Meta}"
+                                     VerticalAlignment="Top" />
+                        </Grid>
+                      </Border>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+
+            <Border Grid.Column="1" Classes="listCard" IsVisible="{Binding HasMessageDetail}"
+                    VerticalAlignment="Top">
+              <StackPanel Spacing="5">
+                <TextBlock Classes="itemTitle" Text="{Binding MessageDetail.Subject}" TextWrapping="Wrap" />
+                <TextBlock Classes="meta" Text="{Binding MessageDetail.FromLine}" TextWrapping="Wrap" />
+                <TextBlock Classes="meta" Text="{Binding MessageDetail.ToLine}" TextWrapping="Wrap" />
+                <TextBlock Classes="meta" Text="{Binding MessageDetail.DateText}" />
+                <TextBlock Classes="meta" Text="{Binding MessageDetail.AttachmentsText}" TextWrapping="Wrap"
+                           IsVisible="{Binding MessageDetail.HasAttachments}" />
+                <Border BorderBrush="{DynamicResource CoaxLine}" BorderThickness="0,1,0,0" Margin="0,6,0,2" />
+                <ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                  <SelectableTextBlock Text="{Binding MessageDetail.Body}" TextWrapping="Wrap"
+                                       FontSize="12.5" Foreground="{DynamicResource CoaxMutedBody}" />
+                </ScrollViewer>
+                <TextBlock Classes="meta" Text="{Binding MessageDetail.TruncatedText}" TextWrapping="Wrap"
+                           IsVisible="{Binding MessageDetail.HasTruncatedText}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Grid.Column="1" Classes="meta" Text="Select a message to read it."
+                       VerticalAlignment="Top" Margin="4,8,0,0"
+                       IsVisible="{Binding !HasMessageDetail}" />
+          </Grid>
+
+          <Button Classes="tool" Content="Load older" HorizontalAlignment="Left" Margin="0,8,0,0"
+                  IsVisible="{Binding HasMoreMessages}"
+                  Command="{Binding LoadOlderMessagesCommand}" />
 
           <!-- ── Rules ── -->
           <TextBlock Classes="sectionHeader" Text="{Binding RulesTitle}" Margin="2,10,0,0" />
@@ -260,7 +351,7 @@
                   <TextBlock Classes="fieldLabel" Text="Target" />
                   <ComboBox Classes="field" ItemsSource="{Binding TargetOptions}"
                             SelectedItem="{Binding RuleDraft.TargetKind}" HorizontalAlignment="Stretch" />
-                  <TextBlock Classes="fieldLabel" Text="Workspace (required for target=session)" />
+                  <TextBlock Classes="fieldLabel" Text="Workspace (required for target=session / todo)" />
                   <TextBox Classes="field" Text="{Binding RuleDraft.Workspace}" PlaceholderText="D:\SDK\COAX" />
                   <CheckBox Content="Stop after the first matching rule" IsChecked="{Binding RuleDraft.StopOnFirst}"
                             FontSize="{DynamicResource CoaxFsChrome}" Margin="0,10,0,0" />

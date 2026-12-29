@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Coax.Desktop.Controls;
 using Coax.Desktop.ViewModels;
 using Coax.Desktop.Views;
 using Xunit;
@@ -27,26 +28,26 @@ public sealed class MainWindowAnchorCacheTests
     {
         var primary = new UserRow("primary");
         var fallback = new AssistantRow("fallback");
-        var primaryPresenter = new ContentPresenter { DataContext = primary };
-        var fallbackPresenter = new ContentPresenter { DataContext = fallback };
-        var rows = new List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)>
+        var primaryPresenter = new TranscriptRowHost { DataContext = primary };
+        var fallbackPresenter = new TranscriptRowHost { DataContext = fallback };
+        var rows = new List<(TranscriptRow Row, double Top, TranscriptRowHost? Presenter)>
         {
             (fallback, 210, fallbackPresenter),
         };
-        ContentPresenter? cachedPrimary = primaryPresenter;
+        TranscriptRowHost? cachedPrimary = primaryPresenter;
         var findCalls = 0;
         var lookups = 0;
 
-        bool Usable(ContentPresenter? presenter, TranscriptRow row) =>
+        bool Usable(TranscriptRowHost? presenter, TranscriptRow row) =>
             presenter is not null && ReferenceEquals(presenter.DataContext, row);
 
-        ContentPresenter? Find(TranscriptRow row)
+        TranscriptRowHost? Find(TranscriptRow row)
         {
             findCalls++;
             return ReferenceEquals(row, primary) ? primaryPresenter : fallbackPresenter;
         }
 
-        double? Top(ContentPresenter presenter) => ReferenceEquals(presenter, primaryPresenter) ? 105 : 220;
+        double? Top(TranscriptRowHost presenter) => ReferenceEquals(presenter, primaryPresenter) ? 105 : 220;
 
         for (var tick = 0; tick < 90; tick++)
         {
@@ -78,25 +79,25 @@ public sealed class MainWindowAnchorCacheTests
     public void AnchorWindow_FallbackRowCachesPresenter_AfterFirstLookup()
     {
         var fallback = new AssistantRow("fallback");
-        var presenter = new ContentPresenter { DataContext = fallback };
-        var rows = new List<(TranscriptRow Row, double Top, ContentPresenter? Presenter)>
+        var presenter = new TranscriptRowHost { DataContext = fallback };
+        var rows = new List<(TranscriptRow Row, double Top, TranscriptRowHost? Presenter)>
         {
             (fallback, 210, null),
         };
         var findCalls = 0;
         var lookups = 0;
-        ContentPresenter? cachedPrimary = null;
+        TranscriptRowHost? cachedPrimary = null;
 
-        bool Usable(ContentPresenter? p, TranscriptRow row) =>
+        bool Usable(TranscriptRowHost? p, TranscriptRow row) =>
             p is not null && ReferenceEquals(p.DataContext, row);
 
-        ContentPresenter? Find(TranscriptRow row)
+        TranscriptRowHost? Find(TranscriptRow row)
         {
             findCalls++;
             return presenter;
         }
 
-        double? Top(ContentPresenter p) => 220;
+        double? Top(TranscriptRowHost p) => 220;
 
         for (var tick = 0; tick < 90; tick++)
         {

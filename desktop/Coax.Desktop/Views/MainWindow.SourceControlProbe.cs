@@ -2,12 +2,15 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Ui;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -314,7 +317,8 @@ public partial class MainWindow
             var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
             List<string> ids = panel is null
                 ? []
-                : panel.GetVisualDescendants().OfType<Control>()
+                : panel.GetVisualDescendants().OfType<Button>()
+                    .Where(button => button.IsEffectivelyVisible)
                     .Select(Avalonia.Automation.AutomationProperties.GetAutomationId)
                     .OfType<string>()
                     .Where(id => id.Length > 0)
@@ -343,6 +347,168 @@ public partial class MainWindow
         });
         report.Append($"scmGraph rows={graphSection.rowsBefore} collapsed={graphSection.collapsed} " +
                       $"reopened={graphSection.reopened} ok={graphSection.rowsBefore > 0 && graphSection.collapsed && graphSection.reopened}\n");
+
+        // ── 三块区块的分界：稳定高度 / 可拖 / 折叠让位 / 恢复默认 ──
+        Flush();
+        var rowsDefault = await ScmSectionRowHeightsAsync();
+        var defaultStable = rowsDefault.Length == 3 && rowsDefault.All(h => h > 20) &&
+                            rowsDefault[0] > rowsDefault[1] && rowsDefault[0] > rowsDefault[2];
+        report.Append($"scmRows.default rows=[{Join(rowsDefault)}] " +
+                      $"stable={defaultStable} ok={defaultStable}\n");
+
+        // Graph 收起：该块只留组行高度，释放的高度让给其余两块（分界不跳成 0 / 不压成一团）。
+        var graphCollapse = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            _vm!.SourceControl.GraphExpanded = false;
+            return "collapsed";
+        });
+        await Task.Delay(200);
+        var rowsCollapsed = await ScmSectionRowHeightsAsync();
+        var collapseOk = rowsCollapsed.Length == 3 && rowsCollapsed[2] <= 30 &&
+                         rowsCollapsed[0] + rowsCollapsed[1] >= rowsDefault[0] + rowsDefault[1];
+        report.Append($"scmRows.graphCollapsed[{graphCollapse}] rows=[{Join(rowsCollapsed)}] ok={collapseOk}\n");
+        await Dispatcher.UIThread.InvokeAsync(() => _vm!.SourceControl.GraphExpanded = true);
+        await Task.Delay(200);
+        var rowsRestored = await ScmSectionRowHeightsAsync();
+        var expandOk = rowsRestored.Length == 3 && Math.Abs(rowsRestored[2] - rowsDefault[2]) <= 2;
+        report.Append($"scmRows.graphRestored rows=[{Join(rowsRestored)}] ok={expandOk}\n");
+
+        // 拖动第一条分隔条：走 GridSplitter 自己的指针路径（按下 → 逐步移动 → 松手）。
+        var dragStart = await SyntheticPanelRowDragAsync("ScmChangesSplitter", -60);
+        var rowsDragged = await ScmSectionRowHeightsAsync();
+        var dragTrace = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
+            var grid = panel?.FindControl<Grid>("ScmSections");
+            var vm = _vm!.SourceControl;
+            if (grid is null) return "grid=null";
+            return $"bounds={grid.Bounds.Height:0} defs=[{string.Join(",", grid.RowDefinitions.Select(r => r.Height.ToString()))}] " +
+                   $"actual=[{string.Join(",", grid.RowDefinitions.Select(r => r.ActualHeight.ToString("0")))}] " +
+                   $"vm=[{vm.ChangesSectionHeight:0},{vm.RepositoriesSectionHeight:0},{vm.GraphSectionHeight:0}] " +
+                   $"expanded=[{vm.RepositoriesExpanded},{vm.GraphExpanded}]";
+        });
+        report.Append($"scmRows.dragTrace {dragTrace}\n");
+        var draggedOk = rowsDragged.Length == 3 && rowsDragged[0] < rowsDefault[0] - 40 &&
+                        rowsDragged[1] > rowsDefault[1] + 40;
+        report.Append($"scmRows.drag [{dragStart}] rows=[{Join(rowsDragged)}] ok={draggedOk}\n");
+        await ShotAsync(dir, "72-scm-split-drag");
+        Flush();
+
+        // 拖动结果写进布局快照（持久化字段）与真实行高同源。
+        var persisted = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var snapshot = _vm!.SourceControl.SnapshotLayout();
+            return (Changes: snapshot.ChangesHeight, Repositories: snapshot.RepositoriesHeight,
+                Graph: snapshot.GraphHeight, Output: snapshot.GitOutputHeight);
+        });
+        var persistOk = persisted.Changes is > 0 && persisted.Repositories is > 0 &&
+                        Math.Abs((persisted.Repositories ?? 0) - rowsDragged[1]) <= 2;
+        report.Append($"scmRows.persist changes={persisted.Changes:0.#} repos={persisted.Repositories:0.#} " +
+                      $"graph={persisted.Graph:0.#} ok={persistOk}\n");
+
+        // 双击分隔条 / 恢复默认：三块回到默认比例。
+        await Dispatcher.UIThread.InvokeAsync(() => _vm!.SourceControl.ResetSectionHeights());
+        await Task.Delay(200);
+        var rowsReset = await ScmSectionRowHeightsAsync();
+        var resetOk = rowsReset.Length == 3 && Math.Abs(rowsReset[0] - rowsDefault[0]) <= 2 &&
+                      Math.Abs(rowsReset[1] - rowsDefault[1]) <= 2 &&
+                      Math.Abs(rowsReset[2] - rowsDefault[2]) <= 2;
+        report.Append($"scmRows.reset rows=[{Join(rowsReset)}] ok={resetOk}\n");
+
+        // Git Output 分隔条：拖高后写回 GitOutputHeight（菜单写操作的输出框保留，只是高度可控）。
+        var outputDrag = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!.SourceControl;
+            if (!vm.GitOutputVisible) vm.ShowGitOutputCommand.Execute(null);
+            var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
+            var splitter = panel?.FindControl<Border>("ScmOutputSplitter");
+            if (splitter is null) return "splitter=null";
+            var before = vm.GitOutputHeight;
+            var from = UiInputSimulator.Center(splitter, this);
+            UiInputSimulator.Drag(splitter, this, from, new Point(from.X, from.Y - 50), 5);
+            return $"before={before:0} after={vm.GitOutputHeight:0}";
+        });
+        await Task.Delay(200);
+        var outputHeight = await Dispatcher.UIThread.InvokeAsync(() => _vm!.SourceControl.GitOutputHeight);
+        var outputOk = outputHeight >= ScmSectionMetrics.MinGitOutputHeight &&
+                       Math.Abs(outputHeight - ScmSectionMetrics.DefaultGitOutputHeight - 50) <= 4;
+        report.Append($"scmOutput.drag [{outputDrag}] height={outputHeight:0.#} ok={outputOk}\n");
+        await Dispatcher.UIThread.InvokeAsync(() => _vm!.SourceControl.GitOutputVisible = false);
+
+        // ── Graph 点提交 → Diff 覆盖层（左侧 = 该提交的变更文件；单文件 diff 点开才生成）──
+        Flush();
+        var commitPick = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!.SourceControl;
+            var row = vm.CommitGraphRows.FirstOrDefault();
+            if (row is null) return "";
+            vm.OpenCommitCommand.Execute(row);
+            return $"{row.Hash}|{row.ShortHash}|{row.Subject}";
+        });
+        var commitLoaded = await WaitUntilAsync(() => _vm is { DiffOpen: true } &&
+            (_vm.DiffFiles.Count > 0 || _vm.DiffDisplayNote.Contains("no file changes", StringComparison.Ordinal)),
+            30000);
+        await Task.Delay(300);
+        var commitParts = commitPick.Split('|');
+        var commitHash = commitParts.Length > 0 ? commitParts[0] : "";
+        var shortHash = commitParts.Length > 1 ? commitParts[1] : "";
+        var commitDiff = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!;
+            return (Open: vm.DiffOpen, Files: vm.DiffFiles.Count,
+                Paths: string.Join(",", vm.DiffFiles.Select(f => f.GitPath)),
+                Title: vm.DiffTitle, GitOutput: vm.SourceControl.GitOutputVisible,
+                Note: vm.DiffDisplayNote, CanOpen: vm.CanOpenDiffInFiles,
+                Hint: vm.DiffOpenInFilesHint);
+        });
+        var expected = commitHash.Length == 0
+            ? ""
+            : await RepoAsync(["--no-pager", "diff-tree", "--no-commit-id", "--name-status", "-r", "-M", commitHash]);
+        var expectedPaths = expected.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split('\t'))
+            .Where(parts => parts.Length >= 2)
+            .Select(parts => parts[^1].Trim())
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var actualPaths = commitDiff.Paths.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        var fileSetOk = expectedPaths.Count == actualPaths.Count &&
+                        expectedPaths.SequenceEqual(actualPaths, StringComparer.OrdinalIgnoreCase);
+        report.Append($"scmCommitDiff pick={commitPick} loaded={commitLoaded} open={commitDiff.Open} " +
+                      $"files={commitDiff.Files} expected={expectedPaths.Count} title=[{commitDiff.Title}] " +
+                      $"gitOutput={commitDiff.GitOutput} canOpenInFiles={commitDiff.CanOpen} " +
+                      $"pathsOk={fileSetOk} ok={commitLoaded && commitDiff.Open && fileSetOk && !commitDiff.GitOutput && !commitDiff.CanOpen}\n");
+        report.Append($"scmCommitDiff.paths git=[{string.Join(",", expectedPaths)}] ui=[{string.Join(",", actualPaths)}]\n");
+
+        // 点左侧第一行：右侧是该提交 vs 父提交的 diff（标题以 commit 前缀区分工作区改动）。
+        var firstCommitDiff = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var vm = _vm!;
+            if (vm.DiffFiles.Count == 0) return "no-files";
+            var entry = vm.DiffFiles[0];
+            vm.SelectDiffFileCommand.Execute(entry);
+            return $"{entry.FileName}\tready={entry.DiffReady}";
+        });
+        var commitFileReady = await WaitUntilAsync(() => _vm?.SelectedDiffFile is { DiffReady: true }, 30000);
+        await Task.Delay(300);
+        var commitFileView = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is null
+                ? ""
+                : $"lines={_vm.DiffLines.Count} hunks={_vm.DiffHunks.Count} title=[{_vm.DiffTitle}] " +
+                  $"hunkActions={_vm.DiffHunkActionsEnabled} note=[{_vm.DiffDisplayNote}]");
+        report.Append($"scmCommitDiff.file [{firstCommitDiff}] ready={commitFileReady} {commitFileView} " +
+                      $"ok={commitFileReady && commitFileView.Contains("title=[commit " + shortHash)}\n");
+        await ShotAsync(dir, "73-scm-commit-diff");
+
+        // 关弹窗：提交的文件集随之收掉（不残留上一个提交的行）。
+        var commitEntries = await Dispatcher.UIThread.InvokeAsync(() => _vm!.DiffFiles.ToList());
+        await Dispatcher.UIThread.InvokeAsync(() => _vm!.CloseOverlaysCommand.Execute(null));
+        await Task.Delay(200);
+        var residue = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm!.DiffFiles.Count(entry => commitEntries.Contains(entry)));
+        report.Append($"scmCommitDiff.closed residue={residue} open={_vm?.DiffOpen} " +
+                      $"ok={residue == 0 && _vm?.DiffOpen == false}\n");
+        Flush();
 
         // 打开第一条 diff（大文件会走截断分支）。
         var openMs = clock.ElapsedMilliseconds;
@@ -990,6 +1156,61 @@ public partial class MainWindow
         var root = at ?? await Dispatcher.UIThread.InvokeAsync(() => _vm?.SourceControl.Root ?? "");
         if (root.Length == 0) return "";
         return await Task.Run(() => SourceControlService.RunResult(root, args, 30000).Text.Trim());
+    }
+
+    /// <summary>Source Control 面板三块区块的实际行高（像素，按 Changes / Repositories / Graph 顺序）。</summary>
+    private async Task<double[]> ScmSectionRowHeightsAsync() =>
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var panel = this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault();
+            var grid = panel?.FindControl<Grid>("ScmSections");
+            if (grid is null || grid.RowDefinitions.Count < 5) return [];
+            // 行 1 / 3 是 5px 的分隔条，这里只取三块内容行。
+            return new[] { 0, 2, 4 }
+                .Select(index => Math.Round(grid.RowDefinitions[index].ActualHeight))
+                .ToArray();
+        });
+
+    private static string Join(double[] values) => string.Join(",", values.Select(v => v.ToString("0")));
+
+    /// <summary>
+    /// 合成 Source Control 面板行分隔条的拖动：按下 → 逐步移动 → 松手，走 GridSplitter 自己的
+    /// PreviousAndNext 行计算与面板的 PointerReleased 收尾（与中缝拖动同一条合成事件链）。
+    /// </summary>
+    private async Task<string> SyntheticPanelRowDragAsync(string splitterName, double dy)
+    {
+        var splitter = await Dispatcher.UIThread.InvokeAsync(() =>
+            this.GetVisualDescendants().OfType<SourceControlPanel>().FirstOrDefault()
+                ?.FindControl<Border>(splitterName));
+        if (splitter is null) return $"{splitterName}=<null>";
+        if (!splitter.IsEffectivelyVisible) return $"{splitterName}=<hidden>";
+        var start = await Dispatcher.UIThread.InvokeAsync(() =>
+            splitter.TranslatePoint(new Point(splitter.Bounds.Width / 2, splitter.Bounds.Height / 2), this)
+            ?? default);
+        var pointer = new Pointer(83, PointerType.Mouse, true);
+        var stamp = (ulong)Environment.TickCount64;
+        await Dispatcher.UIThread.InvokeAsync(() => splitter.RaiseEvent(new PointerPressedEventArgs(
+            splitter, pointer, this, start, stamp,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+            KeyModifiers.None)));
+        await Task.Delay(60);
+        const int steps = 8;
+        for (var i = 1; i <= steps; i++)
+        {
+            var at = new Point(start.X, start.Y + dy * i / steps);
+            await Dispatcher.UIThread.InvokeAsync(() => splitter.RaiseEvent(new PointerEventArgs(
+                PointerMovedEvent, splitter, pointer, this, at, stamp + (ulong)i,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other),
+                KeyModifiers.None)));
+            await Task.Delay(40);
+        }
+        var end = new Point(start.X, start.Y + dy);
+        await Dispatcher.UIThread.InvokeAsync(() => splitter.RaiseEvent(new PointerReleasedEventArgs(
+            splitter, pointer, this, end, stamp + 40,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+            KeyModifiers.None, MouseButton.Left)));
+        await Task.Delay(250);
+        return $"from=({start.X:0},{start.Y:0}) dy={dy:0}";
     }
 
     /// <summary>PopupFlyoutBase 把弹出层放在私有的 <c>Lazy&lt;Popup&gt;</c> 里（菜单是独立弹窗，主窗可视树里没有）。</summary>

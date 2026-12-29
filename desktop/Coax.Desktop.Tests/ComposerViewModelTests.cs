@@ -26,9 +26,17 @@ public sealed class ComposerViewModelTests
         public ObservableCollection<ImageAttachment> IdleImages { get; } = [];
         public IReadOnlyList<SessionRuntime> SessionRuntimes => [];
         public bool IsSuperSurface { get; set; }
+        public bool SurfaceCommandsRunLocally { get; set; }
         public string? SuperModelName { get; set; }
         public List<string> SuperModelSelections { get; } = [];
+        public List<string> ExecutedSurfaceCommands { get; } = [];
         public void ApplySuperModel(string displayName) => SuperModelSelections.Add(displayName);
+        public bool TryExecuteSurfaceCommand(string name)
+        {
+            if (!SurfaceCommandsRunLocally) return false;
+            ExecutedSurfaceCommands.Add(name);
+            return true;
+        }
         public List<string> TextChanges { get; } = [];
         public int CanSendNotifications { get; private set; }
         public string ModelText { get; private set; } = "";
@@ -395,5 +403,68 @@ public sealed class ComposerViewModelTests
         Assert.Equal("/compact ", composer.InputText);
         Assert.False(composer.SlashOpen);
         Assert.Empty(composer.SlashHits);
+    }
+
+    [Fact]
+    public void SlashCommands_LocalSurfaceExecutesSelectionAndLeavesTextForHostCleanup()
+    {
+        var host = new FakeHost { SurfaceCommandsRunLocally = true };
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([
+            AgentCommand("compact", "Compact the context now"),
+            AgentCommand("new", "Start a new conversation"),
+        ]);
+
+        composer.InputText = "/comp";
+        Assert.Single(composer.SlashHits);
+        Assert.True(composer.CommitSlashSelection());
+
+        Assert.Equal(["compact"], host.ExecutedSurfaceCommands);
+        // 命令由本机执行：不插入 "/compact "，输入框原文交给宿主判断是否清空。
+        Assert.Equal("/comp", composer.InputText);
+        Assert.False(composer.SlashOpen);
+        Assert.Empty(composer.SlashHits);
+    }
+
+    [Fact]
+    public void SlashCommands_AgentSurfaceStillInsertsTextAndNeverExecutes()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([AgentCommand("compact", "Compact")]);
+        composer.InputText = "/comp";
+        Assert.True(composer.CommitSlashSelection());
+        Assert.Empty(host.ExecutedSurfaceCommands);
+        Assert.Equal("/compact ", composer.InputText);
+    }
+
+    [Fact]
+    public void SlashCommands_LocalSurfaceKeepsPanelOpenWhileBusy()
+    {
+        var host = new FakeHost { IsBusy = true };
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([AgentCommand("compact", "Compact"), AgentCommand("stop", "Stop the turn")]);
+        composer.InputText = "/";
+        Assert.Empty(composer.SlashHits);
+
+        host.SurfaceCommandsRunLocally = true;
+        composer.RefreshSlashCommands();
+        Assert.Equal(["/compact", "/stop"], composer.SlashHits.Select(h => h.DisplayName));
+    }
+
+    [Fact]
+    public void SlashCommands_RankNameMatchesAboveDescriptionMatches()
+    {
+        var host = new FakeHost();
+        var composer = new ComposerViewModel(host);
+        composer.SetAgentCommands([
+            AgentCommand("new", "Start a new conversation"),
+            AgentCommand("compact", "Compact the context"),
+            AgentCommand("help", "List commands"),
+        ]);
+
+        composer.InputText = "/c";
+        Assert.Equal(["/compact", "/new", "/help"], composer.SlashHits.Select(h => h.DisplayName));
+        Assert.True(composer.SlashHits[0].IsSelected);
     }
 }

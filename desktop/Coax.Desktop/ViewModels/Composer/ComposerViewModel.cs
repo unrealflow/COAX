@@ -32,6 +32,18 @@ public interface IComposerHost
     /// <summary>中栏表面是否是 Super 全局会话（模型菜单与推理强度按表面切换）。</summary>
     bool IsSuperSurface { get; }
 
+    /// <summary>
+    /// 当前表面的命令集是否由本机执行：true 时面板不随回合忙碌收起，选中后交给宿主执行、不插入文本；
+    /// ACP 表面为 false，保持「选中插入文本、交给 agent 解析」的原口径。
+    /// </summary>
+    bool SurfaceCommandsRunLocally { get; }
+
+    /// <summary>
+    /// 把选中的斜杠命令交给当前表面执行；返回 true 表示命令已由本机接管（不再插入文本）。
+    /// ACP 表面返回 false，由 composer 走插入文本。
+    /// </summary>
+    bool TryExecuteSurfaceCommand(string name);
+
     /// <summary>Super 表面当前选中的模型显示名；ACP 表面为 null。</summary>
     string? SuperModelName { get; }
 
@@ -1015,7 +1027,8 @@ public sealed partial class ComposerViewModel : ObservableObject
     internal void RefreshSlashCommands()
     {
         var value = InputText ?? "";
-        var candidate = !_suppressSlashRefresh && !_host.IsBusy
+        // 本机执行的命令集不随回合忙碌收起：在途回合里 `/stop` 必须可选；ACP 表面保持原口径。
+        var candidate = !_suppressSlashRefresh && (_host.SurfaceCommandsRunLocally || !_host.IsBusy)
             && value.StartsWith('/') && !value.Contains('\n');
         SlashHits.Clear();
         if (candidate && _agentCommands.Count > 0)
@@ -1024,15 +1037,28 @@ public sealed partial class ComposerViewModel : ObservableObject
             IEnumerable<SlashCommandEntry> matched = _agentCommands;
             if (query.Length > 0)
             {
-                matched = matched.Where(c =>
-                    c.Name.ToLowerInvariant().Contains(query, StringComparison.Ordinal)
-                    || c.Description.ToLowerInvariant().Contains(query, StringComparison.Ordinal));
+                // 名字命中排在说明命中之前（对齐 Ctrl+K 的权重口径）：`/c` 时 /compact 稳定在首位。
+                matched = _agentCommands
+                    .Select(entry => (Entry: entry, Rank: SlashMatchRank(entry, query)))
+                    .Where(x => x.Rank < int.MaxValue)
+                    .OrderBy(x => x.Rank)
+                    .Select(x => x.Entry);
             }
             foreach (var c in matched.Take(20))
                 SlashHits.Add(new SlashCommandHit(c.Name, c.Description));
         }
         SelectSlashRow(SlashHits.Count > 0 ? 0 : -1);
         SlashOpen = SlashHits.Count > 0;
+    }
+
+    /// <summary>名称前缀 &lt; 名称包含 &lt; 说明包含；都不命中返回 <see cref="int.MaxValue"/>。</summary>
+    private static int SlashMatchRank(in SlashCommandEntry entry, string query)
+    {
+        var name = entry.Name.ToLowerInvariant();
+        if (name.StartsWith(query, StringComparison.Ordinal)) return 0;
+        if (name.Contains(query, StringComparison.Ordinal)) return 1;
+        if (entry.Description.ToLowerInvariant().Contains(query, StringComparison.Ordinal)) return 2;
+        return int.MaxValue;
     }
 
     public void MoveSlashSelection(int delta)
@@ -1045,7 +1071,7 @@ public sealed partial class ComposerViewModel : ObservableObject
     public bool CommitSlashSelection()
     {
         if (SlashIndex < 0 || SlashIndex >= SlashHits.Count) return false;
-        ApplySlashName(SlashHits[SlashIndex].Name);
+        DispatchSlash(SlashHits[SlashIndex]);
         return true;
     }
 
@@ -1082,6 +1108,18 @@ public sealed partial class ComposerViewModel : ObservableObject
     private void ApplySlash(SlashCommandHit? hit)
     {
         if (hit is null) return;
+        DispatchSlash(hit);
+    }
+
+    /// <summary>选中一条命令：本机执行的命令集直接交给宿主执行（不改输入框）；ACP 命令仍是插入文本交给 agent。</summary>
+    private void DispatchSlash(SlashCommandHit hit)
+    {
+        if (_host.TryExecuteSurfaceCommand(hit.Name))
+        {
+            // 先收起面板再交接：执行会改会话流 / 状态，面板不能停在旧选中项上。
+            ResetSlashState();
+            return;
+        }
         ApplySlashName(hit.Name);
     }
 

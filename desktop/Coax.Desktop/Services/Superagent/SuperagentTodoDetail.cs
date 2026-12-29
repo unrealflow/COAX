@@ -42,8 +42,9 @@ internal static class SuperagentTodoDetail
     }
 
     /// <summary>
-    /// 复用宿主的完成校验（<see cref="TodoEvidenceVerifier"/>）：只执行条目自带的机器检查项。
-    /// 全部通过才转 Done；没有检查项或任一失败都返回明确错误码，状态保持不变。
+    /// Super agent 的完成确认（<c>todo.complete</c>）：复用 <see cref="TodoEvidenceVerifier"/>。
+    /// 待验证条目（<see cref="TodoStatus.Review"/>）按条目自带的机器检查项优先、否则复核执行会话提交的证据；
+    /// 非待验证条目只执行机器检查项。通过则落 Done 并记录验证者 / 依据；不通过退回待处理并累计失败次数。
     /// </summary>
     public static async Task<SuperagentOutcome> CompleteAsync(TodoStore store, string workspacePath, string id,
         string? summary, Func<TodoSettings> settings, Action<string>? log, CancellationToken ct = default)
@@ -57,13 +58,15 @@ internal static class SuperagentTodoDetail
                 ["status"] = "done",
                 ["alreadyDone"] = true,
             });
-        if (item.Checks.Count == 0)
+        var reviewing = item.Status == TodoStatus.Review;
+        if (item.Checks.Count == 0 && !reviewing)
             return SuperagentOutcome.Fail("TODO_NO_EVIDENCE",
-                "该 TODO 没有机器检查项：Super 不能只凭自述标完成；先用 todo.edit 补 checksJson，" +
-                "或让执行会话在自己回合里 todo_complete 提交证据");
+                "该 TODO 没有机器检查项，也没有执行会话提交的完成申请：Super 不能只凭自述标完成；" +
+                "先用 todo.edit 补 checksJson，或让执行会话先 todo_complete 提交证据");
 
         var verifier = new TodoEvidenceVerifier(workspacePath, settings, log);
-        var verification = await verifier.VerifyAsync(item, [], ct).ConfigureAwait(false);
+        var evidence = reviewing ? item.Evidence : [];
+        var verification = await verifier.VerifyAsync(item, evidence, ct).ConfigureAwait(false);
         var checks = new JsonArray([.. verification.Checks.Select(check => (JsonNode?)new JsonObject
         {
             ["kind"] = check.Kind,
@@ -76,28 +79,44 @@ internal static class SuperagentTodoDetail
             var detail = verification.Failures.Count == 0
                 ? "机器检查项未全部通过"
                 : string.Join("\n", verification.Failures);
+            if (reviewing)
+            {
+                // 驳回要走可继续处理的路径：计数落盘，达到上限才 Block，否则退回 Pending 并留下原因。
+                var failures = store.NoteVerificationFailure(id, verification.Failures);
+                if (failures >= Math.Max(1, settings().MaxVerificationFailures))
+                    store.Block(id, "Super verification failed " + failures + " times in a row", "superagent");
+                else
+                    store.RejectReview(id, detail, "superagent");
+                log?.Invoke($"[todo] Super 验证未通过 {item.ShortId}（{failures} 次）：{detail}");
+            }
             return new SuperagentOutcome(
                 new JsonObject
                 {
                     ["id"] = id,
-                    ["status"] = item.Status.ToString().ToLowerInvariant(),
+                    ["status"] = (store.Get(id)?.Status ?? item.Status).ToString().ToLowerInvariant(),
                     ["checks"] = checks,
                 },
                 "TODO_CHECK_FAILED", detail);
         }
 
         var cleanSummary = string.IsNullOrWhiteSpace(summary) ? null : summary.Trim();
-        if (!store.Complete(id, [], null, cleanSummary, weakEvidence: false, actor: "superagent"))
+        var basis = verification.Checks.Count == 0
+            ? (item.Checks.Count > 0 ? "checks passed" : "no machine checks")
+            : $"{verification.Checks.Count} checks passed: " +
+              string.Join("; ", verification.Checks.Select(c => c.Target));
+        if (!store.Complete(id, evidence, null, cleanSummary, weakEvidence: verification.WeakEvidence,
+                actor: "superagent", reviewNote: basis))
             return new SuperagentOutcome(
                 new JsonObject { ["id"] = id, ["checks"] = checks },
                 "TODO_WRITE_FAILED", "完成状态落盘失败（队列可能被隔离或锁超时）");
-        log?.Invoke($"[todo] {item.ShortId} 由 Super agent 标记完成（checks={verification.Checks.Count}）");
+        log?.Invoke($"[todo] {item.ShortId} 由 Super agent 验证通过（checks={verification.Checks.Count}）");
 
         return SuperagentOutcome.Ok(new JsonObject
         {
             ["id"] = id,
             ["status"] = "done",
-            ["weakEvidence"] = false,
+            ["verifiedBy"] = "superagent",
+            ["weakEvidence"] = verification.WeakEvidence,
             ["checks"] = checks,
         });
     }

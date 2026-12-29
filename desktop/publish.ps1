@@ -9,7 +9,8 @@
     pwsh -File publish.ps1 -MaxSizeMB 200          # 体积闸门（默认 200，超出即失败）
     pwsh -File publish.ps1 -SkipAcpHost            # 不带 ACP 宿主（运行期回退同进程，会写告警文件）
 
-产物：<repo>/artifacts/<runtime>/（含 Coax.SuperAgent.exe：Super agent 模型层子进程，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
+产物：<repo>/artifacts/<runtime>/（含 Coax.SuperAgent.exe：Super agent 模型层子进程，必需；Coax.MailService.exe：
+邮箱服务自包含单文件，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功前检查必需文件与 Coax.Desktop.dll 的编译 XAML 标记，并在目录根写 .coax-package.json（文件大小/SHA256、
 源码指纹与构建参数）；结构或清单校验失败打印 PACKAGE-INVALID 并退出 1。
 发布成功后把形态写进 artifacts\.publish-form-<runtime>.txt（固定 il：开发用 IL，发布用 AOT，无 R2R 中间态），
@@ -38,6 +39,7 @@ $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
 $superProject = Join-Path $desktop 'Coax.SuperAgent\Coax.SuperAgent.csproj'
+$mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
 $out = if ($OutputDir) {
     # 统一成绝对路径：mock 合批 / spike 旁路目录靠路径前缀截断算相对路径，相对形式会把
@@ -187,6 +189,34 @@ foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
 Remove-Item -LiteralPath $superOut -Recurse -Force
 Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
 
+# 邮箱服务（2026-12-29）：桌面只经这个子进程读写邮箱，缺了邮箱面板整页不可用（不做进程内回退）。
+# 自包含单文件 + 压缩（约 37 MiB）：MailKit 未做 NativeAOT 校验，IL 包与 AOT 包共用同一份 exe。
+# 不走 AOT 的另一个原因：桌面 Directory.Build.props 开了 -p:EnableAotAnalyzer，MailKit 的
+# trim 告警在 TreatWarningsAsErrors 下会把发布直接判失败。
+$mailOut = Join-Path $out 'mailservice'
+$mailArgs = @(
+    'publish', $mailProject,
+    '-c', $Configuration,
+    '-r', $Runtime,
+    '--self-contained', 'true',
+    '-p:PublishSingleFile=true',
+    '-p:EnableCompressionInSingleFile=true',
+    '-p:DebugType=none',
+    '-p:GenerateDocumentationFile=false',
+    '-o', $mailOut
+)
+dotnet @mailArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+$mailExe = Join-Path $mailOut 'Coax.MailService.exe'
+if (-not (Test-Path -LiteralPath $mailExe)) { Write-Output "MAILSERVICE-MISSING $mailExe"; exit 1 }
+# 产物当场自检（协议协商 / 工具清单 / 凭据加密与迁移 10 项，不联网）；坏包不进发布目录。
+$mailHome = Join-Path $mailOut 'selftest-home'
+& $mailExe --selftest --home $mailHome
+if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+Copy-Item -LiteralPath $mailExe -Destination (Join-Path $out 'Coax.MailService.exe') -Force
+Remove-Item -LiteralPath $mailOut -Recurse -Force
+Write-Output "MAILSERVICE-MERGE added=1"
+
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
     if ((Test-Path $spikeOut) -and -not $NoClean) { Remove-Item $spikeOut -Recurse -Force }
@@ -231,7 +261,7 @@ if ($sizeMb -gt $MaxSizeMB) {
 # 结构校验在写清单之前：缺宿主/缺 exe/DLL 没有编译 XAML 标记的包不算发布成功。
 # 单文件形态没有同目录 Coax.Desktop.dll，只能校验必需载体文件。
 $structure = Test-CoaxPackageStructure -Dir $out -SingleFile:($SingleFile.IsPresent) `
-    -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent
+    -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent -RequireMailService
 if (-not $structure.Ok) {
     Write-Output "PACKAGE-INVALID $out  $($structure.Reasons -join '；')"
     exit 1
@@ -245,7 +275,7 @@ Write-Output "PACKAGE-MANIFEST $manifestPath  files=$manifestFiles"
 if ($SourceFingerprint) {
     $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $out -ExpectedFingerprint $SourceFingerprint `
         -SingleFile:($SingleFile.IsPresent) -RequireMockAgent:(-not $SkipMockAgent) `
-        -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent
+        -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent -RequireMailService
     if (-not $packageCheck.Ok) {
         Write-Output "PACKAGE-INVALID $out  $($packageCheck.Reasons -join '；')"
         exit 1

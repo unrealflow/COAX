@@ -113,9 +113,15 @@ public partial class MainWindowViewModel
     {
         if (!_ui.CheckAccess())
         {
-            _ui.Post(() => _ = TryDispatchPendingSuperAsync(), UiDispatchPriority.Background);
+            _ui.Post(() =>
+            {
+                // 工具侧可能随回合被中止：未决审批卡不能在回合结束后还挂着。
+                CancelPendingCommandApprovals("Turn ended — command not executed");
+                _ = TryDispatchPendingSuperAsync();
+            }, UiDispatchPriority.Background);
             return;
         }
+        CancelPendingCommandApprovals("Turn ended — command not executed");
         _ = TryDispatchPendingSuperAsync();
     }
 

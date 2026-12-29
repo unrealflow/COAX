@@ -647,20 +647,124 @@ public partial class MainWindow : Window
                 (_, _) =>
                 {
                     MemoryGuard.NoteActivity();
-                    if (_scroll is { } scroll && scroll.ScrollBarMaximum.Y > 1)
+                    if (_scroll is not { } scroll) return;
+                    // 取证滚动必须真的移动视口：跟随态每帧把偏移写回底部，先按用户浏览处理，
+                    // 否则整段扫描只会原地抖动（这也是「按到底/到顶才涨」的成因之一）。
+                    TranscriptAutoScroll.DetachFollow(scroll);
+                    var log = _scrollSoakLog ??= new ScrollSoakTrace();
+                    var mode = TranscriptAutoScroll.Of(scroll)?.State.ToString() ?? "-";
+                    var max = Math.Max(0, scroll.ScrollBarMaximum.Y);
+                    var extent = scroll.Extent.Height;
+                    var viewport = scroll.Viewport.Height;
+
+                    // 上一拍设置后经过完整布局才读到的偏移，才是「到底有没有滚」的证据：
+                    // 设置的当拍值可能还没被面板重排与夹取修正。
+                    var nowOffset = scroll.Offset.Y;
+                    var observedDelta = _soakTicks == 0 ? 0 : nowOffset - _soakObserved;
+                    if (_soakTicks > 0)
+                    {
+                        _soakTravel += Math.Abs(observedDelta);
+                        if (Math.Abs(observedDelta) < 1) _soakStuck++;
+                        if (Math.Abs(nowOffset - _soakRequested) > 1) _soakUnmoved++;
+                    }
+                    _soakObserved = nowOffset;
+                    _soakObservedMin = Math.Min(_soakObservedMin, nowOffset);
+                    _soakObservedMax = Math.Max(_soakObservedMax, nowOffset);
+                    _soakTicks++;
+
+                    var list = _transcriptList ??= this.FindControl<ItemsControl>("TranscriptList");
+                    var items = list?.ItemCount ?? -1;
+                    var earlier = _vm?.HasEarlier == true;
+                    // 到点停手：滚动写入全部停下，日志照写，用来量停手后对象是否被回收。
+                    var stopped = Program.MemSoakScrollStopSec > 0 &&
+                                  _soakTicks >= Program.MemSoakScrollStopSec * 4;
+                    // 到顶时像用户一样翻「显示更早」：不翻页的 soak 只在一屏多的尾部窗口里来回，
+                    // extent 只有几屏，测不出长列表滚动，也会让内存读数看起来「不增长」。
+                    if (earlier && !stopped && nowOffset <= 1 && _soakTicks - _soakEarlierTick > 6 &&
+                        (Program.MemSoakEarlierPages <= 0 || _soakEarlierPages < Program.MemSoakEarlierPages))
+                    {
+                        var command = _vm!.LoadEarlierCommand;
+                        if (command.CanExecute(null))
+                        {
+                            _soakEarlierTick = _soakTicks;
+                            _soakEarlierPages++;
+                            command.Execute(null);
+                        }
+                    }
+
+                    var from = nowOffset;
+                    var requested = from;
+                    if (max > 1 && !stopped)
                     {
                         // 连续滚动：每拍走 0.35 个视口，到底 / 到顶再反向。不瞬移，
                         // 更接近真实滚轮输入，避免每拍整篇重排把 WARP 表面内存顶爆。
-                        var bottom = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
-                        var step = Math.Max(40, scroll.Viewport.Height * 0.35);
-                        var next = scroll.Offset.Y + (_memSoakUp ? -step : step);
-                        if (next >= bottom) { next = bottom; _memSoakUp = true; }
+                        var step = Math.Max(40, viewport * 0.35);
+                        var next = from + (_memSoakUp ? -step : step);
+                        if (next >= max) { next = max; _memSoakUp = true; }
                         else if (next <= 0) { next = 0; _memSoakUp = false; }
                         scroll.Offset = new Vector(0, next);
+                        requested = next;
+                    }
+                    else
+                    {
+                        if (!stopped) _soakNoScroll++;
+                    }
+                    _soakRequested = requested;
+
+                    var panel = scroll.GetVisualDescendants().OfType<TranscriptVirtualizingPanel>().FirstOrDefault();
+                    var realized = panel is null ? "-1..-1" : $"{panel.FirstRealizedIndex}..{panel.LastRealizedIndex}";
+                    var kids = panel?.Children.Count ?? -1;
+                    log.Line($"t={Environment.TickCount64} tick={_soakTicks} mode={mode} " +
+                             $"from={from:0} req={requested:0} max={max:0} ext={extent:0} vp={viewport:0} " +
+                             $"d={observedDelta:0} items={items} earlier={earlier} pages={_soakEarlierPages} " +
+                             $"halt={stopped} kids={kids} realized={realized}");
+                    if (_soakTicks % 16 == 0)
+                    {
+                        log.Line($"sum ticks={_soakTicks} travel={_soakTravel:0} pages={_soakEarlierPages} " +
+                                 $"observedMin={_soakObservedMin:0} observedMax={_soakObservedMax:0} " +
+                                 $"stuck={_soakStuck} unmoved={_soakUnmoved} noScroll={_soakNoScroll} " +
+                                 $"items={items} heap={GC.GetTotalMemory(false) / 1048576} priv={MemoryGuard.PrivateMb}" +
+                                 TallestRowNote(list, panel));
+                    }
+                    if (StartTrace.Enabled)
+                    {
+                        StartTrace.Mark($"memory.soak.scroll from={from:0} to={scroll.Offset.Y:0} max={max:0} " +
+                                        $"extent={extent:0} viewport={viewport:0} realized={realized}");
                     }
                 });
             _memSoakTimer.Start();
+
+            // 实测最高的那一行：上千像素的行会让视口一直停在同一行，滚动条在动而新行不再实现，
+            // 表现就是「滚了但什么都看不到」。估高命中不了这种情况，必须读容器的 Bounds。
+            static string TallestRowNote(ItemsControl? list, TranscriptVirtualizingPanel? panel)
+            {
+                if (list is null || panel is null) return " tall=-";
+                var height = 0.0;
+                var index = -1;
+                Control? tallest = null;
+                for (var i = panel.FirstRealizedIndex; i <= panel.LastRealizedIndex; i++)
+                {
+                    if (i < 0 || list.ContainerFromIndex(i) is not { } container) continue;
+                    if (container.Bounds.Height <= height) continue;
+                    height = container.Bounds.Height;
+                    index = i;
+                    tallest = container;
+                }
+                if (index < 0 || list.Items[index] is not TranscriptRow tall) return " tall=-";
+                var what = tall switch
+                {
+                    ToolRow tool => $"tool fold={tool.FoldMode}",
+                    ThoughtRow thought => $"thought fold={thought.FoldMode}",
+                    ToolBatchRow batch => $"batch open={batch.IsOpen}",
+                    _ => tall.GetType().Name,
+                };
+                // 正文排版宽度：宽度被压小时 Markdown 会按窄栏折行，行高会成倍虚高。
+                var md = tallest?.GetVisualDescendants().OfType<MarkdownView>().FirstOrDefault();
+                var mv = md is null ? "mv=-" : $"mv={md.Bounds.Width:0}x{md.Bounds.Height:0}";
+                return $" tall={height:0}@{index}({what} est={tall.EstimatedRowHeight:0} chars={tall.EstimatedChars} {mv})";
+            }
         }
+
         // 取证：到点投递一次收尾 GC 请求，给「首次滚动恢复」准备一次真实回收。
         if (Program.MemSoakGcAt > 0 && !_memSoakGcScheduled)
         {

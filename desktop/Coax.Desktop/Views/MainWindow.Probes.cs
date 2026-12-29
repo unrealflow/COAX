@@ -206,7 +206,7 @@ public partial class MainWindow : Window
     {
         foreach (var child in root.GetVisualChildren())
         {
-            if (child is Avalonia.Controls.Presenters.ContentPresenter { DataContext: { } dc }
+            if (child is TranscriptRowHost { DataContext: { } dc }
                 && ReferenceEquals(dc, dataContext)) return child;
             if (FindPresenter(child, dataContext) is { } found) return found;
         }

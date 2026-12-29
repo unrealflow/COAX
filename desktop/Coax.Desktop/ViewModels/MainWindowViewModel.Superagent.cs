@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.Mail;
 using Coax.Desktop.Services.Superagent;
 using Coax.Desktop.Services.Todo;
 using Coax.Desktop.Services.Ui;
@@ -128,9 +129,12 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         _superStore ??= new SuperagentStore();
 #endif
         _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "superagent"));
+        // 需授权命令弹卡等用户裁决（卡片落在 Super 会话流，设计 2026-12-29 §3）。
+        _superRegistry.ApprovalHandler = RequestCommandApprovalAsync;
         _superTools = new SuperagentTools(this, _superRegistry);
         CoaxCommandRegistry.RegisterSuperagentP0(_superRegistry, this);
         CoaxCommandRegistry.RegisterSuperagentP1(_superRegistry, this);
+        MailCommands.Register(_superRegistry);
         RegisterSuperagentRuntimeCommand(_superRegistry);
         _superSession = new SuperagentSession(runtime, _ui, this, _superTools, _superStore,
             OnSuperSessionChanged, line => AddLog(line, "superagent"),
@@ -143,6 +147,8 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         // 回合结束立刻补一次延迟派发出队尝试（设计文档 2026-12-16 §4.2）。
         _superSession.TurnEnded += OnSuperTurnEnded;
         _superSession.PersistFailed += OnSuperPersistFailed;
+        // /history 归窗口的归档浮层：会话只发请求，浮层与 Ctrl+H 共用同一套行集合。
+        _superSession.ShowHistoryRequested += OpenSuperHistoryFromCommand;
         runtime.StatusText = _superSession.Available
             ? (runtime.ModelName.Length > 0 ? "Super agent · " + runtime.ModelName : "Super agent · global session")
             : _superSession.HostMissing
@@ -292,6 +298,13 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
 
     [RelayCommand]
     private void CloseSuperHistory() => SuperHistoryOpen = false;
+
+    /// <summary>命令面的 /history：与入口 / Ctrl+H 同一套归档行，只负责把浮层展开。</summary>
+    private void OpenSuperHistoryFromCommand()
+    {
+        SuperHistoryOpen = true;
+        RefreshSuperHistory();
+    }
 
     /// <summary>载入一条归档对话：当前对话先归档，再按启动恢复同一套投影重建行（不碰工作区会话）。</summary>
     [RelayCommand]
@@ -532,6 +545,12 @@ public partial class MainWindowViewModel : ISuperagentToolHost, ISuperagentComma
         // 模型菜单来源按表面切换：Super 用模型目录的显示名，选择写回 agents.json 的 superagent.model。
         ModelText = runtime.ModelName;
         Composer.ReplaceModels(SuperModelInfos(), runtime);
+        // 命令表由 Super 会话发布（与 ACP 的 available_commands_update 同一契约）：
+        // 进表面时投影一次，输入栏面板与 Ctrl+K 面板读的都是这份 runtime.Commands。
+        runtime.Commands.Clear();
+        if (_superSession is { } superSession)
+            foreach (var command in superSession.AvailableCommands)
+                runtime.Commands.Add(new CommandItem(command.Name, command.Description, "agent"));
         ProjectCommands(runtime.Commands);
         RefreshTrajectory();
         SuperSurfaceRouting.MarkSeen(runtime);

@@ -41,7 +41,8 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     /// <summary>
     /// TODO 上报（纯 HTTP 入口）：与 MCP <c>chatacp-todo</c> 共用 <c>TodoAutopilot.McpAsync</c>，
-    /// 因此没有 MCP 注入的会话也能走 <c>POST /call</c> 完成 / 阻塞条目。
+    /// 因此没有 MCP 注入的会话也能走 <c>POST /call</c> 提交完成申请 / 阻塞条目。
+    /// <c>todo_complete</c> 只提交申请（状态转 <c>review</c>），由 Super agent 验证后才落 Done。
     /// </summary>
     private static readonly string[] TodoTools = ["todo_complete", "todo_block", "todo_note"];
 
@@ -84,6 +85,12 @@ public sealed class HostToolBridge : IAsyncDisposable
         _readTerminalContext = readTerminalContext;
         _todo = todo;
     }
+
+    /// <summary>
+    /// 窗口的全局审批策略（agents.json 的 <c>confirmPolicy</c> / <c>confirmPatterns</c>）。
+    /// 命令类工具只取其中的 <c>deny</c> 结论：这里没有审批通道，命中即拒绝。
+    /// </summary>
+    public ConfirmPolicy? ConfirmPolicy { get; init; }
 
     /// <summary>F5: window-side targets for the script surface (UI thread, no focus stealing).</summary>
     public Action<string, string>? GoToTarget { get; init; }
@@ -596,6 +603,11 @@ public sealed class HostToolBridge : IAsyncDisposable
         var id = Str(a, "terminalId") ?? Str(a, "terminal_id") ?? Str(a, "id");
         var text = Str(a, "text") ?? Str(a, "input") ?? Str(a, "data");
         if (text is null) throw new AcpException("terminal_send: missing text", "INVALID_ARGUMENT");
+        if (DenyReason("terminal_send", text) is { } deny)
+        {
+            _log?.Invoke($"[bridge] terminal_send 被终止规则拒绝：{deny}");
+            throw new AcpException("COAX 终止规则：" + deny, "DESTRUCTIVE_COMMAND_BLOCKED");
+        }
         if (TerminalSendTarget is null)
             throw new AcpException("terminal_send: window not attached", "UNAVAILABLE");
         var ok = await TerminalSendTarget(id, text).ConfigureAwait(false);
@@ -876,6 +888,18 @@ public sealed class HostToolBridge : IAsyncDisposable
     }
 
     /// <summary>
+    /// 命令文本的宿主侧终止判定（fail-closed）：固定规则先判，用户 <c>confirmPatterns</c> 的 deny 补充。
+    /// 命令类工具没有审批通道，<c>ask</c> / <c>allow</c> 结论在这里不生效。
+    /// </summary>
+    private string? DenyReason(string tool, string text)
+    {
+        if (DestructiveCommandPolicy.TryFindViolation(text, hostRules: true, out var reason)) return reason;
+        if (ConfirmPolicy is not { } policy) return null;
+        var (verdict, policyReason) = policy.Explain(tool, text);
+        return verdict == ConfirmVerdict.Deny ? "用户审批策略 " + policyReason : null;
+    }
+
+    /// <summary>
     /// 执行一条 shell 命令（设计文档 §5.1）：输出按字符块流式读取（保留原始换行与无换行尾行），
     /// 同时把原文追加到窗口级注册表；stdout+stderr 合计保存上限 1 MB，超限继续排空管道但不再保留，
     /// 返回 JSON 只新增可选的 <c>killed</c> / <c>truncated</c> 字段。
@@ -884,6 +908,11 @@ public sealed class HostToolBridge : IAsyncDisposable
     private async Task<JsonObject> RunTerminalAsync(JsonObject a, CancellationToken ct)
     {
         var command = Str(a, "command") ?? throw new AcpException("run_terminal: missing command", "BAD_ARGUMENT");
+        if (DenyReason("run_terminal", command) is { } deny)
+        {
+            _log?.Invoke($"[bridge] run_terminal 被终止规则拒绝：{deny} ({command})");
+            throw new AcpException("COAX 终止规则：" + deny, "DESTRUCTIVE_COMMAND_BLOCKED");
+        }
         var cwd = Resolve(Str(a, "cwd") ?? ".", requireExists: true);
         var timeout = Int(a, "timeoutMs") ?? DefaultTimeoutMs;
 

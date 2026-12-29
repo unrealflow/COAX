@@ -60,6 +60,8 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
     private string _root;
     private readonly SemaphoreSlim _gitGate = new(1, 1);
     private readonly HashSet<ChangeEntry> _diffLoading = [];
+    /// <summary>历史提交里正在生成单文件 diff 的行（同一行重复点只跑一次 git）。</summary>
+    private readonly HashSet<ChangeEntry> _commitDiffLoading = [];
 
     /// <summary>D4：非活动工作区冻结——后台刷新只置脏，切回来补一次。</summary>
     private bool _frozen;
@@ -155,6 +157,7 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         _graphLoadedFor = null;
         SelectedCommit = null;
         _diffLoading.Clear();
+        _commitDiffLoading.Clear();
         _loaded = false;
         _refreshDeferred = false;
         OnPropertyChanged(nameof(HasCommitGraph));
@@ -281,6 +284,61 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
 
     public string GraphCountText => GraphLoading ? "…" : CommitGraphRows.Count > 0 ? CommitGraphRows.Count.ToString() : "";
 
+    // ── 区块高度（分隔条拖动 → 布局清单；面板按实际高度等比应用）──────────────────
+
+    private double _changesSectionHeight = ScmSectionMetrics.DefaultChangesHeight;
+    private double _repositoriesSectionHeight = ScmSectionMetrics.DefaultRepositoriesHeight;
+    private double _graphSectionHeight = ScmSectionMetrics.DefaultGraphHeight;
+    private double _gitOutputHeight = ScmSectionMetrics.DefaultGitOutputHeight;
+
+    /// <summary>Changes 区块的偏好高度（像素）；面板按三块比例缩放到可用高度。</summary>
+    public double ChangesSectionHeight
+    {
+        get => _changesSectionHeight;
+        set => SetHeight(ref _changesSectionHeight, ScmSectionMetrics.ClampSection(value,
+            ScmSectionMetrics.DefaultChangesHeight), nameof(ChangesSectionHeight));
+    }
+
+    public double RepositoriesSectionHeight
+    {
+        get => _repositoriesSectionHeight;
+        set => SetHeight(ref _repositoriesSectionHeight, ScmSectionMetrics.ClampSection(value,
+            ScmSectionMetrics.DefaultRepositoriesHeight), nameof(RepositoriesSectionHeight));
+    }
+
+    public double GraphSectionHeight
+    {
+        get => _graphSectionHeight;
+        set => SetHeight(ref _graphSectionHeight, ScmSectionMetrics.ClampSection(value,
+            ScmSectionMetrics.DefaultGraphHeight), nameof(GraphSectionHeight));
+    }
+
+    /// <summary>Git Output 框的高度（像素）：面板拖动分隔条写入，展开态立即可见。</summary>
+    public double GitOutputHeight
+    {
+        get => _gitOutputHeight;
+        set => SetHeight(ref _gitOutputHeight, ScmSectionMetrics.ClampGitOutput(value), nameof(GitOutputHeight));
+    }
+
+    private void SetHeight(ref double field, double value, string name)
+    {
+        if (Math.Abs(field - value) < 0.5) return;
+        field = value;
+        OnPropertyChanged(name);
+    }
+
+    /// <summary>双击分隔条 / 恢复默认：三块回到默认比例（Changes 占主导）。</summary>
+    public void ResetSectionHeights()
+    {
+        ChangesSectionHeight = ScmSectionMetrics.DefaultChangesHeight;
+        RepositoriesSectionHeight = ScmSectionMetrics.DefaultRepositoriesHeight;
+        GraphSectionHeight = ScmSectionMetrics.DefaultGraphHeight;
+        RaiseLayoutChanged();
+    }
+
+    /// <summary>拖动松手后把新区块高度写回布局清单（与折叠 / 视图 / 排序同一条持久化链）。</summary>
+    public void PersistSectionHeights() => RaiseLayoutChanged();
+
     // ── 提示浮层（分支列表 / 输入框 / 破坏性操作确认）──────────────────────────
 
     [ObservableProperty]
@@ -366,9 +424,13 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         StagedExpanded = _stagedGroupOpen,
         RepositoriesExpanded = RepositoriesExpanded,
         GraphExpanded = GraphExpanded,
+        ChangesHeight = _changesSectionHeight,
+        RepositoriesHeight = _repositoriesSectionHeight,
+        GraphHeight = _graphSectionHeight,
+        GitOutputHeight = _gitOutputHeight,
     };
 
-    /// <summary>按布局清单恢复折叠 / 视图 / 排序（旧文件没有该字段时保持默认）。</summary>
+    /// <summary>按布局清单恢复折叠 / 视图 / 排序 / 区块高度（旧文件没有该字段时保持默认）。</summary>
     public void ApplyLayout(ScmLayout? layout)
     {
         if (layout is null) return;
@@ -381,6 +443,10 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
             _stagedGroupOpen = layout.StagedExpanded;
             RepositoriesExpanded = layout.RepositoriesExpanded;
             GraphExpanded = layout.GraphExpanded;
+            if (layout.ChangesHeight is { } changes) ChangesSectionHeight = changes;
+            if (layout.RepositoriesHeight is { } repositories) RepositoriesSectionHeight = repositories;
+            if (layout.GraphHeight is { } graph) GraphSectionHeight = graph;
+            if (layout.GitOutputHeight is { } output) GitOutputHeight = output;
             RebuildRows();
         }
         finally
@@ -1242,24 +1308,50 @@ public partial class SourceControlViewModel : ObservableObject, IPaneFreezable
         RaiseLayoutChanged();
     }
 
-    /// <summary>点提交行：选中并取该提交的摘要（作者 / 日期 / 改动统计）到 Git 输出区。</summary>
+    /// <summary>
+    /// 点提交行：选中并发起「在 Diff 里看该提交」。宿主立即露出覆盖层（左侧列表先空着并给加载提示），
+    /// 文件列表由一次 <c>git diff-tree</c> 取回后经 <see cref="CommitDiffLoaded"/> 补齐。
+    /// 旧的「git show 文本倒进 Git Output」支路已移除：Git Output 只服务菜单里的写操作与失败输出。
+    /// </summary>
     [RelayCommand]
     private async Task OpenCommit(CommitGraphRow? row)
     {
         if (row is null) return;
         SelectCommit(row);
-        var result = await GitAsync(["show", "--stat", "--format=fuller", "--no-color", row.Hash]);
-        if (result.Ok) SetOutput(result.Text);
+        var set = new CommitDiffSet(this, row.Hash, row.ShortHash, row.Subject);
+        CommitDiffRequested?.Invoke(set);
+
+        var root = _root;
+        var changes = await Task.Run(() => SourceControlService.ReadCommitFiles(root, row.Hash));
+        // 期间切换了活动仓库：这份列表不属于当前面板，丢弃（覆盖层已由新仓库的点击替换）。
+        if (!string.Equals(root, _root, StringComparison.OrdinalIgnoreCase)) return;
+        set.Fill(changes, root);
+        CommitDiffLoaded?.Invoke(set);
     }
 
-    /// <summary>提交行右键：整条 patch 落到 Git 输出区（面板内直接看 diff，不切到文件 diff 覆盖层）。</summary>
-    [RelayCommand]
-    private async Task ShowCommitDiff(CommitGraphRow? row)
+    /// <summary>「点提交看 diff」的两拍：请求（立即开覆盖层）与就绪（文件列表已填）。</summary>
+    public event Action<CommitDiffSet>? CommitDiffRequested;
+
+    public event Action<CommitDiffSet>? CommitDiffLoaded;
+
+    /// <summary>按需生成「该提交 vs 父提交」的单文件 diff；同一行重复点只跑一次。</summary>
+    internal async Task EnsureCommitDiffAsync(CommitDiffSet set, ChangeEntry entry)
     {
-        if (row is null) return;
-        SelectCommit(row);
-        var result = await GitAsync(["show", "--format=medium", "--no-color", row.Hash]);
-        if (result.Ok) SetOutput(result.Text);
+        if (entry.DiffReady) return;
+        if (!_commitDiffLoading.Add(entry)) return;
+        if (!set.TryGet(entry, out var change))
+        {
+            _commitDiffLoading.Remove(entry);
+            entry.MarkDiffUnavailable("This file is not part of the commit diff");
+            DiffUpdated?.Invoke(entry);
+            return;
+        }
+        var root = _root;
+        var result = await Task.Run(() => SourceControlService.LoadCommitDiff(root, set.Hash, change));
+        _commitDiffLoading.Remove(entry);
+        if (result.Payload is { } payload) entry.Apply(payload);
+        else entry.MarkDiffUnavailable(result.Note ?? "Unable to generate diff");
+        DiffUpdated?.Invoke(entry);
     }
 
     private void SelectCommit(CommitGraphRow row)

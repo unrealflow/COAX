@@ -58,8 +58,8 @@ namespace Coax.Desktop.Controls
         private readonly Action<Control, int> _recycleElement;
         private readonly Action<Control> _recycleElementOnItemRemoved;
 
-        /// <summary>每类模板的回收池上限：只够覆盖下一次同向滚动，多余的容器不常驻。</summary>
-        private const int RecyclePoolPerKey = 2;
+        /// <summary>每类行容器的回收池上限：覆盖一屏以上的反向回滚；再多就是常驻内存。</summary>
+        private const int RecyclePoolPerKey = 24;
         private readonly Action<Control, int, int> _updateElementIndex;
         private int _scrollToIndex = -1;
         private Control? _scrollToElement;
@@ -1390,6 +1390,10 @@ namespace Coax.Desktop.Controls
 
             if (generator.NeedsContainer(item, index, out var recycleKey))
             {
+                // ItemsControl 对所有非 Control 项返回同一个 DefaultRecycleKey，池子只有 2 个槽；
+                // 行容器每建一次就是十几棵控件加整套样式对象，滚动时几乎每次实现都要重造。
+                // 这里按行类型分池，配合 TranscriptRowHost 缓存子树，回收复用才真正省掉重建。
+                recycleKey = item?.GetType() ?? recycleKey;
                 return GetRecycledElement(item, index, recycleKey) ??
                        CreateElement(item, index, recycleKey);
             }
@@ -1504,7 +1508,7 @@ namespace Coax.Desktop.Controls
             else
             {
                 ItemContainerGenerator!.ClearItemContainer(element);
-                PushToRecyclePool(recycleKey, element);
+                if (!PushToRecyclePool(recycleKey, element) && element is TranscriptRowHost host) host.Release();
                 element.SetCurrentValue(Visual.IsVisibleProperty, false);
                 RemoveInternalChild(element);
             }
@@ -1530,7 +1534,7 @@ namespace Coax.Desktop.Controls
             else
             {
                 ItemContainerGenerator!.ClearItemContainer(element);
-                PushToRecyclePool(recycleKey, element);
+                if (!PushToRecyclePool(recycleKey, element) && element is TranscriptRowHost host) host.Release();
                 element.SetCurrentValue(Visual.IsVisibleProperty, false);
                 RemoveInternalChild(element);
             }
@@ -1556,7 +1560,7 @@ namespace Coax.Desktop.Controls
             _scrollToIndex = -1;
         }
 
-        private void PushToRecyclePool(object recycleKey, Control element)
+        private bool PushToRecyclePool(object recycleKey, Control element)
         {
             _recyclePool ??= new();
 
@@ -1566,10 +1570,11 @@ namespace Coax.Desktop.Controls
                 _recyclePool.Add(recycleKey, pool);
             }
 
-            // 每类模板只留少量备用容器：视口外滚过的行容器若全部入池，会连同 Markdown 解析结果
-            // 一起常驻到进程结束。超出的直接丢弃，由 GC 回收，后续需要时再按模板新建。
-            if (pool.Count >= RecyclePoolPerKey) return;
+            // 每类行容器留一屏多的备用：覆盖一次反向滚动，多余的容器不入池。
+            // 调用方在入池失败时会释放子树，避免退役行控件树随组合视觉滞留。
+            if (pool.Count >= RecyclePoolPerKey) return false;
             pool.Push(element);
+            return true;
         }
 
         private void UpdateElementIndex(Control element, int oldIndex, int newIndex)

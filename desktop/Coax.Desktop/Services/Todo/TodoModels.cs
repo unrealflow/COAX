@@ -4,7 +4,10 @@ using System.Linq;
 
 namespace Coax.Desktop.Services.Todo;
 
-/// <summary>TODO 状态机（设计文档 §3.3）。Paused 会在下一次接管时继续，其余终态不会自动再调度。</summary>
+/// <summary>
+/// TODO 状态机（设计文档 §3.3）。Paused 会在下一次接管时继续，其余终态不会自动再调度。
+/// <see cref="Review"/> 是执行会话提交完成申请后的中间态：调度器不再派回合，等 Super agent 验证。
+/// </summary>
 public enum TodoStatus
 {
     Pending,
@@ -14,6 +17,48 @@ public enum TodoStatus
     Blocked,
     Failed,
     Cancelled,
+    /// <summary>执行会话已提交完成申请，等待 Super agent 验证；无人验证时停在这里，不会被自报成 Done。</summary>
+    Review,
+}
+
+/// <summary>完成申请的结论（<see cref="TodoItem.Review"/>）。</summary>
+public enum TodoReviewState
+{
+    /// <summary>已提交，等待 Super agent 验证。</summary>
+    Requested,
+    /// <summary>Super agent 复核通过，条目已转 Done。</summary>
+    Approved,
+    /// <summary>Super agent 复核未通过，条目已退回待处理。</summary>
+    Rejected,
+}
+
+/// <summary>
+/// 完成申请与验证记录：谁在何时申请、谁在何时验证、依据与结论。
+/// 只有 Super agent 的确认动作能把 <see cref="TodoReviewState.Approved"/> 写进队列。
+/// </summary>
+public sealed class TodoReviewRequest
+{
+    public TodoReviewState State { get; set; } = TodoReviewState.Requested;
+    /// <summary>执行会话提交的一句话总结。</summary>
+    public string? Summary { get; set; }
+    public DateTimeOffset RequestedAt { get; set; }
+    /// <summary>申请人（执行会话的 sessionId；取不到时记 agent）。</summary>
+    public string? RequestedBy { get; set; }
+    public DateTimeOffset? DecidedAt { get; set; }
+    public string? DecidedBy { get; set; }
+    /// <summary>验证结论与依据（检查项数量 / 失败原因）。</summary>
+    public string? Note { get; set; }
+
+    public TodoReviewRequest Clone() => new()
+    {
+        State = State,
+        Summary = Summary,
+        RequestedAt = RequestedAt,
+        RequestedBy = RequestedBy,
+        DecidedAt = DecidedAt,
+        DecidedBy = DecidedBy,
+        Note = Note,
+    };
 }
 
 /// <summary>条目来源：人写 / agent 通过 todo_note(addAsTodo) 建议。</summary>
@@ -130,6 +175,8 @@ public sealed class TodoItem
     public bool WeakEvidence { get; set; }
     /// <summary>预留：需要 reviewer 复核门（决策 1 本轮不启用）。</summary>
     public bool? NeedsReview { get; set; }
+    /// <summary>完成申请与 Super 验证记录；旧队列没有该字段时为 null。</summary>
+    public TodoReviewRequest? Review { get; set; }
 
     public bool IsTerminal => Status is TodoStatus.Done or TodoStatus.Blocked or TodoStatus.Failed or TodoStatus.Cancelled;
 
@@ -171,6 +218,7 @@ public sealed class TodoItem
         BodyTruncated = BodyTruncated,
         WeakEvidence = WeakEvidence,
         NeedsReview = NeedsReview,
+        Review = Review?.Clone(),
     };
 
     /// <summary>短 id 前缀（面板与日志用）：todo-a1b2c3d4 → #a1b2c3d4。</summary>
@@ -185,18 +233,21 @@ public sealed class TodoChangeContext
 
 /// <summary>队列统计（queue.json 的 stats 段与面板头）。</summary>
 public sealed record TodoQueueStats(
-    int Pending, int Running, int Paused, int Done, int Blocked, int Failed, int Cancelled)
+    int Pending, int Running, int Paused, int Review, int Done, int Blocked, int Failed, int Cancelled)
 {
-    public int Total => Pending + Running + Paused + Done + Blocked + Failed + Cancelled;
+    public int Total => Pending + Running + Paused + Review + Done + Blocked + Failed + Cancelled;
 
-    public string Summary => $"{Pending} pending · {Running + Paused} active · {Done} done · {Blocked + Failed} blocked";
+    public string Summary =>
+        $"{Pending} pending · {Running + Paused} active · {Review} awaiting verification · {Done} done · " +
+        $"{Blocked + Failed} blocked";
 
     public static TodoQueueStats Of(IEnumerable<TodoItem> items)
     {
         var list = items as IReadOnlyCollection<TodoItem> ?? items.ToList();
         int Count(TodoStatus status) => list.Count(i => i.Status == status);
         return new TodoQueueStats(Count(TodoStatus.Pending), Count(TodoStatus.Running), Count(TodoStatus.Paused),
-            Count(TodoStatus.Done), Count(TodoStatus.Blocked), Count(TodoStatus.Failed), Count(TodoStatus.Cancelled));
+            Count(TodoStatus.Review), Count(TodoStatus.Done), Count(TodoStatus.Blocked), Count(TodoStatus.Failed),
+            Count(TodoStatus.Cancelled));
     }
 }
 

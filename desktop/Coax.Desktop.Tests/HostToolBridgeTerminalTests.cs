@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Workers;
 using Coax.Acp;
 using Coax.Desktop.Services;
 using Xunit;
@@ -70,5 +71,46 @@ public sealed class HostToolBridgeTerminalTests
         var ex = await Assert.ThrowsAsync<AcpException>(() =>
             bridge.DispatchAsync("terminal_wait_for_exit", new JsonObject(), CancellationToken.None));
         Assert.Equal("SESSION_NOT_READY", ex.Code);
+    }
+
+    [Fact]
+    public async Task RunTerminalDeniesDestructiveCommandBeforeStart()
+    {
+        var bridge = new HostToolBridge(() => null, Environment.CurrentDirectory);
+        var ex = await Assert.ThrowsAsync<AcpException>(() => bridge.DispatchAsync("run_terminal",
+            new JsonObject { ["command"] = "Remove-Item -LiteralPath $HOME -Recurse -Force" },
+            CancellationToken.None));
+        Assert.Equal("DESTRUCTIVE_COMMAND_BLOCKED", ex.Code);
+        Assert.Contains("只读自动变量", ex.Message);
+    }
+
+    [Fact]
+    public async Task RunTerminalHonorsConfirmPolicyDeny()
+    {
+        var policy = ConfirmPolicy.Parse("ask", new JsonArray("deny:re:.*forbidden.*"));
+        var bridge = new HostToolBridge(() => null, Environment.CurrentDirectory) { ConfirmPolicy = policy };
+        var ex = await Assert.ThrowsAsync<AcpException>(() => bridge.DispatchAsync("run_terminal",
+            new JsonObject { ["command"] = "echo forbidden" }, CancellationToken.None));
+        Assert.Equal("DESTRUCTIVE_COMMAND_BLOCKED", ex.Code);
+        Assert.Contains("用户审批策略", ex.Message);
+    }
+
+    [Fact]
+    public async Task TerminalSendDeniesDestructivePayload()
+    {
+        var reached = false;
+        var bridge = new HostToolBridge(() => null, Environment.CurrentDirectory)
+        {
+            TerminalSendTarget = (_, _) =>
+            {
+                reached = true;
+                return Task.FromResult(true);
+            },
+        };
+
+        var ex = await Assert.ThrowsAsync<AcpException>(() => bridge.DispatchAsync("terminal_send",
+            new JsonObject { ["text"] = "rm -rf ~\r" }, CancellationToken.None));
+        Assert.Equal("DESTRUCTIVE_COMMAND_BLOCKED", ex.Code);
+        Assert.False(reached);
     }
 }

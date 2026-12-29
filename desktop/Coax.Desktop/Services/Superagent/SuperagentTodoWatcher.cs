@@ -26,11 +26,17 @@ public sealed record SuperagentTodoNotice(
         Workspace + "|" + TodoId + "|" + Status.ToString().ToLowerInvariant() + "|" +
         UpdatedAt.ToUniversalTime().ToString("O");
 
-    public string StatusText => Status == TodoStatus.Failed ? "Failed" : "Blocked";
+    public string StatusText => Status switch
+    {
+        TodoStatus.Failed => "Failed",
+        TodoStatus.Review => "Awaiting Super verification",
+        _ => "Blocked",
+    };
 
-    public string Message =>
-        $"TODO 需要你处理：{Label} · {ShortId} {Title}（{StatusText}）" +
-        (string.IsNullOrWhiteSpace(BlockedReason) ? "" : "\n原因：" + BlockedReason);
+    public string Message => Status == TodoStatus.Review
+        ? $"TODO 等待 Super 验证：{Label} · {ShortId} {Title}（执行会话已提交完成申请，验证通过后才算 Done）"
+        : $"TODO 需要你处理：{Label} · {ShortId} {Title}（{StatusText}）" +
+          (string.IsNullOrWhiteSpace(BlockedReason) ? "" : "\n原因：" + BlockedReason);
 }
 
 /// <summary>
@@ -123,7 +129,8 @@ public sealed class SuperagentTodoWatcher : IDisposable
                 }
                 foreach (var item in snapshot.Items)
                 {
-                    if (!TodoNeedsYou.IsNeedsYou(item.Status)) continue;
+                    // 需你处理（Blocked / Failed）+ 待 Super 验证：两类都要求 Super 侧有动作。
+                    if (!TodoNeedsYou.IsNeedsYou(item.Status) && item.Status != TodoStatus.Review) continue;
                     var notice = new SuperagentTodoNotice(target.Workspace, target.Label, item.Id, item.ShortId,
                         item.EffectiveTitle, item.Status, item.UpdatedAt, item.BlockedReason);
                     if (_state.HasNotified(notice.DedupKey)) continue;

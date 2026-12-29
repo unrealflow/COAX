@@ -66,6 +66,7 @@ $tfm = 'net10.0'
 $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
+$mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $publishScript = Join-Path $desktop 'publish.ps1'
 $testProjects = @(
     (Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'),
@@ -176,7 +177,7 @@ $packageCheck = $null
 $packageOutputsOk = $true
 if ($packageMode) {
     $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $publishOut -ExpectedFingerprint $fingerprint `
-        -RequireMockAgent -RequireAcpHost -RequireSuperAgent
+        -RequireMockAgent -RequireAcpHost -RequireSuperAgent -RequireMailService
     $packageOutputsOk = $packageCheck.StructuralOk -and $packageCheck.ManifestOk
     if (-not $packageOutputsOk) {
         Write-Output "STAGE-INVALID $publishOut  $($packageCheck.Reasons -join '；')"
@@ -235,6 +236,9 @@ if ($devMode -and -not $skipBuild) {
     if (-not $outFull) {
         dotnet build $mockProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
         if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+        # 邮箱服务：桌面只经这个子进程读写邮箱，缺了面板整页不可用（不做进程内回退）。
+        dotnet build $mailProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+        if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
     }
 
     $outputs = [ordered]@{
@@ -250,6 +254,11 @@ if ($devMode -and -not $skipBuild) {
         else {
             Write-Output "OUT-MISSING $path"
         }
+    }
+    $mailExe = Join-Path $desktop "Coax.MailService\bin\$Configuration\$tfm\Coax.MailService.exe"
+    if ((-not $outFull) -and (Test-Path $mailExe)) {
+        $item = Get-Item $mailExe
+        Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $mailExe, ($item.Length / 1MB), $item.LastWriteTime)
     }
 }
 
@@ -279,7 +288,7 @@ if ($packageMode -and -not $skipBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
     # 发布脚本自己会校验并写清单；这里再独立复核一遍，失败绝不写 stamp。
     $afterPublish = Test-CoaxPackageIntegrity -Repo $repo -Dir $publishOut -ExpectedFingerprint $fingerprint `
-        -RequireMockAgent -RequireAcpHost -RequireSuperAgent
+        -RequireMockAgent -RequireAcpHost -RequireSuperAgent -RequireMailService
     if (-not $afterPublish.Ok) {
         Write-Output "PACKAGE-INVALID $publishOut  $($afterPublish.Reasons -join '；')"
         exit 1
@@ -301,6 +310,14 @@ if ($packageMode -and -not $skipBuild) {
     }
     else {
         Write-Output "OUT-MISSING $publishExeOut"
+    }
+    $publishMailOut = Join-Path $publishOut 'Coax.MailService.exe'
+    if (Test-Path -LiteralPath $publishMailOut) {
+        $item = Get-Item -LiteralPath $publishMailOut
+        Write-Output ("OUT {0}  {1:N1} MB  {2:HH:mm:ss}" -f $publishMailOut, ($item.Length / 1MB), $item.LastWriteTime)
+    }
+    else {
+        Write-Output "OUT-MISSING $publishMailOut"
     }
 }
 

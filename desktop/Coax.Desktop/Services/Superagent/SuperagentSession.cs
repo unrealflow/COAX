@@ -24,7 +24,7 @@ namespace Coax.Desktop.Services.Superagent;
 /// Super agent 的会话运行时（设计文档 §4.1）：一个 MAF <see cref="ChatClientAgent"/>、
 /// 自己的对话历史与行投影。B1 的窗口级 Chat 表面直接渲染 <see cref="Runtime"/> 的行集合。
 /// </summary>
-public sealed class SuperagentSession
+public sealed partial class SuperagentSession
 {
     private readonly SessionRuntime _runtime;
     private readonly IUiDispatcher _ui;
@@ -79,6 +79,8 @@ public sealed class SuperagentSession
     private int _compactionFailures;
     private DateTimeOffset _compactionCooldownUntil;
     private int _compactionCooldownTurn;
+    /// <summary>压缩落盘日志：运行日志只存在内存里，重启后无法回答「为什么没触发 / 为什么没出卡」。</summary>
+    private readonly SuperagentCompactionLog _compactLog = new();
 
     // ── 上下文用量（输入栏环 / hover 面板）──
     // MAF 把 Anthropic 的 usage 折成 UsageContent 随 update 回来。本回合有工具循环时会有多次调用：
@@ -198,6 +200,13 @@ public sealed class SuperagentSession
     public async Task<bool> SendAsync(string prompt, IReadOnlyList<ImageAttachment>? images = null,
         bool autoContinue = false)
     {
+        // 斜杠命令归本机执行（ACP 里由 agent 自己解析命令文本，Super 的 agent 就是本会话）：
+        // 不落用户行、不发模型。面板关闭后手敲命令再回车也走这里，原文不会进入 prompt。
+        if (!autoContinue && images is not { Count: > 0 } && SuperagentCommands.Match(prompt) is { } command)
+        {
+            await ExecuteCommandAsync(command).ConfigureAwait(true);
+            return true;
+        }
         // 图片附件可以和空正文一起发（纯图消息）：正文为空但带了图时仍要开回合。
         var attachments = images is { Count: > 0 } ? images : null;
         if (string.IsNullOrWhiteSpace(prompt) && attachments is null) return false;
@@ -1299,6 +1308,8 @@ public sealed class SuperagentSession
         }
         while (compactionIndex < _compactions.Count)
             AddCompactionRow(_compactions[compactionIndex++]);
+        _compactLog.Write($"restore turns={turns.Count} compactions={_compactions.Count}" +
+                          (_compactions.Count > 0 ? $" lastTo={_compactions[^1].ToAt:O}" : " lastTo=-"));
         _runtime.StatusPill = "Ready";
         _runtime.StatusText = _configured ? "Super agent · Global session" : "Super agent · Model not configured";
         _runtime.StatusState = "ready";
@@ -1462,6 +1473,14 @@ public sealed class SuperagentSession
             return DateTimeOffset.UtcNow >= _compactionCooldownUntil && _sessionTurns >= _compactionCooldownTurn;
     }
 
+    /// <summary>冷却诊断文本（只进压缩日志）：时间与回合双重门槛的当前值。</summary>
+    private string CompactionBlockText()
+    {
+        lock (_usageGate)
+            return $"cooldownUntil={_compactionCooldownUntil:O} cooldownTurn={_compactionCooldownTurn} " +
+                   $"sessionTurns={_sessionTurns}";
+    }
+
     private void RegisterCompactionFailure(string message)
     {
         bool cooled;
@@ -1540,7 +1559,10 @@ public sealed class SuperagentSession
             context += EstimateTokens([replay[^1]]) + EstimateImageTokens([replay[^1]]);
         else
             context = EstimateTokens(replay) + EstimateImageTokens(replay);
-        return Task.FromResult(context >= InputBudget() * 0.9);
+        var budget = InputBudget();
+        var due = context >= budget * 0.9;
+        if (due) _compactLog.Write($"check pre-send ctx={context} budget={budget} turns={_turns.Count} -> compact");
+        return Task.FromResult(due);
     }
 
     /// <summary>
@@ -1553,10 +1575,23 @@ public sealed class SuperagentSession
     /// <summary>回合收尾达到门槛时后台压缩，不阻塞下一轮输入。</summary>
     private void ScheduleBackgroundCompaction(int conversation)
     {
-        if (!CompactionAllowed()) return;
+        var budget = InputBudget();
         long contextTokens;
         lock (_usageGate) contextTokens = _lastPromptTokens;
-        if (!ShouldScheduleCompaction(contextTokens, InputBudget(), _turns.Count)) return;
+        if (!CompactionAllowed())
+        {
+            _compactLog.Write($"check ctx={contextTokens} budget={budget} turns={_turns.Count} " +
+                              $"allowed=False {CompactionBlockText()} -> skip");
+            return;
+        }
+        if (!ShouldScheduleCompaction(contextTokens, budget, _turns.Count))
+        {
+            _compactLog.Write($"check ctx={contextTokens} budget={budget} turns={_turns.Count} " +
+                              "allowed=True -> skip");
+            return;
+        }
+        _compactLog.Write($"check ctx={contextTokens} budget={budget} turns={_turns.Count} " +
+                          "allowed=True -> queue");
         _ = Task.Run(async () =>
         {
             try
@@ -1585,12 +1620,23 @@ public sealed class SuperagentSession
             return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
         if (Interlocked.CompareExchange(ref _compacting, 1, 0) != 0)
             return SuperagentOutcome.Fail("COMPACTION_IN_PROGRESS", "已有压缩在进行中");
+        var stage = "guard";
+        long startContext;
+        lock (_usageGate) startContext = _lastPromptTokens;
+        _compactLog.Write($"start manual={manual} ctx={startContext} budget={InputBudget()}");
         try
         {
             if (!manual && !CompactionAllowed())
+            {
+                _compactLog.Write($"fail stage=cooldown {CompactionBlockText()}");
                 return SuperagentOutcome.Fail("COMPACTION_COOLDOWN", "压缩失败冷却中");
+            }
             var model = _model;
-            if (model is null) return SuperagentOutcome.Fail("MODEL_UNAVAILABLE", "Super agent 模型不可用");
+            if (model is null)
+            {
+                _compactLog.Write("fail stage=model-missing");
+                return SuperagentOutcome.Fail("MODEL_UNAVAILABLE", "Super agent 模型不可用");
+            }
             if (conversation != Volatile.Read(ref _conversationEpoch))
                 return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
 
@@ -1607,16 +1653,23 @@ public sealed class SuperagentSession
                     _compactions.Count > 0 ? _compactions[^1].FromAt : candidates[0].At);
             }).ConfigureAwait(false);
             if (input is null)
-                return conversation != Volatile.Read(ref _conversationEpoch)
+            {
+                var stale = conversation != Volatile.Read(ref _conversationEpoch);
+                _compactLog.Write(stale ? "fail stage=stale (snapshot)" : "fail stage=no-turns");
+                return stale
                     ? SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩")
                     : SuperagentOutcome.Fail("COMPACT_NO_TURNS", "没有可压缩的早期回合");
+            }
 
+            stage = "build";
             var clock = Stopwatch.StartNew();
             var budget = InputBudget();
             var messages = BuildCompactionInput(input.Candidates, input.PreviousSummary);
             var before = BuildIndex(messages);
             var tokensBefore = before.IncludedTokenCount;
             var minGroups = Math.Clamp(RecentGroupCount(before), 2, 32);
+            _compactLog.Write($"input turns={input.Candidates.Count} before={tokensBefore} " +
+                              $"minGroups={minGroups} budget={budget}");
             var client = _clientFactory is { } factory
                 ? factory(model, _headers)
                 : SuperagentClientFactory.CreateIChatClient(model, _log, _headers);
@@ -1628,16 +1681,21 @@ public sealed class SuperagentSession
                     SummarizationPrompt, CompactionTriggers.TokensBelow((int)(budget * 0.4))),
                 new TruncationCompactionStrategy(
                     CompactionTriggers.TokensExceed((int)(budget * 0.9)), minGroups));
+            stage = "strategy";
             var compacted = (await CompactionProvider.CompactAsync(strategy, messages, logger: null, ct)
                 .ConfigureAwait(false)).ToList();
+            stage = "summary";
             var summary = ExtractSummary(compacted);
+            var summarySource = "pipeline";
             if (string.IsNullOrWhiteSpace(summary))
             {
+                summarySource = "fallback";
                 _log?.Invoke("Super agent 压缩产物没有可识别摘要：回退到自研摘要调用");
                 summary = await SummarizeFallbackAsync(client, input.Candidates, ct).ConfigureAwait(false);
             }
             if (string.IsNullOrWhiteSpace(summary))
             {
+                _compactLog.Write($"fail stage=summary-empty elapsed={clock.ElapsedMilliseconds}ms");
                 RegisterCompactionFailure("摘要为空");
                 return SuperagentOutcome.Fail("COMPACTION_EMPTY", "压缩后没有摘要");
             }
@@ -1647,9 +1705,16 @@ public sealed class SuperagentSession
                 _log?.Invoke($"Super agent 摘要超长：截断到 {MaxSummaryChars} 字符");
             }
             if (conversation != Volatile.Read(ref _conversationEpoch))
+            {
+                _compactLog.Write("fail stage=stale (summary)");
                 return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
+            }
 
+            stage = "record";
             var tokensAfter = BuildIndex(compacted).IncludedTokenCount;
+            _compactLog.Write($"summary source={summarySource} chars={summary.Length} " +
+                              $"before={tokensBefore} after={tokensAfter} elapsed={clock.ElapsedMilliseconds}ms");
+            var cardIndex = -1;
             // 摘要落库 / 压缩卡 / 冷却计数同样只在 UI 线程改。
             var record = await _ui.InvokeAsync(() =>
             {
@@ -1667,7 +1732,8 @@ public sealed class SuperagentSession
                 ResetCompactionFailures();
                 // 压缩卡落在摘要边界：最近保留回合的第一行之前；边界回合已被 memory budget 裁掉时
                 // 它之前的行都不在集合里，卡落在当前最早保留行之前。
-                _runtime.Rows.Insert(ResolveCompactionInsertIndex(created.ToAt),
+                cardIndex = ResolveCompactionInsertIndex(created.ToAt);
+                _runtime.Rows.Insert(cardIndex,
                     new CompactionRow(
                         created.TokensBefore, created.TokensAfter, created.ElapsedMs,
                         pending: false, summary: created.Summary));
@@ -1676,9 +1742,16 @@ public sealed class SuperagentSession
                 return created;
             }).ConfigureAwait(false);
             if (record is null)
+            {
+                _compactLog.Write("fail stage=stale (record)");
                 return SuperagentOutcome.Fail("STALE_CONVERSATION", "对话已切换：丢弃在途压缩");
+            }
 
+            stage = "persist";
             await PersistSnapshotAsync().ConfigureAwait(false);
+            _compactLog.Write($"done before={tokensBefore} after={tokensAfter} turns={input.Candidates.Count} " +
+                              $"cardIdx={cardIndex} compactions={_compactions.Count} " +
+                              $"elapsed={record.ElapsedMs}ms");
             _log?.Invoke($"Super agent 上下文已压缩：{tokensBefore} → {tokensAfter} tokens，" +
                          $"{record.ElapsedMs}ms，覆盖 {input.Candidates.Count} 回合");
             return SuperagentOutcome.Ok(new JsonObject
@@ -1692,10 +1765,12 @@ public sealed class SuperagentSession
         }
         catch (OperationCanceledException)
         {
+            _compactLog.Write($"fail stage={stage} cancelled");
             return SuperagentOutcome.Fail("COMPACTION_CANCELLED", "压缩已取消");
         }
         catch (Exception ex)
         {
+            _compactLog.Write($"fail stage={stage} {ex.GetType().Name}: {ex.Message}");
             RegisterCompactionFailure(ex.Message);
             return SuperagentOutcome.Fail("COMPACTION_FAILED", ex.Message);
         }
@@ -1817,7 +1892,17 @@ public sealed class SuperagentSession
             {
                 if (epoch != Volatile.Read(ref _saveEpoch)) return;
                 if (captured.Conversation != Volatile.Read(ref _conversationEpoch)) return;
-                _store.SaveSession(captured.Turns, captured.Compactions, agentSessionJson, captured.ModelKey);
+                try
+                {
+                    _store.SaveSession(captured.Turns, captured.Compactions, agentSessionJson, captured.ModelKey);
+                    _compactLog.Write($"persist ok compactions={captured.Compactions.Count}");
+                }
+                catch (Exception ex)
+                {
+                    _compactLog.Write($"persist fail compactions={captured.Compactions.Count} " +
+                                      $"{ex.GetType().Name}: {ex.Message}");
+                    throw;
+                }
             }
         });
     }

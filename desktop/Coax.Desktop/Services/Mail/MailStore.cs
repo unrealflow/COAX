@@ -11,6 +11,7 @@ public static class MailFiles
     public const string RulesName = "coax-mail-rules.jsonc";
     public const string StateName = "coax-mail-state.json";
     public const string QueueName = "coax-mail-queue.json";
+    public const string EventsName = "coax-mail-events.json";
     public const string JournalName = "coax-mail-log.jsonl";
     public const string InboxDirName = "coax-mail-inbox";
 
@@ -18,6 +19,7 @@ public static class MailFiles
     public static string Rules(string home) => Path.Combine(home, RulesName);
     public static string State(string home) => Path.Combine(home, StateName);
     public static string Queue(string home) => Path.Combine(home, QueueName);
+    public static string Events(string home) => Path.Combine(home, EventsName);
     public static string Journal(string home) => Path.Combine(home, JournalName);
     public static string Inbox(string home) => Path.Combine(home, InboxDirName);
 }
@@ -52,7 +54,13 @@ public static class MailStore
 
     // ─────────────────────────────── 账户 ───────────────────────────────
 
-    public static MailAccountConfig LoadAccounts(string home)
+    public static MailAccountConfig LoadAccounts(string home) => LoadAccounts(home, requireCredentials: true);
+
+    /// <summary>
+    /// 读取账户。<paramref name="requireCredentials"/>=false 供服务端使用：凭据已拆到 DPAPI secrets 文件，
+    /// JSONC 里没有 password / token 不应导致账户被跳过。
+    /// </summary>
+    public static MailAccountConfig LoadAccounts(string home, bool requireCredentials)
     {
         var path = MailFiles.Config(home);
         var root = MailJsonc.ReadObject(path, out var error);
@@ -70,7 +78,7 @@ public static class MailStore
                     errors.Add("账户缺少 id，已跳过");
                     continue;
                 }
-                if (ValidateAccount(account) is { } invalid)
+                if (ValidateAccount(account, requireCredentials) is { } invalid)
                 {
                     errors.Add($"{account.Id}: {invalid}");
                     continue;
@@ -81,15 +89,28 @@ public static class MailStore
         return new MailAccountConfig(list, errors.Count > 0 ? string.Join("；", errors) : null);
     }
 
-    public static void SaveAccounts(string home, IReadOnlyList<MailAccount> accounts)
+    /// <param name="includeSecrets">false 时 JSONC 不写 password / token（凭据在 DPAPI secrets 文件）。</param>
+    public static void SaveAccounts(string home, IReadOnlyList<MailAccount> accounts, bool includeSecrets = true)
     {
-        var array = new JsonArray(accounts.Select(a => (JsonNode)a.ToJson()).ToArray());
+        var array = new JsonArray(accounts.Select(a =>
+        {
+            JsonObject json = a.ToJson();
+            if (!includeSecrets)
+            {
+                json.Remove("password");
+                json.Remove("token");
+            }
+            return (JsonNode)json;
+        }).ToArray());
         var root = new JsonObject { ["version"] = 1, ["accounts"] = array };
         AtomicFile.WriteAllText(MailFiles.Config(home), AccountHeader + root.ToJsonString(WriteOptions) + "\n");
     }
 
     /// <summary>返回首个校验错误；通过返回 null。</summary>
-    public static string? ValidateAccount(MailAccount account)
+    public static string? ValidateAccount(MailAccount account) => ValidateAccount(account, requireCredentials: true);
+
+    /// <summary>校验账户；<paramref name="requireCredentials"/>=false 时允许凭据为空（服务端读取拆表配置）。</summary>
+    public static string? ValidateAccount(MailAccount account, bool requireCredentials)
     {
         if (!IdPattern.IsMatch(account.Id ?? "")) return "id 只能包含字母 / 数字 / . _ -，长度 1–64";
         if (!account.Address.Contains('@', StringComparison.Ordinal)) return "address 必须是完整邮箱地址";
@@ -97,13 +118,16 @@ public static class MailStore
         if (account.ImapPort is < 1 or > 65535) return "imapPort 必须在 1–65535";
         if (string.IsNullOrWhiteSpace(account.Folder)) return "folder 不能为空";
         if (string.IsNullOrWhiteSpace(account.Username)) return "username 不能为空";
-        if (account.UsesOAuth)
+        if (requireCredentials)
         {
-            if (string.IsNullOrWhiteSpace(account.Token)) return "auth=oauth2 时必须填 token";
-        }
-        else if (string.IsNullOrWhiteSpace(account.Password))
-        {
-            return "auth=password 时必须填 password（授权码）";
+            if (account.UsesOAuth)
+            {
+                if (string.IsNullOrWhiteSpace(account.Token)) return "auth=oauth2 时必须填 token";
+            }
+            else if (string.IsNullOrWhiteSpace(account.Password))
+            {
+                return "auth=password 时必须填 password（授权码）";
+            }
         }
         if (account.CanSend && account.SmtpPort is < 1 or > 65535) return "smtpPort 必须在 1–65535";
         return null;
@@ -174,14 +198,16 @@ public static class MailStore
         if (rule.Match.BodyKeywords.Any(k => k.Length > 200)) return "bodyKeywords 单项不能超过 200 字符";
         if (rule.Extract is not ("text" or "html" or "attachment")) return "extract 必须是 text / html / attachment";
         if (rule.Policy is not (MailRule.PolicyAuto or MailRule.PolicyQueue)) return "policy 必须是 auto / queue";
-        if (rule.Target.Kind is not (MailTarget.Super or MailTarget.Session))
-            return "target.kind 必须是 super / session";
-        if (rule.Target.Kind == MailTarget.Session && string.IsNullOrWhiteSpace(rule.Target.Workspace))
-            return "target=session 时必须填 workspace";
+        if (rule.Target.Kind is not (MailTarget.Super or MailTarget.Session or MailTarget.Todo))
+            return "target.kind 必须是 super / session / todo";
+        if (rule.Target.Kind is MailTarget.Session or MailTarget.Todo
+            && string.IsNullOrWhiteSpace(rule.Target.Workspace))
+            return "target=session / todo 时必须填 workspace";
         if (string.IsNullOrWhiteSpace(rule.PromptTemplate)) return "promptTemplate 不能为空";
         if (rule.PromptTemplate.Length > 20_000) return "promptTemplate 不能超过 20000 字符";
-        if (rule.Target.Kind == MailTarget.Super
-            && !rule.Target.SessionId.Equals("", StringComparison.Ordinal)) return "target=super 时不要再填 sessionId";
+        if (rule.Target.Kind != MailTarget.Session
+            && !rule.Target.SessionId.Equals("", StringComparison.Ordinal))
+            return "target 不是 session 时不要再填 sessionId";
         if (rule.MaxPerHour is < 0 or > 600) return "maxPerHour 必须在 0–600（0 = 不限）";
         return null;
     }

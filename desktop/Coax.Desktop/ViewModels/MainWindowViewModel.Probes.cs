@@ -166,11 +166,20 @@ public partial class MainWindowViewModel
                 .ToList()
             : [];
 
-    /// <summary>探针：按真实注册表执行一条命令（从后台线程调用，经 IUiDispatcher 封送回 UI）。</summary>
-    internal Task<CoaxCommandResult> ProbeSuperagentDoAsync(string name, System.Text.Json.Nodes.JsonObject? args = null) =>
+    /// <summary>
+    /// 探针：按真实注册表执行一条命令（从后台线程调用，经 IUiDispatcher 封送回 UI）。
+    /// 默认 <paramref name="requestApproval"/>=false：非交互断言直接拿门禁结果，不挂起等卡；
+    /// 审批卡场景显式传 true，走生产的「弹卡 → 等裁决」链路。
+    /// </summary>
+    internal Task<CoaxCommandResult> ProbeSuperagentDoAsync(string name,
+        System.Text.Json.Nodes.JsonObject? args = null, bool requestApproval = false) =>
         _superRegistry is { } registry
-            ? registry.ExecuteAsync(name, args, approved: false)
+            ? registry.ExecuteAsync(name, args, approved: false, requestApproval: requestApproval)
             : Task.FromResult(CoaxCommandResult.Failure("SUPERAGENT_DISABLED"));
+
+    /// <summary>探针：收口仍未决的命令审批卡（取证失败时不让待决调用挂在 10 分钟截止时间上）。</summary>
+    internal void ProbeSuperagentCancelApprovals() =>
+        CancelPendingCommandApprovals("Cancelled — command not executed");
 
     /// <summary>探针：Super 运行时与压缩读数（SA10）。</summary>
     internal SessionRuntime? ProbeSuperagentRuntime => _superSession?.Runtime;
@@ -188,11 +197,6 @@ public partial class MainWindowViewModel
         _superSession?.ProbeUsageSnapshot ?? default;
 
     internal int ProbeSuperagentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
-
-    internal Task<SuperagentOutcome> ProbeSuperagentCompactAsync(CancellationToken ct = default) =>
-        _superSession is { } session
-            ? session.CompactContextAsync(ct)
-            : Task.FromResult(SuperagentOutcome.Fail("SUPERAGENT_DISABLED", "Super agent 未启用"));
 
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();

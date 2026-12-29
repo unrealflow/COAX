@@ -390,6 +390,113 @@ public partial class MainWindow
                         await Dispatcher.UIThread.InvokeAsync(() => AutomationService.DeleteJob(probeAutomationId, probeWs));
                 }
 
+                // ───────── SA2e：命令审批闭环（需授权 → 会话流卡片 → 批准执行 / 拒绝不执行） ─────────
+                // 走生产注册表 + 真实 PermissionCardRow：门禁不再直接返回 PERMISSION_REQUIRED，
+                // 而是挂起、在 Super 会话流里出卡，等用户裁决后同一次调用继续或终止。
+                async Task<PermissionCardRow?> WaitCommandCardAsync(string command, int timeoutMs)
+                {
+                    for (var waited = 0; waited < timeoutMs; waited += 100)
+                    {
+                        var card = await Dispatcher.UIThread.InvokeAsync(() =>
+                            vm.ChatSurface?.Rows.OfType<PermissionCardRow>()
+                                .FirstOrDefault(r => !r.IsResolved && r.Title == command));
+                        if (card is not null) return card;
+                        await Task.Delay(100);
+                    }
+                    return null;
+                }
+
+                async Task<CoaxCommandResult?> AwaitCallAsync(Task<CoaxCommandResult> call)
+                {
+                    try { return await call.WaitAsync(TimeSpan.FromSeconds(15)); }
+                    catch (TimeoutException) { return null; }
+                }
+
+                // 批准：todo.create 带命令检查项 → 卡片 → 点 Approve → TODO 真的落盘。
+                var approvalCall = Task.Run(() => vm.ProbeSuperagentDoAsync("todo.create",
+                    new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["workspace"] = probeWs,
+                        ["title"] = "探针审批 TODO",
+                        ["checksJson"] = """[{"kind":"command","command":"exit 0"}]""",
+                    }, requestApproval: true));
+                var approveCard = await WaitCommandCardAsync("todo.create", 8000);
+                var approveOk = false;
+                var approveDetail = "card=missing";
+                if (approveCard is not null)
+                {
+                    var summary = approveCard.PathText ?? "";
+                    var approveReason = approveCard.Description.Contains("argument_requires_approval");
+                    var destructiveBadge = approveCard.IsDestructive;
+                    await ShotAsync(dir, "90a-command-approval-pending");
+                    await Dispatcher.UIThread.InvokeAsync(() => approveCard.ChooseCommand.Execute(
+                        approveCard.Options.First(o => o.OptionId == "approve")));
+                    var approved = await AwaitCallAsync(approvalCall);
+                    var createdTodos = await Dispatcher.UIThread.InvokeAsync(() =>
+                        vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Load().Items
+                            .Where(i => i.Title == "探针审批 TODO").ToList() ?? []);
+                    approveOk = approved is { Ok: true } && createdTodos.Count == 1 && approveReason &&
+                                summary.Contains("checksJson") && !destructiveBadge;
+                    approveDetail = $"result={approved?.Ok}/" +
+                                    $"{approved?.Permission ?? approved?.Error ?? (approved?.Ok == true ? "ok" : "none")} " +
+                                    $"stored={createdTodos.Count} reason={approveReason} destructive={destructiveBadge} " +
+                                    $"args='{summary}'";
+                    foreach (var item in createdTodos)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                            vm.ProbeWorkspaceAt(probeWs)?.TodoStore.DeleteTodo(item.Id, out _));
+                    }
+                }
+                else
+                {
+                    // 卡没出现时不能把探针陷在 10 分钟的审批等待里：直接让待决调用随探针进程收工。
+                    await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentCancelApprovals());
+                }
+                Check("SA2e/approve", approveOk, approveDetail);
+
+                // 审计：批准后那次执行必须留下 approved=True 与耗时（运行日志通道可读）。
+                var auditLine = await Dispatcher.UIThread.InvokeAsync(() =>
+                    vm.Inspector.Diagnostics.FirstOrDefault(r =>
+                        r.Text.Contains("name=todo.create", StringComparison.Ordinal) &&
+                        r.Text.Contains("decision=approved", StringComparison.Ordinal))?.Text ?? "");
+                Check("SA2e/audit",
+                    auditLine.Contains("approved=True", StringComparison.Ordinal) &&
+                    auditLine.Contains("ms=", StringComparison.Ordinal),
+                    $"line='{auditLine}'");
+
+                // 拒绝：todo.delete 是 destructive，卡片单独标出；点 Reject 后命令不执行并返回 PERMISSION_DENIED。
+                var rejectCall = Task.Run(() => vm.ProbeSuperagentDoAsync("todo.delete",
+                    new System.Text.Json.Nodes.JsonObject { ["workspace"] = probeWs, ["id"] = "probe-missing-id" },
+                    requestApproval: true));
+                var rejectCard = await WaitCommandCardAsync("todo.delete", 8000);
+                var rejectOk = false;
+                var rejectDetail = "card=missing";
+                if (rejectCard is not null)
+                {
+                    var badge = rejectCard.IsDestructive;
+                    await ShotAsync(dir, "90b-command-approval-destructive");
+                    await Dispatcher.UIThread.InvokeAsync(() => rejectCard.ChooseCommand.Execute(
+                        rejectCard.Options.First(o => o.OptionId == "reject")));
+                    var rejected = await AwaitCallAsync(rejectCall);
+                    rejectOk = rejected is { Ok: false, Permission: "PERMISSION_DENIED" } && badge &&
+                               rejectCard.IsResolved;
+                    rejectDetail = $"result={rejected?.Ok}/" +
+                                   $"{rejected?.Permission ?? rejected?.Error ?? (rejected?.Ok == true ? "ok" : "none")} " +
+                                   $"destructive={badge} resolved={rejectCard.IsResolved}";
+                }
+                else
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentCancelApprovals());
+                }
+                Check("SA2e/reject", rejectOk, rejectDetail);
+
+                var denyLine = await Dispatcher.UIThread.InvokeAsync(() =>
+                    vm.Inspector.Diagnostics.FirstOrDefault(r =>
+                        r.Text.Contains("name=todo.delete", StringComparison.Ordinal) &&
+                        r.Text.Contains("decision=denied", StringComparison.Ordinal))?.Text ?? "");
+                Check("SA2e/audit-deny", denyLine.Contains("denied=true", StringComparison.Ordinal),
+                    $"line='{denyLine}'");
+
             // ───────── SA3：草稿不串 ─────────
             await Dispatcher.UIThread.InvokeAsync(() => vm.InputText = "super-draft");
             await Task.Delay(120);
@@ -588,13 +695,97 @@ public partial class MainWindow
                     surface.Rows.OfType<UserRow>().Any(u => u.Text == "probe-compact-seed"), 20000);
             }
             var turns = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentTurnCount);
-            var compactOutcome = await vm.ProbeSuperagentCompactAsync();
+            // 走输入栏真实的斜杠链路：面板选中 /compact → 会话执行与 context.compact 同一条 CompactAsync(manual: true)。
+            // 自动继续链可能刚起一轮：先等回合槽连续空闲；被 SESSION_BUSY 拒绝时按用户口径重试。
+            var slashCompact = (Hits: 0, First: "", Commit: false, TextAfter: "", Super: false);
+            var compactNotice = false;
+            for (var attempt = 0; attempt < 2 && !compactNotice; attempt++)
+            {
+                await SuperagentProbeWaitAsync(() => _vm?.ChatSurface is { Busy: false }, 15000);
+                await Task.Delay(250);
+                slashCompact = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    // 上次被 SESSION_BUSY 拒绝时输入框保留原文：先清空才会重新展开面板。
+                    vm.InputText = "";
+                    vm.InputText = "/compact";
+                    var hits = vm.SlashHits.Count;
+                    var first = vm.SlashHits.FirstOrDefault()?.DisplayName ?? "";
+                    var super = vm.ChatSurface?.IsSuperagent == true;
+                    var commit = vm.CommitSlashSelection();
+                    return (Hits: hits, First: first, Commit: commit, TextAfter: vm.InputText, Super: super);
+                });
+                if (!slashCompact.Commit) continue;
+                await SuperagentProbeWaitAsync(() =>
+                {
+                    var rows = _vm?.ProbeSuperagentRuntime?.Rows;
+                    return rows is not null && rows.OfType<SystemRow>().Any(row =>
+                        row.Text.StartsWith("Context compacted", StringComparison.Ordinal)
+                        || row.Text.StartsWith("/compact did not run", StringComparison.Ordinal));
+                }, 8000);
+                compactNotice = await Dispatcher.UIThread.InvokeAsync(() =>
+                    _vm?.ProbeSuperagentRuntime?.Rows.OfType<SystemRow>()
+                        .Any(row => row.Text.StartsWith("Context compacted", StringComparison.Ordinal)) == true);
+            }
             var card = await SuperagentProbeWaitAsync(() =>
                 _vm?.ProbeSuperagentRuntime?.Rows.OfType<CompactionRow>().Any(row => !row.Pending) == true, 15000);
             // 落盘在后台线程：压缩卡先可见，摘要稍后写入；给 5 s 等文件真的落地。
             var stored = await SuperagentProbeWaitAsync(() => _vm?.ProbeSuperagentStoredCompactions > 0, 5000);
-            Check("SA10/compaction", turns >= 3 && compactOutcome.Error is null && card && stored,
-                $"turns={turns} error='{compactOutcome.Error}' card={card} stored={stored}");
+            Check("SA10/compaction",
+                turns >= 3 && slashCompact.Hits >= 1 && slashCompact.First == "/compact"
+                && slashCompact.Commit && slashCompact.Super && card && stored && compactNotice,
+                $"turns={turns} hits={slashCompact.Hits} first='{slashCompact.First}' " +
+                $"commit={slashCompact.Commit} textAfter='{slashCompact.TextAfter}' super={slashCompact.Super} " +
+                $"card={card} stored={stored} notice={compactNotice}");
+
+            // ───────── SA11：Super 输入栏自带斜杠命令（ACP 同一套面板，命令由本会发布并执行）─────────
+            // 判据：面板列全 5 条命令、`/c` 模糊匹配到 /compact；/help 走真实的选中执行链路，
+            // 结果落会话流且命令原文不成为用户消息；/stop 无在途回合时给出可读原因。
+            var slashCommands = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = "/";
+                return vm.SlashHits.Select(hit => hit.DisplayName).ToList();
+            });
+            Check("SA11/command-set",
+                slashCommands.SequenceEqual(["/compact", "/new", "/history", "/stop", "/help"]),
+                string.Join(",", slashCommands));
+            var filteredSlash = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = "/c";
+                return vm.SlashHits.Select(hit => hit.DisplayName).ToList();
+            });
+            Check("SA11/filter", filteredSlash.FirstOrDefault() == "/compact",
+                string.Join(",", filteredSlash));
+
+            var rowsBeforeHelp = await Dispatcher.UIThread.InvokeAsync(() =>
+                _vm?.ProbeSuperagentRuntime?.Rows.Count ?? 0);
+            var helpCommit = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = "/help";
+                return vm.CommitSlashSelection();
+            });
+            var helpRow = await SuperagentProbeWaitAsync(() =>
+                _vm?.ProbeSuperagentRuntime?.Rows.OfType<SystemRow>()
+                    .Any(row => row.Text.Contains("Super agent commands", StringComparison.Ordinal)) == true, 5000);
+            await Task.Delay(150);
+            var helpInput = await Dispatcher.UIThread.InvokeAsync(() => vm.InputText);
+            var helpEcho = await Dispatcher.UIThread.InvokeAsync(() =>
+                _vm?.ProbeSuperagentRuntime?.Rows.OfType<UserRow>()
+                    .Any(row => row.Text.Contains("/help", StringComparison.Ordinal)) == true);
+            Check("SA11/help", helpCommit && helpRow && helpInput.Length == 0 && !helpEcho,
+                $"commit={helpCommit} row={helpRow} input='{helpInput}' echoed={helpEcho} " +
+                $"rows={rowsBeforeHelp}->{_vm?.ProbeSuperagentRuntime?.Rows.Count}");
+
+            var stopCommit = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = "/stop";
+                return vm.CommitSlashSelection();
+            });
+            var stopRow = await SuperagentProbeWaitAsync(() =>
+                _vm?.ProbeSuperagentRuntime?.Rows.OfType<SystemRow>()
+                    .Any(row => row.Text.Contains("/stop did not run", StringComparison.Ordinal)) == true, 5000);
+            Check("SA11/stop-idle", stopCommit && stopRow,
+                $"commit={stopCommit} row={stopRow}");
+
             await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSessionTabCommand.Execute(tab));
             await SuperagentProbeWaitAsync(() => _vm?.IsSuperSurface == false, 8000);
 

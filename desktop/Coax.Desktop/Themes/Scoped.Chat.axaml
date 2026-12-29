@@ -486,6 +486,20 @@
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <Style Selector="Border.cardBadge">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Padding" Value="6,0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.cardBadge.destructive">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxErrBg22}" />
+  </Style>
+  <Style Selector="Border.cardBadge TextBlock.cardBadgeText">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
+  </Style>
   <Style Selector="TextBlock.cardDesc">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />

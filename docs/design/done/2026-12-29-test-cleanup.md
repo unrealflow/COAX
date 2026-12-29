@@ -56,6 +56,7 @@
 - 被删的 `Markdown_RenderPhase_InvalidateMeasure_IsDeferredUntilAfterRender` 无等价运行期断言：该约束需要真实渲染上下文才能观测，代码内的条件分支与注释自证；已在 todo_note 登记补集成测试的建议。
 - server 清理前总数是推定值（未在改动前单独跑 server 全量），删 / 增用例数已按 `[Fact]` 逐一核对。
 - 桌面「清理后」耗时是本机独跑（`--no-build`）读数；并跑 server 时为 2 m 42 s，差异来自 CPU 竞争。
+- `docs/design/README.md` 的索引行（§1 计数、§3 表首行）已写进工作树，但该文件同时携带并发文档批次（邮箱浏览、邮件服务打包、Super 斜杠命令等）的未提交行，本轮不单独提交该文件，随该批次一起入库。
 
 ## 6. 证据
 

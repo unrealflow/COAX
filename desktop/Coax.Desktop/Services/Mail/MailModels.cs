@@ -168,11 +168,15 @@ public sealed record MailMatch(
     }
 }
 
-/// <summary>命中规则后的执行目标：<c>super</c> = Super 会话回合；<c>session</c> = 指定工作区的会话。</summary>
+/// <summary>
+/// 命中规则后的执行目标：<c>super</c> = Super 会话回合；<c>session</c> = 指定工作区的活动会话；
+/// <c>todo</c> = 指定工作区的 TODO 队列（由自动驾驶起独立会话）。
+/// </summary>
 public sealed record MailTarget(string Kind, string Workspace, string SessionId)
 {
     public const string Super = "super";
     public const string Session = "session";
+    public const string Todo = "todo";
 
     public static MailTarget Parse(JsonNode? node)
     {
@@ -180,7 +184,7 @@ public sealed record MailTarget(string Kind, string Workspace, string SessionId)
         {
             var kind = (MailAccount.Str(o, "kind") ?? "").Trim().ToLowerInvariant();
             return new MailTarget(
-                kind == Session ? Session : Super,
+                kind == Session ? Session : kind == Todo ? Todo : Super,
                 MailAccount.Str(o, "workspace") ?? "",
                 MailAccount.Str(o, "sessionId") ?? "");
         }

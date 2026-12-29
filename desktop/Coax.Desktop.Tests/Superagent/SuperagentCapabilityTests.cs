@@ -232,6 +232,61 @@ public sealed class SuperagentCapabilityTests : IDisposable
         Assert.Equal(TodoStatus.Pending, store.Get(item.Id)!.Status);
     }
 
+    [Fact]
+    public async Task TodoComplete_Verifies_Submitted_Evidence_For_A_Review_Item()
+    {
+        var store = new TodoStore(_root);
+        Assert.True(store.AddTodo("执行会话已交申请", "正文", null, null, 1, TodoOrigin.Manual,
+            out var item, out var error), error);
+        Assert.NotNull(store.Claim(item!.Id, out _));
+        File.WriteAllText(Path.Combine(_root, "review.txt"), "ok");
+        Assert.True(store.RequestReview(item.Id,
+        [
+            new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "review.txt" },
+        ], null, "执行会话申请", weakEvidence: false));
+        Assert.Equal(TodoStatus.Review, store.Get(item.Id)!.Status);
+
+        var outcome = await SuperagentTodoDetail.CompleteAsync(store, _root, item.Id, "Super 确认",
+            () => TodoSettings.Default, null, CancellationToken.None);
+
+        Assert.Null(outcome.Error);
+        Assert.Equal("done", outcome.Data!["status"]!.GetValue<string>());
+        Assert.Equal("superagent", outcome.Data!["verifiedBy"]!.GetValue<string>());
+        var done = store.Get(item.Id)!;
+        Assert.Equal(TodoStatus.Done, done.Status);
+        Assert.Equal(TodoReviewState.Approved, done.Review!.State);
+        Assert.Equal("superagent", done.Review.DecidedBy);
+        Assert.NotNull(done.Review.DecidedAt);
+        Assert.Contains("review.txt", done.Review.Note ?? "");
+        Assert.Single(done.Evidence);
+        Assert.Contains(store.RecentEventsFor(item.Id, 40), record =>
+            record.Kind == "todo.completed" && record.Actor == "superagent");
+    }
+
+    [Fact]
+    public async Task TodoComplete_Rejects_Review_Item_When_Evidence_Is_Gone()
+    {
+        var store = new TodoStore(_root);
+        Assert.True(store.AddTodo("证据会消失", "正文", null, null, 1, TodoOrigin.Manual,
+            out var item, out var error), error);
+        Assert.NotNull(store.Claim(item!.Id, out _));
+        var path = Path.Combine(_root, "vanishing.txt");
+        File.WriteAllText(path, "ok");
+        Assert.True(store.RequestReview(item.Id,
+            [new TodoEvidence { Kind = TodoEvidenceKind.File, Path = "vanishing.txt" }], null, null, false));
+        File.Delete(path);
+
+        var outcome = await SuperagentTodoDetail.CompleteAsync(store, _root, item.Id, null,
+            () => TodoSettings.Default, null, CancellationToken.None);
+
+        Assert.Equal("TODO_CHECK_FAILED", outcome.Error);
+        var after = store.Get(item.Id)!;
+        Assert.Equal(TodoStatus.Pending, after.Status);
+        Assert.Equal(TodoReviewState.Rejected, after.Review!.State);
+        Assert.Equal(1, after.VerificationFailures);
+        Assert.DoesNotContain(store.RecentEventsFor(item.Id, 40), record => record.Kind == "todo.completed");
+    }
+
     // ───────────────────────────── automation.get / edit ─────────────────────────────
 
     [Fact]

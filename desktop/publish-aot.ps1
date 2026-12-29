@@ -11,7 +11,8 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
     pwsh -File desktop\publish-aot.ps1 -SkipAcpHost             # 不发布 ACP 宿主（MCP 端点随之不可用）
 
 产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
-+ Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.SuperAgent.exe（AOT 模型层子进程）。
++ Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.SuperAgent.exe（AOT 模型层子进程）
++ Coax.MailService.exe（邮箱服务，自包含单文件 IL：MailKit 未做 NativeAOT 校验）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功后把形态写进 artifacts\.publish-form-<Runtime>-aot.txt，run-aot.ps1 据此判断要不要重发。
 #>
@@ -236,6 +237,32 @@ foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
 }
 Remove-Item -LiteralPath $superOut -Recurse -Force
 Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
+
+# 邮箱服务（2026-12-29）：与 IL 包共用同一份自包含单文件（约 37 MiB）。MailKit 未做 NativeAOT
+# 校验，且桌面 Directory.Build.props 开了 AOT 分析器 + TreatWarningsAsErrors，AOT 发布会被 trim
+# 告警判失败；单文件自包含 IL 在 AOT 包目录里同样能直接运行，不依赖系统 .NET。
+$mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
+$mailOut = Join-Path $out 'mailservice'
+$mailArgs = @(
+    'publish', $mailProject,
+    '-c', $Configuration,
+    '-r', $Runtime,
+    '--self-contained', 'true',
+    '-p:PublishSingleFile=true',
+    '-p:EnableCompressionInSingleFile=true',
+    '-p:DebugType=none',
+    '-p:GenerateDocumentationFile=false',
+    '-o', $mailOut
+)
+dotnet @mailArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+$mailExe = Join-Path $mailOut 'Coax.MailService.exe'
+if (-not (Test-Path -LiteralPath $mailExe)) { Write-Output "MAILSERVICE-MISSING $mailExe"; exit 1 }
+& $mailExe --selftest --home (Join-Path $mailOut 'selftest-home')
+if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+Copy-Item -LiteralPath $mailExe -Destination (Join-Path $out 'Coax.MailService.exe') -Force
+Remove-Item -LiteralPath $mailOut -Recurse -Force
+Write-Output "MAILSERVICE-MERGE added=1"
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
