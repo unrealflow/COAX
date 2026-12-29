@@ -212,7 +212,9 @@ internal sealed class McpFunction : AIFunction
         _toolset = toolset;
         Name = name;
         Description = description;
-        _schema = JsonSerializer.SerializeToElement(schema);
+        // NativeAOT：schema 直接按 JSON 文本解析，走反射序列化会触发 IL2026/IL3050。
+        using var document = JsonDocument.Parse(schema.ToJsonString());
+        _schema = document.RootElement.Clone();
     }
 
     public override string Name { get; }
@@ -227,9 +229,29 @@ internal sealed class McpFunction : AIFunction
         var payload = new JsonObject();
         foreach (var (key, value) in arguments)
         {
-            if (value is null) continue;
-            payload[key] = JsonSerializer.SerializeToNode(value, value.GetType());
+            if (JsonBridge.ToNode(value) is { } node) payload[key] = node;
         }
         return await _toolset.CallAsync(Name, payload, cancellationToken).ConfigureAwait(false);
     }
+}
+
+/// <summary>NativeAOT 安全的参数转 JSON：模型侧参数只会是基元 / JsonElement / 字符串集合。</summary>
+internal static class JsonBridge
+{
+    public static JsonNode? ToNode(object? value) => value switch
+    {
+        null => null,
+        JsonNode node => node.DeepClone(),
+        JsonElement element => element.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            ? null
+            : JsonNode.Parse(element.GetRawText()),
+        string text => JsonValue.Create(text),
+        bool flag => JsonValue.Create(flag),
+        int number => JsonValue.Create(number),
+        long number => JsonValue.Create(number),
+        double number => JsonValue.Create(number),
+        decimal number => JsonValue.Create(number),
+        IEnumerable<string> items => new JsonArray(items.Select(item => (JsonNode?)JsonValue.Create(item)).ToArray()),
+        _ => JsonValue.Create(value.ToString()),
+    };
 }

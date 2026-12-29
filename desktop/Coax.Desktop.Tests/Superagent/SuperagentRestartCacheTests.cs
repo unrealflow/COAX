@@ -63,6 +63,11 @@ public sealed class SuperagentRestartCacheTests : IDisposable
             ExtraHeaders: new Dictionary<string, string>(StringComparer.Ordinal),
             Source: SuperagentModel.SourceGrok);
         var host = new FakeSuperagentToolHost(workspace);
+        var registry = new CoaxCommandRegistry(ui);
+        var tools = new SuperagentTools(host, registry);
+        // 工具面只经通用能力通道进入回合：测试一并走真实 MCP 服务端，否则请求没有工具定义
+        // （假 Provider 不会发 tool_use，回合只有一次调用，缓存前缀断言失去意义）。
+        await using var capability = SuperagentCapabilityServer.Start(registry, tools);
         var storeRoot = Path.Combine(_root, "store");
         var logs = new List<string>();
         void Collect(string line)
@@ -78,11 +83,12 @@ public sealed class SuperagentRestartCacheTests : IDisposable
                 IsSuperagent = true,
                 StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
             };
-            var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
-            return new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(storeRoot),
+            var session = new SuperagentSession(runtime, ui, host, tools, new SuperagentStore(storeRoot),
                 log: Collect,
                 catalog: () => [model],
                 transport: SuperagentLoopBridge.From((m, _) => new AnthropicMessagesChatClient(m, Collect)));
+            session.ApplyCapability(capability.Url, capability.Token);
+            return session;
         }
 
         var first = NewSession("super-a");

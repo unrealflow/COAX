@@ -374,6 +374,10 @@ public sealed class CoaxCommandRegistry
                         ["id"] = row.Id,
                         ["title"] = row.Title,
                         ["updatedAt"] = row.UpdatedAt.ToString("O"),
+                        // 运行时状态是 Super 判断「继续 / 新开」的依据，别名 list_recent_sessions 与命令面共用。
+                        ["busy"] = row.Busy,
+                        ["unread"] = row.Unread,
+                        ["status"] = row.Status,
                     });
                 }
                 return CoaxCommandResult.Success(new JsonObject { ["workspace"] = path, ["sessions"] = array });

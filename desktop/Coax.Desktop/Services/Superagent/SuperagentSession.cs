@@ -60,6 +60,8 @@ public sealed partial class SuperagentSession
     private string? _agentSessionJson;
     /// <summary>没有可复用的会话状态：下一轮整段播种（新对话 / 压缩后 / 换模型）。</summary>
     private bool _sessionNeedsSeed = true;
+    /// <summary>已经送进模型的环境快照；未变化时不再附带，避免每轮多出几十个未命中 token。</summary>
+    private string? _sentEnvironmentSnapshot;
     private SuperagentModel? _model;
     private string? _modelKey;
     private bool _missingCredentials;
@@ -166,9 +168,11 @@ public sealed partial class SuperagentSession
         _hostError = _hostMissing ? MissingHostText : null;
         _configured = credentials && !_hostMissing;
         _model = model;
-        _modelKey = null;
+        // 保留本次解析出的 Key：首轮发送时 EnsureModel 才不会把「构造时加载的会话状态」误判成换模型而丢弃。
+        _modelKey = model?.Key;
         _agentSessionJson = null;
         _sessionNeedsSeed = true;
+        _sentEnvironmentSnapshot = null;
     }
 
     /// <summary>能力通道坐标：窗口进入 Super 表面后注入；缺坐标时子进程会明确报「能力通道不可用」。</summary>
@@ -421,7 +425,11 @@ public sealed partial class SuperagentSession
                         return true;
                     }
                 }
-                var environment = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
+                var snapshot = await BuildEnvironmentSnapshotAsync().ConfigureAwait(true);
+                // 环境快照只在变化时附带：未变化时重复发送会让每轮多出几十个未命中 token。
+                var environment = string.Equals(snapshot, _sentEnvironmentSnapshot, StringComparison.Ordinal)
+                    ? null
+                    : snapshot;
                 // 回合边界：配合子进程的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
                 _headers.BeginTurn(_turns.Count + 1);
                 _log?.Invoke($"Super agent 回合开始：历史回合={_turns.Count}，session={_headers.Snapshot().SessionId}");
@@ -443,10 +451,12 @@ public sealed partial class SuperagentSession
                     CapabilityUrl: _capabilityUrl,
                     CapabilityToken: _capabilityToken);
                 requestSent = true;
+                _sentEnvironmentSnapshot = snapshot;
                 var payload = SuperagentTurnWire.EncodeRequest(request);
                 await foreach (var frame in TurnTransport("agent.turn", payload, ct).ConfigureAwait(false))
                 {
-                    if (ct.IsCancellationRequested) break;
+                    // 取消后仍要消费 turn.end：取消提示 / 会话状态 / 分段都在这一帧里。
+                    if (ct.IsCancellationRequested && (string?)frame["ev"] != "turn.end") break;
                     switch ((string?)frame["ev"])
                     {
                         case "delta":
@@ -706,6 +716,7 @@ public sealed partial class SuperagentSession
         _turnAnchors.Clear();
         _agentSessionJson = null;
         _sessionNeedsSeed = true;
+        _sentEnvironmentSnapshot = null;
         LastUserText = null;
         // 新对话要换上游会话身份；agent 身份保持不变。
         _headers.NewConversation();

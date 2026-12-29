@@ -252,7 +252,7 @@
                 <ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                   <SelectableTextBlock Text="{Binding MessageDetail.Body}" TextWrapping="Wrap"
-                                       FontSize="12.5" Foreground="{DynamicResource CoaxMutedBody}" />
+                                       FontSize="{DynamicResource CoaxFsChat}" Foreground="{DynamicResource CoaxMutedBody}" />
                 </ScrollViewer>
                 <TextBlock Classes="meta" Text="{Binding MessageDetail.TruncatedText}" TextWrapping="Wrap"
                            IsVisible="{Binding MessageDetail.HasTruncatedText}" />

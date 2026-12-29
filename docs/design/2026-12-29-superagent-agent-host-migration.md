@@ -72,8 +72,8 @@
 
 | 项 | 改造前 | 改造后 |
 |---|---|---|
-| `Services/Superagent/` 文件数 / 总字节 | 39 / 454,125 B | 41 / 456,605 B（新增能力通道 32,847 B、线上格式 15,3xx B；会话与工具各减约 19 KB / 23 KB） |
-| `SuperagentSession.cs` | 97,812 B / 2,021 行 | 78,497 B / 1,653 行 |
+| `Services/Superagent/` 文件数 / 总字节 | 39 / 454,125 B | 42 / 465,044 B（新增能力通道 32,929 B、线上格式、探针替身；会话与工具各减约 18 KB / 23 KB） |
+| `SuperagentSession.cs` | 97,812 B / 2,021 行 | 80,161 B / 1,677 行 |
 | `SuperagentTools.cs` | 62,394 B / 1,161 行 | 38,983 B / 780 行 |
 | 手写工具包装（`AIFunctionFactory.Create`） | 35 | 0 |
 | `ISuperagentToolHost` 成员 | 15 | 15（保留：每一条都是桌面状态；见 §1 表格。工具面不再经过它做逐工具包装） |
@@ -97,9 +97,25 @@
 | 把 `read_file` 的图片缩放搬进子进程 | 需要 SkiaSharp 原生库，顶 AOT 体积；文件工具留在桌面并回 MCP `image` 内容块，模型侧无差别。 |
 | 桌面保留「进程内循环」作为测试 / 探针专用路径 | 等于保留两套循环，等于目标 1 没达成。测试改为在同一进程里直接跑 `Coax.SuperAgent` 的 `AgentRuntime`（源码链接），仍是同一份实现。 |
 
-## 6. 未完成 / 后续
+## 6. 事实性证据（本轮命令输出）
 
-- `probe.ps1 shot superagent -Full` 需把探针的进程内假客户端换成 loopback 假 Anthropic 端点（真实子进程），本轮未完成。
-- `publish-aot.ps1 -MaxSizeMB 160` 需在本轮改动后重跑取证。
-- 桌面单测：`FullyQualifiedName~Superagent` 289 例中 281 通过，8 例待修（见提交说明）。
+- **AOT**：`pwsh -File desktop/publish-aot.ps1 -MaxSizeMB 160` → `SIZE 126.8 MiB  FILES 17  PDB 0  LIMIT 160 MiB`，`FORM aot`、`SUPERAGENT-MERGE`、`SUPERAGENT-SELFTEST RESULT: PASS pass=16 fail=0`。
+  子进程与桌面的 trim/AOT 分析器零告警；`Coax.Spike` 的 r3 重连场景此前用 `connection.GetType()` 反射私有成员，
+  ILC 报 `IL2075`，`#pragma warning disable IL2075` 只压得住 Roslyn、压不住 ILC。改为 `Coax.Spike` 友元 +
+  `typeof(GrokConnection)` 静态反射目标后消失（`#pragma` 已删除）。
+- **通用性实证**：`SuperagentCapabilityTests.Any_Module_Registers_A_Command_Once_And_The_Channel_Exposes_And_Runs_It`
+  只在注册表登记一条 `demo.ping`，随后 `tools/list` 的 `coax_do.name.enum` 自动含它，
+  `tools/call` 经 `ExecuteAsync` 跑通。工具清单每次按 `registry.Describe()` 重建，桌面侧没有第二处登记点。
+- **缓存/前缀回归**：三个缓存对照用例（重启恢复、压缩重播种、Grok Build 命中率对照）改为经真实 MCP 能力通道取工具，
+  覆盖「工具声明 → 循环调用 → 结果回流」整条链路。
+- **单测**：`Coax.Desktop.Tests` 1718/1718，`ChatACP.WorkerServer.Tests` 654/654。
+- **探针**：`probe.ps1 shot superagent -Full` → `total=34 pass=34 fail=0`（含新增 `SA2b/channel`：
+  `list=200 tools=21 coax_do=True call=200 ok=True`）；`shot automation-super -Full` → `total=7 pass=7 fail=0`。
+- **修复的重启前缀回归**：`RefreshModel()` 原来把 `_modelKey` 置 null，构造后首次 `SendAsync` 的 `EnsureModel()` 把
+  `LoadPersisted()` 刚读回的 agentSession 当成换模型清掉，改用 `Turns` 重播（丢失首轮环境快照，命中率 82.5%）。
+  改为保留本次解析出的 Key 后恢复首调 96% 以上。
+
+## 7. 未完成 / 后续
+
+- `probe.ps1 shot superagent -Full` 的替身档仍用脚本化事件流（`SuperagentProbeTurn`）投影桌面侧；真实子进程 + 假 Anthropic 端点的组合未接入探针。
 - 桌面把「第二个 MCP 端点」下发给子进程（用于把独立 MCP 服务的工具也纳入通用通道）尚未实现；当前通用性判据覆盖命令注册表与通用工具面两条来源。

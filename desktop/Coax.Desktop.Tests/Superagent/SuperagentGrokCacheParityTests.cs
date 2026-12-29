@@ -178,7 +178,10 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
             StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
         };
         var host = new FakeSuperagentToolHost(workspace);
-        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var registry = new CoaxCommandRegistry(ui);
+        var tools = new SuperagentTools(host, registry);
+        // 与生产同一条通用能力通道：工具清单来自 MCP 服务端，假 Provider 才会走 read_file 工具循环。
+        await using var capability = SuperagentCapabilityServer.Start(registry, tools);
         var store = new SuperagentStore(Path.Combine(_root, "super-store"));
         var model = new SuperagentModel(
             Key: providerBaseUrl + "/super|fake-model",
@@ -195,6 +198,7 @@ public sealed class SuperagentGrokCacheParityTests : IDisposable
         var session = new SuperagentSession(runtime, ui, host, tools, store,
             catalog: () => [model],
             transport: SuperagentLoopBridge.From((m, _) => new AnthropicMessagesChatClient(m)));
+        session.ApplyCapability(capability.Url, capability.Token);
 
         // 与 Grok 同一套预热提示；上下文养到同一量级后再开测量窗口。
         for (var i = 0; i < WarmupTurns; i++)

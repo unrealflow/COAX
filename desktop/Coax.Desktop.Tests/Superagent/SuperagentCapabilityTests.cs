@@ -500,6 +500,33 @@ public sealed class SuperagentCapabilityTests : IDisposable
     }
 
     [Fact]
+    public async Task Any_Module_Registers_A_Command_Once_And_The_Channel_Exposes_And_Runs_It()
+    {
+        // 通用性判据：新增能力只在提供方注册一次。这里模拟任意模块登记一条命令，
+        // Superagent 工具表与通道代码都不需要出现它（tools/list 每次按注册表重建）。
+        _registry.Register(
+            new CoaxCommandDescriptor("demo.ping", "演示命令：回 pong", "demo", [], false, false),
+            (_, _) => Task.FromResult(CoaxCommandResult.Success(new JsonObject { ["pong"] = true })));
+        await using var server = SuperagentCapabilityServer.Start(_registry, _tools);
+
+        var (listStatus, listBody) = await server.HandleForProbeAsync(server.Token,
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+        Assert.Equal(200, listStatus);
+        var tools = JsonNode.Parse(listBody!)!["result"]!["tools"]!.AsArray();
+        var coaxDo = tools.Single(tool => tool!["name"]!.GetValue<string>() == "coax_do")!;
+        var enumValues = coaxDo["inputSchema"]!["properties"]!["name"]!["enum"]!.AsArray()
+            .Select(node => node!.GetValue<string>()).ToList();
+        Assert.Contains("demo.ping", enumValues);
+
+        var (callStatus, callBody) = await server.HandleForProbeAsync(server.Token,
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"coax_do","arguments":{"name":"demo.ping","parameters":{}}}}""");
+        Assert.Equal(200, callStatus);
+        var result = JsonNode.Parse(callBody!)!["result"]!;
+        Assert.False(result["isError"]!.GetValue<bool>());
+        Assert.Contains("pong", result["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void ConfigRead_Only_Allows_The_Two_Config_Files_And_Redacts_Secrets()
     {
         var home = Path.Combine(_root, "chatacp-home");

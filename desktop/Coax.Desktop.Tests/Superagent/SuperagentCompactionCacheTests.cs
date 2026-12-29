@@ -66,7 +66,10 @@ public sealed class SuperagentCompactionCacheTests
             StandaloneByteBudget = Coax.Acp.SessionMemoryBudget.PerSessionReservedBytes,
         };
         var host = new FakeSuperagentToolHost(workspace);
-        var tools = new SuperagentTools(host, new CoaxCommandRegistry(ui));
+        var registry = new CoaxCommandRegistry(ui);
+        var tools = new SuperagentTools(host, registry);
+        // 工具定义经真实 MCP 能力通道进入回合；没有工具时假 Provider 不发 tool_use，压缩前后都统计不到请求。
+        await using var capability = SuperagentCapabilityServer.Start(registry, tools);
         var store = new SuperagentStore(Path.Combine(root, "store"));
         var model = new SuperagentModel(
             Key: provider.BaseUrl + "/super|compact-model",
@@ -83,6 +86,7 @@ public sealed class SuperagentCompactionCacheTests
         var session = new SuperagentSession(runtime, ui, host, tools, store,
             catalog: () => [model],
             transport: SuperagentLoopBridge.From((m, _) => new AnthropicMessagesChatClient(m)));
+        session.ApplyCapability(capability.Url, capability.Token);
         Assert.True(session.Available);
 
         provider.BeginMeasurement();

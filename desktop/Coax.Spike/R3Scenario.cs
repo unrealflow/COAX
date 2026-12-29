@@ -422,12 +422,11 @@ public static class R3Scenario
             ExtraEnv = new Dictionary<string, string> { ["GROK_SANDBOX"] = "off" },
             Log = logs.Add,
         });
-        var connection = typeof(GrokSession)
-            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(session)!;
-        var method = connection.GetType().GetMethod("DoReconnectLeaderAsync",
+        // GrokConnection 是 internal 类型（友元可见），typeof 让裁剪器静态保留反射目标成员。
+        var connection = session.Connection;
+        var method = typeof(GrokConnection).GetMethod("DoReconnectLeaderAsync",
             BindingFlags.Instance | BindingFlags.NonPublic);
-        var ctsField = connection.GetType().GetField("_reconnectCts",
+        var ctsField = typeof(GrokConnection).GetField("_reconnectCts",
             BindingFlags.Instance | BindingFlags.NonPublic);
         if (method is null || ctsField is null)
         {
@@ -460,12 +459,10 @@ public static class R3Scenario
     private static void LeaderSendGuardScenario(List<string> failures)
     {
         var session = new GrokSession(new GrokSessionOptions { Cwd = Path.GetTempPath() });
-        var connection = typeof(GrokSession)
-            .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(session)!;
-        var reconnectField = connection.GetType().GetField("_reconnectTask",
+        var connection = session.Connection;
+        var reconnectField = typeof(GrokConnection).GetField("_reconnectTask",
             BindingFlags.Instance | BindingFlags.NonPublic);
-        var lostField = connection.GetType().GetField("_leaderLost",
+        var lostField = typeof(GrokConnection).GetField("_leaderLost",
             BindingFlags.Instance | BindingFlags.NonPublic);
         if (reconnectField is null || lostField is null)
         {

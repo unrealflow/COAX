@@ -171,7 +171,7 @@ public sealed class SuperagentCapabilityServer : IAsyncDisposable
 
     /// <summary>探针入口：不走网络，直接验证请求分发与应答形态。</summary>
     internal Task<(int Status, string? Body)> HandleForProbeAsync(string token, string body) =>
-        HandleAsync("POST", Token, new Dictionary<string, string>
+        HandleAsync("POST", Path, new Dictionary<string, string>
         {
             ["Authorization"] = "Bearer " + token,
         }, body, CancellationToken.None);
@@ -194,7 +194,7 @@ public sealed class SuperagentCapabilityServer : IAsyncDisposable
             foreach (var item in batch)
             {
                 if (item is not JsonObject message) continue;
-                if (await DispatchAsync(message, ct).ConfigureAwait(false) is { } reply) results.Add(reply);
+                if (await DispatchAsync(message, ct).ConfigureAwait(false) is { } reply) results.Add((JsonNode)reply.DeepClone());
             }
             return (200, results.ToJsonString(Wire));
         }
@@ -379,7 +379,7 @@ public sealed class SuperagentCapabilityServer : IAsyncDisposable
                         ["description"] = "命令参数对象；未登记参数会被拒绝",
                     },
                 },
-                ["required"] = new JsonArray("name"),
+                ["required"] = new JsonArray { (JsonNode)JsonValue.Create("name")! },
             },
             async (args, ct) =>
             {
@@ -455,7 +455,7 @@ public sealed class SuperagentCapabilityServer : IAsyncDisposable
                     break;
             }
             properties[param.Name] = property;
-            if (param.Required) required.Add(param.Name);
+            if (param.Required) required.Add((JsonNode)JsonValue.Create(param.Name)!);
         }
         var schema = new JsonObject { ["type"] = "object", ["properties"] = properties };
         if (required.Count > 0) schema["required"] = required;

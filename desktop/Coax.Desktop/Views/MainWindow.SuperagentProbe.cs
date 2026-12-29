@@ -261,6 +261,10 @@ public partial class MainWindow
                 toolNames.Contains("memory_list") && toolNames.Contains("memory_get") &&
                 toolNames.Contains("memory_search"),
                 $"tools=[{string.Join(',', toolNames)}]");
+            // 通用通道实证：tools/list 与 tools/call 走同一份能力通道分发（Bearer + JSON-RPC），
+            // 工具声明由服务端给，桌面没有逐工具登记点。
+            var channel = await Dispatcher.UIThread.InvokeAsync(async () => await vm.ProbeSuperagentChannelAsync());
+            Check("SA2b/channel", channel.Ok, channel.Detail);
             Check("SA2b/commands",
                 commandNames.Contains("todo.create") && commandNames.Contains("automation.list") &&
                 commandNames.Contains("automation.create") && sessionParams.Contains("task") &&

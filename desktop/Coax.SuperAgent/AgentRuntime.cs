@@ -102,6 +102,13 @@ internal sealed class AgentRuntime
                 failure = "AGENT_UNAVAILABLE";
                 return;
             }
+            if (_session is null)
+                _session = await agent.CreateSessionAsync(ct).ConfigureAwait(false) as ChatClientAgentSession;
+            if (_session is null)
+            {
+                failure = "AGENT_SESSION_UNAVAILABLE";
+                return;
+            }
             await Emit("status", new JsonObject { ["text"] = "Running" }).ConfigureAwait(false);
             started = true;
 
@@ -540,9 +547,7 @@ internal sealed class AgentRuntime
         if (arguments is null) return node;
         foreach (var (name, value) in arguments)
         {
-            if (value is null) continue;
-            try { node[name] = JsonSerializer.SerializeToNode(value, value.GetType()); }
-            catch (Exception) { node[name] = value.ToString(); }
+            if (JsonBridge.ToNode(value) is { } converted) node[name] = converted;
         }
         return node;
     }

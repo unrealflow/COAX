@@ -154,6 +154,29 @@ public partial class MainWindowViewModel
             ? capability.BuildTools().Select(entry => entry.Name).Where(name => name.Length > 0).ToList()
 : [];
 
+    /// <summary>
+    /// 探针：走能力通道的 JSON-RPC 分发（Bearer 鉴权 → tools/list → tools/call），不触网。
+    /// 通用通道的核心契约在这里：工具由服务端声明，调用按名字分发到命令注册表。
+    /// </summary>
+    internal async Task<(bool Ok, string Detail)> ProbeSuperagentChannelAsync()
+    {
+        if (_superCapability is not { } capability) return (false, "capability=null");
+        var (listStatus, listBody) = await capability.HandleForProbeAsync(capability.Token,
+            """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""").ConfigureAwait(false);
+        var listTools = (JsonNode.Parse(listBody ?? "null") as JsonObject)?["result"]?["tools"] as JsonArray;
+        var hasCoaxDo = listTools?.Any(tool =>
+            string.Equals((string?)tool?["name"], "coax_do", StringComparison.Ordinal)) == true;
+        var (callStatus, callBody) = await capability.HandleForProbeAsync(capability.Token,
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"coax_capabilities","arguments":{}}}""")
+            .ConfigureAwait(false);
+        var result = (JsonNode.Parse(callBody ?? "null") as JsonObject)?["result"] as JsonObject;
+        var output = JsonNode.Parse((string?)result?["content"]?[0]?["text"] ?? "null") as JsonObject;
+        var callOk = result?["isError"] is JsonValue flag && !flag.GetValue<bool>() &&
+                     output?["ok"] is JsonValue ok && ok.GetValue<bool>();
+        return (listStatus == 200 && hasCoaxDo && callStatus == 200 && callOk,
+            $"list={listStatus} tools={listTools?.Count ?? 0} coax_do={hasCoaxDo} call={callStatus} ok={callOk}");
+    }
+
     /// <summary>探针：Super 会话登记的命令面（名称 + 参数名），用于核对 session.create 的 task 参数。</summary>
     internal IReadOnlyList<(string Name, IReadOnlyList<string> Params)> ProbeSuperagentCommands =>
         _superRegistry is { } registry

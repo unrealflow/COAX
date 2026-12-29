@@ -19,25 +19,61 @@ internal static class SuperagentToolsTestSurface
     };
 
     public static Task<string> CreateSessionAsync(this SuperagentTools tools, string workspace, string task,
-        string? todoId = null) =>
-        Render(SuperagentTools.CreateSessionCoreAsync(tools.HostForTests, workspace, task, todoId));
+        string? todoId = null, CancellationToken ct = default) =>
+        Command(tools, "session.create", new JsonObject
+        {
+            ["workspace"] = workspace,
+            ["task"] = task,
+            ["todoId"] = todoId,
+        }, ct);
 
     public static Task<string> CreateTodoAsync(this SuperagentTools tools, string workspace, string? title = null,
         string? body = null, string? acceptance = null, string? checksJson = null, int? order = null) =>
-        Render(SuperagentTools.CreateTodoCoreAsync(tools.HostForTests, workspace, title, body, acceptance, checksJson, order));
+        Command(tools, "todo.create", new JsonObject
+        {
+            ["workspace"] = workspace,
+            ["title"] = title,
+            ["body"] = body,
+            ["acceptance"] = acceptance,
+            ["checksJson"] = checksJson,
+            ["order"] = order,
+        }, CancellationToken.None);
 
     public static Task<string> CreateAutomationAsync(this SuperagentTools tools, string workspace, string name,
         string prompt, string scheduleKind, string? cron = null, bool enabled = true,
         IReadOnlyList<string>? channels = null, string? action = null, string? targetJobId = null,
         bool? targetEnabled = null, string? script = null, string? task = null, string? input = null,
-        string? precheck = null) =>
-        Render(SuperagentTools.CreateAutomationCoreAsync(tools.HostForTests, workspace, name, prompt, scheduleKind,
-            cron, enabled, channels, action, targetJobId, targetEnabled,
-            new SuperagentAutomationFields(script, task, input, precheck, null, null, null, null, null)));
+        string? precheck = null)
+    {
+        var args = new JsonObject
+        {
+            ["workspace"] = workspace,
+            ["name"] = name,
+            ["prompt"] = prompt,
+            ["scheduleKind"] = scheduleKind,
+            ["cron"] = cron,
+            ["enabled"] = enabled,
+            ["action"] = action,
+            ["targetJobId"] = targetJobId,
+            ["targetEnabled"] = targetEnabled,
+            ["script"] = script,
+            ["task"] = task,
+            ["input"] = input,
+            ["precheck"] = precheck,
+        };
+        if (channels is not null)
+            args["channels"] = new JsonArray(channels.Select(channel => (JsonNode)JsonValue.Create(channel)!).ToArray());
+        return Command(tools, "automation.create", args, CancellationToken.None);
+    }
 
     public static Task<string> ListAutomationsAsync(this SuperagentTools tools, string? workspace = null,
         bool? enabled = null, int limit = SuperagentTools.DefaultAutomationLimit) =>
-        Render(SuperagentTools.ListAutomationsCoreAsync(tools.HostForTests, workspace, enabled, limit));
+        Command(tools, "automation.list", new JsonObject
+        {
+            ["workspace"] = workspace,
+            ["enabled"] = enabled,
+            ["limit"] = limit,
+        }, CancellationToken.None);
 
     public static Task<string> ListWorkspacesAsync(this SuperagentTools tools, CancellationToken ct = default) =>
         Command(tools, "workspace.list", new JsonObject(), ct);
@@ -114,14 +150,6 @@ internal static class SuperagentToolsTestSurface
         var result = await registry.ExecuteAsync(name, args, approved: false, ct, autoContinue: autoTurn)
             .ConfigureAwait(false);
         return result.ToJson().ToJsonString(Json);
-    }
-
-    private static Task<string> Render(Task<SuperagentOutcome> pending) => RenderAsync(pending);
-
-    private static async Task<string> RenderAsync(Task<SuperagentOutcome> pending)
-    {
-        var outcome = await pending.ConfigureAwait(false);
-        return Render(outcome);
     }
 
     private static string Render(SuperagentOutcome outcome)
