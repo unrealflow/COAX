@@ -15,6 +15,7 @@ using Avalonia.VisualTree;
 using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Mail;
+using Coax.Desktop.Services.Notifications;
 using Coax.Desktop.ViewModels;
 
 namespace Coax.Desktop.Views;
@@ -383,6 +384,55 @@ public partial class MainWindow
             }
         }
 
+        // ── MP13：通知渠道页（行列表容器 + 启停胶囊 + 行尾 ⋯） ──
+        var channelsPath = FeishuChannelStore.FilePath;
+        var hadChannels = File.Exists(channelsPath);
+        var backupChannels = hadChannels ? File.ReadAllText(channelsPath) : null;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(channelsPath)!);
+            File.WriteAllText(channelsPath, """
+                // probe fixture
+                {
+                  "channels": [
+                    { "name": "probe-ops", "webhook": "https://example.com/hook/ops", "enabled": true },
+                    { "name": "probe-lark", "domain": "lark", "chatId": "oc_probe", "appId": "cli_probe", "appSecret": "probe-secret", "enabled": false }
+                  ]
+                }
+                """);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleChannelsPageCommand.Execute(null));
+            await Task.Delay(600);
+            var channels = await MeasureMainPanelAsync();
+            var channelRows = await Dispatcher.UIThread.InvokeAsync(() =>
+                this.GetVisualDescendants().OfType<Border>()
+                    .Count(b => b.IsEffectivelyVisible &&
+                                (AutomationProperties.GetAutomationId(b) ?? "").StartsWith("channel:", StringComparison.Ordinal)));
+            var channelCount = await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.NotificationChannelsPage is { } page ? page.Channels.Count : -1);
+            Check("MP13/channels",
+                vm.CurrentMainPanel == MainPanel.Channels && channels.ChannelsVisible && channels.DetailsWidth == 0 &&
+                !channels.DetailsVisible && channels.VisibleMainPanels == 1 &&
+                channelRows == 2 && channelCount == 2,
+                $"panel={vm.CurrentMainPanel} rows={channelRows} model={channelCount} " + channels.Describe());
+            await ShotAsync(dir, "90-mainpanel-channels");
+            await DumpTreeAsync(dir, "90-mainpanel-channels");
+            Save();
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleChannelsPageCommand.Execute(null));
+            await Task.Delay(300);
+            try
+            {
+                if (hadChannels) File.WriteAllText(channelsPath, backupChannels!);
+                else if (File.Exists(channelsPath)) File.Delete(channelsPath);
+            }
+            catch (Exception ex)
+            {
+                Add($"[CLEANUP] channel fixtures restore failed {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
         // ── MP10：TODO 页打开时切到另一个已知工作区：主面板保持、TODO 页重绑、仍可见 ──
         if (vm.CurrentMainPanel != MainPanel.Todo)
         {
@@ -463,15 +513,18 @@ public partial class MainWindow
         double DetailsWidth, double CenterWidth, double PageHostWidth,
         bool SplitterVisible, bool DetailsVisible,
         bool ConversationVisible, bool TodoVisible, bool AutomationVisible, bool MailVisible,
+        bool ChannelsVisible,
         int DetailsTabCount, int DetailsTab, double TitleStripHeight,
         int CaptionVisible, bool CaptionEnabled, bool CaptionHitTest, string CaptionIdOrder)
     {
-        public int VisibleMainPanels => (TodoVisible ? 1 : 0) + (AutomationVisible ? 1 : 0) + (MailVisible ? 1 : 0);
+        public int VisibleMainPanels => (TodoVisible ? 1 : 0) + (AutomationVisible ? 1 : 0) + (MailVisible ? 1 : 0) +
+                                        (ChannelsVisible ? 1 : 0);
 
         public string Describe() =>
             $"details={DetailsWidth:0.#} center={CenterWidth:0.#} page={PageHostWidth:0.#} " +
             $"splitter={SplitterVisible} detailsFrame={DetailsVisible} " +
-            $"conversation={ConversationVisible} todo={TodoVisible} automation={AutomationVisible} mail={MailVisible} " +
+            $"conversation={ConversationVisible} todo={TodoVisible} automation={AutomationVisible} " +
+            $"mail={MailVisible} channels={ChannelsVisible} " +
             $"tabs={DetailsTabCount} tab={DetailsTab} strip={TitleStripHeight:0.#} " +
             $"captions={CaptionVisible} enabled={CaptionEnabled} hit={CaptionHitTest}";
     }
@@ -492,7 +545,9 @@ public partial class MainWindow
                     ? automationHost
                     : this.FindControl<ContentControl>("MailPageHost") is { IsVisible: true } mailHost
                         ? mailHost
-                        : null;
+                        : this.FindControl<ContentControl>("NotificationChannelsPageHost") is { IsVisible: true } channelsHost
+                            ? channelsHost
+                            : null;
 
             // 标题条 = 页面上标记了窗口拖动区的 42px Border；没有页面时高度记为 0。
             var strip = this.GetVisualDescendants().OfType<Border>()
@@ -517,6 +572,7 @@ public partial class MainWindow
                 this.FindControl<ContentControl>("TodoPageHost")?.IsVisible == true,
                 this.FindControl<ContentControl>("AutomationPageHost")?.IsVisible == true,
                 this.FindControl<ContentControl>("MailPageHost")?.IsVisible == true,
+                this.FindControl<ContentControl>("NotificationChannelsPageHost")?.IsVisible == true,
                 _vm?.DetailsTabs.Count ?? 0,
                 _vm?.DetailsTab ?? -1,
                 strip,

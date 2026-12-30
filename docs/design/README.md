@@ -1,14 +1,14 @@
 # docs/design 索引
 
-> 最后整理：2026-12-29。目录按状态划分，166 篇文档：待实现 3 篇、已完成 142 篇、废弃 21 篇。
+> 最后整理：2026-12-30。目录按状态划分，168 篇文档：待实现 4 篇、已完成 143 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 3 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 142 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 143 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -16,13 +16,14 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构 P2、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（3）
+## 2. 待实现（4）
 
 | 文件 | 主题 | 备注 |
 |---|---|---|
 | `todo/2026-12-29-mail-service-mcp-todo.md` | 邮箱拆独立进程 `Coax.MailService`：MCP 服务端（stdio + Streamable HTTP，协议基线 2025-11-25 / 兼容 2025-06-18），桌面面板与 Super 工具桥经 MCP 接入，第三方 agent 按 token / scope 接入；面板现有功能全保留；凭据首版即 DPAPI 加密 | 只定契约与拆分，未落代码；`BACKLOG.md` §2.27 登记入口 |
 | `todo/2026-12-24-coax-five-dimension-audit-todo.md` | 五维审计（ChatACP 缺口 / 前端实践 / 冗余开销 / UX 缺陷 / 成熟度能力）：72 条原始发现 → 34 项动作（P0 4 / P1 19 / P2 11） | 只读代码审计，未 build / 未跑测试 / 未取真机；`BACKLOG.md` §2.21 登记入口 |
 | `todo/2026-12-24-user-visible-interaction-gaps-todo.md` | 用户可见交互缺口（动作走查）：33 项独立动作，但只排 3 条——SCM 缺「范围」（目录级 / 组头批量 / 多选）、冲突与普通修改同形（误暂存即宣布已解决）、>500 变更无过滤（第 501 个文件不存在） | 其余 30 条记在 §3 / §4 作参考、不排期；`BACKLOG.md` §2.22 登记入口 |
+| `todo/2026-12-30-superagent-codealta-migration-todo.md` | Super Agent 内核迁移 CodeAlta + .NET 11：全仓升级 TFM 并跑通 AOT；源码拷贝 `CodeAlta.Core/Agent/Agent.Anthropic/Catalog/Plugins.Abstractions/Plugin.Mcp`，剪枝为独立进程 `Coax.AgentHost`，依赖单一版本；删除旧 `Coax.SuperAgent` 与全部回退路径 | 只定范围与验收，未落代码；`BACKLOG.md` §2.29 登记入口 |
 
 新增 TODO 仍放 `todo/`，并在本索引与 `BACKLOG.md` 同步登记。
 
@@ -36,10 +37,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（142）
+## 3. 已完成（143）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-30-pages-zcode-parity.md` | 顶层四页（自动化 / TODO / 通知渠道 / 邮箱）样式与布局对标 ZCode 3.10.1 的自动化、插件、设置三页：24px 标题 + 计数徽标，内容列 `max-w-4xl` 落成 `PageColumn`（最大 896 居中，宽窗左右 32、窄窗 16）；3% 底圆角列表容器与 16/11 行（5% 分隔线、末行去掉）、36px 圆角行图标、13px 分组头（24/10）、两列 132px 任务卡（间距 16）、卡片式编辑器；页头动作收进图标钮与 `⋯` | 已完成（2026-12-30 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`probe.ps1 shot mainpanel -Full` 17/17（`png=10 err-bytes=0`，新增 `MP13/channels rows=2`）；截图像素采样核对内容列 896 居中、行分隔与容器底缘；1024/980 窄窗目视；临时 fixture 核对 TODO 行形态后已还原 `queue.json`；自动化卡片网格与行内编辑器展开态未目视 |
 | `done/2026-12-29-scm-sections-split-and-commit-diff.md` | 源代码管理三块区块改为稳定分界 + 可拖高度（含 Git Output，高度写进 `ScmLayout` 持久化）；点 Graph 提交打开同一条 Diff 覆盖层（左侧 = `git diff-tree` 的该提交变更文件，单文件 diff 点开才生成），删除「点提交 → `git show` 写 Git Output」旧支路 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`SourceControlSectionsTests` 9/9（新增高度往返 / clamp / 提交文件集映射 / merge 空集 / 旧输出支路移除断言；全量 1710 例仅 1 红来自他人未提交的 `MailPageView.axaml` 字号）；`probe.ps1 shot source-control -Full` 13/13（`scmRows.default [277,111,145]`、拖动写回 `vm=[217,171,145]`、`scmCommitDiff files=10==git expected`、`gitOutput=False`）；真实鼠标拖动未目视 |
 | `done/2026-12-29-test-cleanup.md` | 测试代码清理：删 `B3_8UiRefactorTests`（8 条源码文本断言，4 条已因合法实现改动而红）、重复的 Grep 边界用例、server 端重复的 `ToolOutputStoreTests`（4 条）；补 1 条覆写不新增落盘文件的断言 | 已完成（2026-12-29 归档）：`build.ps1 -Dev` 0 warning / 0 error；桌面 1714 → 1705 条、失败 6 → 1（剩余红为他人未提交的 `MailPageView.axaml` 字号字面量）；server 654/654 |
 | `done/2026-12-29-mail-browse-and-todo-target.md` | 邮箱页可查看邮件（账户选择 / 最近 30 封 / 正文与附件 / 翻页）；Mail 规则新增 `target=todo`，命中后按稳定 id 写入目标工作区 TODO 队列，由自动驾驶起独立会话 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`MailCoreTests` 23/23；`probe.ps1 shot mainpanel -Full` 16/16（`MP12/mail` browse[combo=True selected=probe todoTarget=True]）；真实邮箱服务直调 670 封、可读 GitHub 失败通知；未在真实桌面目视组合链路 |
@@ -61,6 +63,7 @@
 | `done/2026-12-28-session-tab-busy-stale.md` | 回合已结束但左栏会话行仍显示 Running：会话行状态在 `OnTurnCompleted`（持回合槽）时被快照；槽释放后的 `OnTurnBusyChanged` 补刷 `UpdateSessionTab`，按真实 Busy 重写行状态 | 已完成（2026-12-28 归档）：新增 `SessionTabBusyRefreshTests` 2 例；相关回归 43/43；`probe.ps1 shot ask-user -Full` 8/8（`askUser.tab.idle status=Idle`），截图 80c 左栏 Idle |
 | `done/2026-12-28-grok-ask-user-question-takeover.md` | Grok 原生 `ask_user_question` 接管：网关包裹 `_x.ai/ask_user_question` 与平铺 `x.ai/ask_user_question` 两种形态都解析，复用会话流提问卡（选项 label+描述、Custom/Other、多选、分页、提交/拒绝/取消三键），回 `AskUserQuestionExtResponse`（accepted answers / preview 标注 / 自由文本 Other+notes / plan Skip 的 skip_interview / cancelled）；10 min 超时（`COAX_ASK_TIMEOUT_MS` 可覆盖）卡片标 Timed out；未接线回 cancelled 而非软 ack 空对象 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `GrokAskUserQuestionTests` 8 例 + `AskUserQuestionTakeoverTests` 4 例 + 卡片 Cancel 例，ask 相关回归 47/47；`probe.ps1 shot ask-user -Full` 7/7（`ask_wrapped=accepted/UI`、`ask_flat=accepted/Core`、无 `missing field outcome`），截图 80a–80c；真实 grok 未触发原生提问 |
 | `done/2026-12-28-agent-injected-turn-running-state.md` | Agent 自注入回合（后台任务 auto-wake）不显示运行态、无法取消：注入块到达且回合槽空闲时替它占槽并记 `WakeTurnToken`，`IsBusy` / 停止键 / 左栏 Running 随之出现，`turn_completed`（update 与通知两条通道）释放并排空队列 | 已完成（2026-12-28 归档）：档案证据 `01a2bb61…/updates.jsonl` 542–543 行 `turn_completed` + `hideFromScrollback` 注入块；新增 `WakeTurnAdoptionTests` 4/4，受影响回归 70/70，`build.ps1 -Dev -Fast` 0 warning / 0 error；真实宿主未现场复现 auto-wake |
+| `done/2026-12-30-agent-turn-running-state-wake-hold.md` | Agent 在跑但 Coax 空闲、无法取消：wake 回合改为独立锁存，注入块与本端回合重叠也认领；终态按 prompt_id / 合成前缀匹配；锁存期间发送排队；15 分钟兜底 | 已完成（2026-12-30 归档）：档案 `01a2c4bf…` 541/542/564/565 行取证；`WakeTurnAdoptionTests` 9/9，`FullyQualifiedName~Session` 258/259（1 个并行 TODO 失败）、Hibernation+Transcript 97/97、Composer+StatusBar+SessionTab 26/26、Grok+Workbench 95/95；真实宿主未现场复现 |
 | `done/2026-12-28-superagent-image-and-path-preview.md` | Super agent 图片直读 + 输入框只读预览：composer 附件按 Anthropic `image` 块（base64）随 user 消息发送，用户气泡回显缩略图；图片字节落 `superagent\images\` 侧车、`session.json` schema v4 记引用，重启/换模型重播种按引用回读；粘贴仍插 `@路径`，任何 `@图片路径` 出只读缩略图 chip（点击灯箱），Super 与 Agent 输入框同口径 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 与 `-Probe` 均 0 warning / 0 error；Superagent + Composer + B1c 定向 290/290；`probe.ps1 shot superagent -Full` 23/23（SA4b：`previews=1 / stripVisible=True / clientImages=1`），截图 `90-super-path-preview.png`；真实多模态模型未调用 |
 | `done/2026-12-28-markdown-chatacp-parity.md` | Markdown 渲染对齐 ChatACP：`_` 不再当强调标记（`create_session` / `TODO_UNKNOWN_ID` 原样显示）、`*` 支持嵌套与三连强调、反斜杠转义与硬换行、GFM 表格 1+ 短横线分隔 + 左/中/右对齐、连续引用合并；行内代码改 textPreformat 暖色 + 12% 前景 chip + 等宽，链接默认无下划线、悬停加下划线，h2 加分隔线，列表标记留 6px 间隔 | 已完成（2026-12-28 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；新增 `MarkdownAlignmentParserTests` 9 条，`--filter FullyQualifiedName~Markdown` 74/74 通过；隐藏桌面 mock 截图对照 `%TEMP%\coax-md-review\final-agent-md.png`、`v4-blocks.png`、`v3-line1.png`；悬停下划线样式已编译、隐藏桌面无法注入鼠标未目视确认 |
 | `done/2026-12-25-diff-open-in-files.md` | Diff 覆盖层标题栏新增 **Open in Files**：收起 diff → 右栏 Files 页签 → 文件树展开选中该文件 → 查看器打开同一份文件；Write 工具卡片与源代码管理行两条入口共用同一命令；删除 / 重命名后的旧路径置灰并给 tooltip 原因，绕过置灰时 toast 提示且不静默 | 已完成（2026-12-25 归档）：新探针 `COAX_PROBE_DIFF_FILES=1`（`probe.ps1 shot diff-files`）6/6 绿，截图 72a–72e；`source-control` / `keys` 探针回归；`build.ps1 -Dev -Fast` 0 warning / 0 error |

@@ -71,7 +71,7 @@ if ($needsProbe -and (-not $OutDir) -and (-not $NoBuild)) {
     $OutDir = Join-Path $repo 'artifacts\probe\bin'
 }
 $isDev = $Dev.IsPresent -or $Configuration -eq 'Debug' -or $OutDir
-$tfm = 'net10.0'
+$tfm = 'net11.0'
 $pkgExe = Join-Path $repo 'artifacts\win-x64\Coax.Desktop.exe'
 $devExe = Join-Path $repo "desktop\Coax.Desktop\bin\$Configuration\$tfm\Coax.Desktop.exe"
 $shadowExe = if ($OutDir) { Join-Path ([IO.Path]::GetFullPath($OutDir)) 'Coax.Desktop.exe' } else { $null }

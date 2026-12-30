@@ -215,11 +215,24 @@ public partial class MainWindowViewModel
             return;
         }
 
-        // auto-wake 回合结束：Grok 自己注入的合成 prompt 由 AdoptWakeTurn 占过回合槽，
-        // 客户端没有 prompt 请求可以收尾，只能按这条 <c>turn_completed</c> 释放。
+        // wake 锁存活跃期间，任何回合帧都把兜底时限往后推（ChatACP `if (this.wakeTurnId) this.armWakeHold()`）。
+        if (runtime.WakeTurnId is { } wakeId && IsTurnFrame(update.Kind))
+        {
+            runtime.WakeTurnSeenTicks = Environment.TickCount64;
+            // 注入块本身没有 promptId：后续帧带着真实 id 时升级替身，终态才能按 prompt_id 对上。
+            if (wakeId.StartsWith("injected", StringComparison.Ordinal)
+                && PromptIdOf(update) is { Length: > 0 } realId)
+            {
+                runtime.WakeTurnId = realId;
+            }
+        }
+
+        // auto-wake 回合结束：Grok 自己注入的合成 prompt 由 AdoptWakeTurn 记为 wake 锁存，
+        // 客户端没有 prompt 请求可以收尾，只能按这条 <c>turn_completed</c> 的 prompt_id 释放。
         if (update.RawKind is GrokProtocol.NotificationKind.TurnCompleted)
         {
-            ReleaseWakeTurn(runtime, Json.StrOf(Json.Obj(update.Payload["update"]), "stop_reason"));
+            // GrokUpdate.Payload 是内层 update 本体（Parse 里 Payload = update）。
+            ReleaseWakeTurn(runtime, PromptIdOf(update.Payload), Json.StrOf(update.Payload, "stop_reason"));
         }
 
         // ChatACP maybeUpdateLiveUsage：回合中的实时值只认白名单节点的 params._meta.totalTokens，
@@ -348,7 +361,7 @@ public partial class MainWindowViewModel
         {
             case GrokProtocol.NotificationKind.TurnCompleted:
                 // 通知通道与 session/update 的 turn_completed 同义：wake 回合在这条通道上也能收尾。
-                if (state is not null) ReleaseWakeTurn(state, note.StopReason);
+                if (state is not null) ReleaseWakeTurn(state, note.PromptId, note.StopReason);
                 if (note.Usage?.TotalTokens is { } total)
                 {
                     if (state is not null) state.UsageText = $"{total:N0} tokens (this turn)";
@@ -897,12 +910,13 @@ public partial class MainWindowViewModel
 
     /// <summary>
     /// 本端 prompt 的实时回显（grok leader 在 advertise userMessageEcho 后逐条推送）：
-    /// 非回放、本回合在飞、且不带 hideFromScrollback 的 user 分片都是客户端自己已经画过的内容。
+    /// 非回放、本端回合槽在飞、且不带 hideFromScrollback 的 user 分片都是客户端自己已经画过的内容。
+    /// 只看回合槽：wake 锁存期间到达的 user 块属于 agent 自发回合，不能当作自己的回显丢掉。
     /// </summary>
     private static bool IsOwnPromptEcho(GrokUpdate update, SessionRuntime runtime)
     {
         if (IsTargetReplaying(runtime)) return false;
-        if (!runtime.Busy) return false;
+        if (!runtime.HasTurnSlot) return false;
         return HiddenFromScrollback(update) != true;
     }
 
@@ -916,43 +930,116 @@ public partial class MainWindowViewModel
                ?? Json.BoolOf(update.Meta, "hideFromScrollback");
     }
 
+    /// <summary>回合内会产生流式 / 工具 / 计划帧的更新类型（用于刷新 wake 锁存的静默时限）。</summary>
+    private static bool IsTurnFrame(GrokUpdateKind kind) => kind is
+        GrokUpdateKind.UserMessageChunk or GrokUpdateKind.AgentMessageChunk
+        or GrokUpdateKind.AgentThoughtChunk or GrokUpdateKind.ToolCall
+        or GrokUpdateKind.ToolCallUpdate or GrokUpdateKind.Plan;
+
+    /// <summary>合成 prompt 的 id 前缀（ChatACP <c>SYNTHETIC_PROMPT_PREFIXES</c>，实测 grok shell 同口径）。</summary>
+    private static readonly string[] SyntheticPromptPrefixes =
+    [
+        "task-completed-", "subagent-completed-", "workflow-completed-", "parent-agent-message-",
+        "parent-message-", "notifications-", "goal-summary-", "goal-classifier-nudge-",
+        "scheduler-fired-", "plan-resume-",
+    ];
+
+    private static bool IsSyntheticPromptId(string promptId) =>
+        SyntheticPromptPrefixes.Any(p => promptId.StartsWith(p, StringComparison.Ordinal));
+
+    /// <summary>回合终态的 prompt_id（<c>prompt_id</c> 与 <c>promptId</c> 两种写法都收）。</summary>
+    private static string? PromptIdOf(JsonObject? terminal) =>
+        Json.StrOf(terminal, "prompt_id") ?? Json.StrOf(terminal, "promptId");
+
+    /// <summary>用户块携带的 promptId：<c>GrokUpdate.Payload</c> 即内层 update，先读内层 <c>_meta</c>，再读外层。</summary>
+    private static string? PromptIdOf(GrokUpdate update) =>
+        Json.StrOf(Json.Obj(update.Payload["_meta"]), "promptId") ?? Json.StrOf(update.Meta, "promptId");
+
     /// <summary>
-    /// agent 自注入回合（<c>hideFromScrollback</c> 的合成 prompt，实测为后台任务完成后的 auto-wake）
-    /// 没有客户端 prompt 请求，因此不占回合槽：忙碌态、停止键与队列闸门都会落空。
-    /// 这里替它占用回合槽并记下 <see cref="SessionRuntime.WakeTurnToken"/>，
-    /// 等该回合的 <c>turn_completed</c> 由 <see cref="ReleaseWakeTurn"/> 释放。
-    /// 回放历史、已有回合在飞（客户端 prompt / 宿主回合 / 另一个 wake）时不重复占槽。
+    /// agent 自发回合（后台任务 auto-wake、其他订阅者的 prompt）的锁存（ChatACP <c>wakeTurnId</c> 口径）：
+    /// 客户端没有对应的 prompt 请求，因此不占回合槽，而是在沿用 <see cref="SessionRuntime.Busy"/> 的
+    /// 独立锁存上计入忙碌态；该回合的 <c>turn_completed</c> 按 promptId 由
+    /// <see cref="ReleaseWakeTurn"/> 释放。注入块在本端回合在飞时也照常认领。
     /// </summary>
     private void AdoptWakeTurn(GrokUpdate update, SessionRuntime runtime)
     {
-        if (runtime.Replaying || runtime.Busy) return;
-        if (!IsInjectedUserBlock(update)) return;
-        if (!runtime.TryBeginTurn(out var token)) return;
-        runtime.WakeTurnToken = token;
+        if (runtime.Replaying) return;
+        var id = PromptIdOf(update);
+        runtime.WakeTurnId = string.IsNullOrEmpty(id) ? "injected" + runtime.NextWakeTurnSeq() : id;
+        StartWakeHoldTimer(runtime);
         runtime.StatusPill = "Working";
         runtime.StatusText = "Working";
         runtime.StatusState = "running";
         if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
-        UpdateSessionTab(runtime);
+        OnTurnBusyChanged(runtime);
     }
 
     /// <summary>
-    /// Wake 回合收尾：按令牌释放占用的槽（期间被外部强制释放过时令牌失配，释放自动落空），
-    /// 把状态栏收回 Ready 并排空等待中的输入队列。非 wake 回合的 <c>turn_completed</c> 是无操作。
+    /// Wake 回合收尾：终态 prompt_id 与锁存一致（或为合成前缀 / 缺失）时清锁存；
+    /// 其他回合的 <c>turn_completed</c> 不触碰锁存。锁存清空且回合槽空闲后状态回 Ready 并排空队列。
     /// </summary>
-    private void ReleaseWakeTurn(SessionRuntime runtime, string? stopReason)
+    private void ReleaseWakeTurn(SessionRuntime runtime, string? promptId, string? stopReason)
     {
-        var token = runtime.WakeTurnToken;
-        if (token == 0) return;
-        runtime.WakeTurnToken = 0;
-        runtime.EndTurn(token);
-        runtime.StatusPill = "Ready";
-        runtime.StatusText = stopReason is { Length: > 0 } ? $"Turn finished ({stopReason})" : "Turn finished";
-        runtime.StatusState = "ready";
-        if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
-        UpdateSessionTab(runtime);
-        DrainQueueObserved(runtime);
+        var id = runtime.WakeTurnId;
+        if (id is null) return;
+        if (!string.IsNullOrEmpty(promptId) && promptId != id && !IsSyntheticPromptId(promptId)) return;
+        runtime.ClearWakeTurn();
+        DisarmWakeHold(runtime);
+        if (!runtime.Busy)
+        {
+            runtime.StatusPill = "Ready";
+            runtime.StatusText = stopReason is { Length: > 0 } ? $"Turn finished ({stopReason})" : "Turn finished";
+            runtime.StatusState = "ready";
+            if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
+        }
+        OnTurnBusyChanged(runtime);
+        if (!runtime.Busy) DrainQueueObserved(runtime);
     }
+
+    /// <summary>wake 锁存无帧更新的兜底时长：对齐 ChatACP 的 15 分钟 wake hold。</summary>
+    private const long WakeHoldIdleMs = 15 * 60 * 1000;
+
+    /// <summary>每个会话的 wake 兜底定时器：键与回调都只持弱引用，不延长已丢弃会话的生命。</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SessionRuntime, System.Threading.Timer>
+        _wakeHoldTimers = new();
+
+    private void StartWakeHoldTimer(SessionRuntime runtime)
+    {
+        DisarmWakeHold(runtime);
+        var weak = new WeakReference<SessionRuntime>(runtime);
+        var timer = new System.Threading.Timer(_ =>
+        {
+            if (!weak.TryGetTarget(out var target)) return;
+            try { Post(() => ExpireWakeHold(target)); }
+            catch (Exception) { /* 窗口已关闭 */ }
+        }, null, WakeHoldIdleMs, Timeout.Infinite);
+        _wakeHoldTimers.Add(runtime, timer);
+    }
+
+    private void DisarmWakeHold(SessionRuntime runtime)
+    {
+        if (!_wakeHoldTimers.TryGetValue(runtime, out var timer)) return;
+        _wakeHoldTimers.Remove(runtime);
+        timer.Dispose();
+    }
+
+    /// <summary>兜底：wake 回合长时间没有帧（终态丢失 / 连接中断）时释放锁存，避免停止键永久停在运行态。</summary>
+    private void ExpireWakeHold(SessionRuntime runtime)
+    {
+        DisarmWakeHold(runtime);
+        if (runtime.WakeTurnId is null) return;
+        // 期间有帧到达：重新计时。锁存本身已把 seen 推到最近一帧之后。
+        if (Environment.TickCount64 - runtime.WakeTurnSeenTicks < WakeHoldIdleMs)
+        {
+            StartWakeHoldTimer(runtime);
+            return;
+        }
+        AddLog($"[wake] {runtime.LocalId} 自回合长时间无更新，释放运行态", "agent");
+        ReleaseWakeTurn(runtime, promptId: null, stopReason: "hold-expired");
+    }
+
+    /// <summary>测试缝：直接跑一次 wake 兜底检查。</summary>
+    internal void ExpireWakeHoldForTest(SessionRuntime runtime) => ExpireWakeHold(runtime);
 
     private void UpsertTool(GrokUpdate update, bool isUpdate, SessionRuntime runtime)
     {

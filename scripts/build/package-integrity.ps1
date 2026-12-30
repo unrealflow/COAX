@@ -141,7 +141,7 @@ function Reset-CoaxDesktopRidCache {
     param(
         [string]$Repo,
         [string]$Configuration = 'Release',
-        [string]$Tfm = 'net10.0'
+        [string]$Tfm = 'net11.0'
     )
 
     $projectDir = Join-Path $Repo 'desktop\Coax.Desktop'

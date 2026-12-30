@@ -389,6 +389,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             {
                 _store.LoadAndMigrate();
                 migrated = true;
+                SettleReviewItems();
             }
             var delay = TimeSpan.FromSeconds(settings.TickSeconds);
             try
@@ -406,6 +407,37 @@ public sealed class TodoAutopilot : IAsyncDisposable
             try { await _clock.DelayAsync(delay, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
+    }
+
+    /// <summary>
+    /// 临时收口（2026-12-30）：Super 验证关闭时，把启动前已停在 Review 的条目按已提交证据直接落 Done。
+    /// 恢复 <see cref="RequireSuperVerification"/> 后不再执行，Review 条目继续等 Super。
+    /// </summary>
+    private void SettleReviewItems()
+    {
+        if (RequireSuperVerification) return;
+        var snapshot = _store.Load();
+        if (snapshot.LoadError is not null)
+        {
+            _host.Log("[todo] 待验证条目收口跳过：" + snapshot.LoadError, "todo");
+            return;
+        }
+        var pending = snapshot.Items.Where(i => i.Status == TodoStatus.Review).ToList();
+        if (pending.Count == 0) return;
+        var done = 0;
+        foreach (var item in pending)
+        {
+            if (!_store.Complete(item.Id, item.Evidence, item.Handoff, item.Review?.Summary, item.WeakEvidence,
+                    "autopilot", "Super verification disabled (temporary)"))
+            {
+                _host.Log($"[todo] {item.ShortId} 待验证条目收口失败（队列写入被拒）", "todo");
+                continue;
+            }
+            done++;
+        }
+        if (done == 0) return;
+        _host.Log($"[todo] {done} 个待验证条目直接落 Done（Super 验证已临时关闭）", "todo");
+        Raise();
     }
 
     private async Task TickAsync(TodoSettings settings, CancellationToken ct)
@@ -1277,9 +1309,12 @@ public sealed class TodoAutopilot : IAsyncDisposable
     {
         var total = settings.MaxTurnsPerTodo;
         var bridgeCredential = _host.BridgeCredential();
-        var completionHint = bridgeCredential is null
+        var completionHint = (bridgeCredential is null
             ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）提交完成申请；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
-            : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道；提交的是完成申请，由 Super agent 验证后才算完成";
+            : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道")
+            + (RequireSuperVerification
+                ? "；提交的是完成申请，由 Super agent 验证后才算完成"
+                : "；宿主复核通过即直接标记完成");
         if (!continuing)
         {
             var completeChannel = bridgeCredential is null
@@ -1335,11 +1370,15 @@ public sealed class TodoAutopilot : IAsyncDisposable
 1. 只做这一项，不要顺手改其它 TODO 的东西。
 2. 完成后调用 todo_complete 提交完成申请（id={item.Id}）。{completeChannel}
    {completeBody}
-   这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Super 验证」，只有 Super agent 确认后才算完成。
+   {(RequireSuperVerification
+       ? "这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Super 验证」，只有 Super agent 确认后才算完成。"
+       : "宿主会先复核证据，通过后本项直接标记 Done（当前已临时关闭 Super 验证）。")}
    evidence 要能被宿主复核：
    - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
    - 命令类：kind=command + command + expectExit，命令必须真的能跑通（宿主会重新执行一次）。
-   返回 "ok":true 表示完成申请已受理（状态为待验证）；返回 "ok":false 表示申请被驳回，按 message 修正后重新提交。
+   {(RequireSuperVerification
+       ? "返回 \"ok\":true 表示完成申请已受理（状态为待验证）"
+       : "返回 \"ok\":true 表示本项已标记完成")}；返回 "ok":false 表示申请被驳回，按 message 修正后重新提交。
    没有证据的申请会被驳回并计入一次校验失败；不要重复提交同一份证据。
 3. 做不了就调 todo_block（优先 MCP 工具；否则同一 TODO 上报通道，name=todo_block，arguments 含 id / reason / need），
    写清卡在哪、需要人做什么；不要硬试第 {Math.Max(0, total - item.Attempts)} 遍。
@@ -1365,7 +1404,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 【上一轮证据】{evidence}
 【上一轮交接】{item.Handoff ?? "（无）"}
 
-完成后调用 todo_complete 提交完成申请（id={item.Id}；{completionHint}），Super agent 验证后才算完成；做不了就 todo_block 并说明原因。
+完成后调用 todo_complete 提交完成申请（id={item.Id}；{completionHint}）；做不了就 todo_block 并说明原因。
 """;
         }
 
@@ -1484,9 +1523,17 @@ public sealed class TodoAutopilot : IAsyncDisposable
     }
 
     /// <summary>
+    /// 临时开关（2026-12-30）：false = 撤销「完成申请必须等 Super agent 验证」的门禁，
+    /// todo_complete 还原成 Super 验证引入前的完成路径，宿主复核通过直接落 Done。
+    /// 恢复门禁时改回 true，Review 验证链路保留。
+    /// </summary>
+    internal static readonly bool RequireSuperVerification = false;
+
+    /// <summary>
     /// todo_complete：执行会话在这里提交「完成申请」。宿主先执行检查项 / 复核证据，
     /// 通过后条目只转 <see cref="TodoStatus.Review"/>（待 Super 验证），不会直接落 Done；
     /// 未通过按既有口径累计校验失败。除 Pending / Cancelled 外都接受上报（含 Paused / Blocked / Failed）。
+    /// 当前 <see cref="RequireSuperVerification"/> = false（临时）：复核通过直接落 Done，见方法内分支。
     /// </summary>
     public async Task<JsonObject> CompleteToolAsync(string id, string? summary, string? handoff,
         IReadOnlyList<TodoEvidence> evidence, CancellationToken ct)
@@ -1496,7 +1543,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         var settings = _settings();
         if (item.Status == TodoStatus.Done)
             return new JsonObject { ["ok"] = true, ["alreadyDone"] = true, ["id"] = id };
-        if (item.Status == TodoStatus.Review)
+        if (RequireSuperVerification && item.Status == TodoStatus.Review)
             return new JsonObject
             {
                 ["ok"] = true,
@@ -1541,6 +1588,33 @@ public sealed class TodoAutopilot : IAsyncDisposable
             };
         }
 
+        var checks = new JsonArray([.. verification.Checks.Select(c => (JsonNode?)new JsonObject
+        {
+            ["kind"] = c.Kind,
+            ["target"] = c.Target,
+            ["ok"] = c.Ok,
+            ["strong"] = c.Strong,
+            ["detail"] = c.Detail,
+        })]);
+
+        // 临时撤销（2026-12-30）：还原 Super 验证引入前（a984aee 之前）的完成路径，复核通过即落 Done。
+        if (!RequireSuperVerification)
+        {
+            if (!_store.Complete(id, evidence, handoff, summary, verification.WeakEvidence))
+                return Error("TODO_WRITE_FAILED", "完成状态落盘失败（队列可能被隔离或锁超时）");
+            _store.AppendEvent("todo.completed", id, "agent",
+                (verification.WeakEvidence ? "weakEvidence " : "") + (summary ?? ""));
+            _host.Log($"[todo] {item.ShortId} 完成（weak={verification.WeakEvidence}）", "todo");
+            Raise();
+            return new JsonObject
+            {
+                ["ok"] = true,
+                ["id"] = id,
+                ["weakEvidence"] = verification.WeakEvidence,
+                ["checks"] = checks,
+            };
+        }
+
         // 申请不等于完成：落 Review，由 Super agent 的 todo.complete 验证后才转 Done。
         if (!_store.RequestReview(id, evidence, handoff, summary, verification.WeakEvidence, "agent"))
             return Error("TODO_WRITE_FAILED", "完成申请落盘失败（队列可能被隔离或锁超时）");
@@ -1554,14 +1628,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ["awaitingVerification"] = true,
             ["weakEvidence"] = verification.WeakEvidence,
             ["message"] = "完成申请已受理；Super agent 验证通过后才算 Done",
-            ["checks"] = new JsonArray([.. verification.Checks.Select(c => (JsonNode?)new JsonObject
-            {
-                ["kind"] = c.Kind,
-                ["target"] = c.Target,
-                ["ok"] = c.Ok,
-                ["strong"] = c.Strong,
-                ["detail"] = c.Detail,
-            })]),
+            ["checks"] = checks,
         };
     }
 

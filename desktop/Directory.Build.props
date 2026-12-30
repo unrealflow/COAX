@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <!-- 与 server/Directory.Build.props 保持一致：装了 .NET 10 也能跑。 -->
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- 与 server/Directory.Build.props 保持一致：装了更高版本运行时也能跑。 -->
     <RollForward>Major</RollForward>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

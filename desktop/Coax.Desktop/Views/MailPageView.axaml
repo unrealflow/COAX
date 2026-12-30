@@ -7,12 +7,14 @@
              x:DataType="vm:MailPageViewModel">
 
   <!--
-    顶层「邮箱」页：账户（IMAP / 认证 / 测试连接）与规则（匹配条件 / 提取 / 目标 / 处理策略）两块，
-    外加人工确认队列与收信日志。收信在后台，页面只读快照；配置文件在 ~/.chatacp/coax-mail*.jsonc。
+    顶层「邮箱」页：账户 / 消息 / 规则 / 待确认 / 日志五段。
+    形态对标 ZCode 3.10.1「设置」页：内容列宽 896 居中、24px 标题 + 计数、分组标题 + 圆角列表容器、
+    行内 label/描述/控件；编辑器用卡片表单，页头只留刷新、轮询、⋯ 与新建。
+    收信在后台，页面只读快照；配置文件在 ~/.chatacp/coax-mail*.jsonc。
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
-    <!-- 邮件行整块可点：Button 只做命中区，外观仍由 listCard 决定。 -->
+    <!-- 邮件行整块可点：Button 只做命中区，外观仍由 listRow 决定。 -->
     <Style Selector="Button.mailRow">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
@@ -26,12 +28,13 @@
     <Style Selector="Button.mailRow:pressed /template/ ContentPresenter">
       <Setter Property="Background" Value="Transparent" />
     </Style>
-    <Style Selector="Border.listCard.selected">
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent}" />
+    <Style Selector="Border.listRow.selected">
+      <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent40}" />
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="42,Auto,*" Background="{DynamicResource CoaxBg}">
+  <Grid RowDefinitions="42,*" Background="{DynamicResource CoaxBg}">
     <Border Grid.Row="0" Height="42" Background="Transparent"
             ctl:WindowDragRegion.IsEnabled="True">
       <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
@@ -39,402 +42,449 @@
       </Grid>
     </Border>
 
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="28,22,28,0">
-      <StackPanel Grid.Column="0" Spacing="5">
-        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Classes="pageTitle" Text="Mailbox" />
-          <Border Background="{DynamicResource CoaxFg05}" CornerRadius="{StaticResource CoaxRadiusPill}"
-                  Padding="8,2" VerticalAlignment="Center">
-            <TextBlock Classes="meta" Text="{Binding AccountsTitle}" />
-          </Border>
-          <Border Background="{DynamicResource CoaxFg05}" CornerRadius="{StaticResource CoaxRadiusPill}"
-                  Padding="8,2" VerticalAlignment="Center">
-            <TextBlock Classes="meta" Text="{Binding RulesTitle}" />
-          </Border>
-        </StackPanel>
-        <TextBlock Classes="pageSub"
-                   ToolTip.Tip="Accounts: ~/.chatacp/coax-mail.jsonc · Rules: ~/.chatacp/coax-mail-rules.jsonc (JSONC, comments allowed)"
-                   Text="Receive mail over IMAP, match configurable rules, then start an agent turn. Both files are editable by hand and by this page." />
-      </StackPanel>
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Button Classes="tool" Content="Refresh" Command="{Binding RefreshCommand}" />
-        <Button Classes="tool" Content="Poll now" AutomationProperties.AutomationId="mailPollNow"
-                Command="{Binding PollNowCommand}" />
-        <Button Classes="tool" Content="New account" AutomationProperties.AutomationId="mailNewAccount"
-                Command="{Binding NewAccountCommand}" />
-        <Button Classes="tool" Content="New rule" AutomationProperties.AutomationId="mailNewRule"
-                Command="{Binding NewRuleCommand}" />
-        <Button Classes="tool" Command="{Binding CloseCommand}" ToolTip.Tip="Close mailbox page (Esc)">
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <ctl:CoaxIcon Width="12" Height="12" Data="{StaticResource IconX}" />
-            <TextBlock Text="Close" />
+    <!-- 内容列：最大 896 居中，窄窗左右 16、宽窗 32。 -->
+    <ctl:PageColumn Grid.Row="1">
+      <Grid RowDefinitions="Auto,*">
+        <!-- ── 页头：标题 + 账户 / 规则计数，右侧只剩刷新 / 轮询 / ⋯ / 新建 ── -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,12,0,24">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                      ToolTip.Tip="Accounts: ~/.chatacp/coax-mail.jsonc · Rules: ~/.chatacp/coax-mail-rules.jsonc (JSONC)">
+            <TextBlock Classes="pageTitle" Text="Mailbox" />
+            <Border Classes="pageCount">
+              <TextBlock Classes="meta" Text="{Binding AccountsTitle}" />
+            </Border>
+            <Border Classes="pageCount">
+              <TextBlock Classes="meta" Text="{Binding RulesTitle}" />
+            </Border>
           </StackPanel>
-        </Button>
-      </StackPanel>
-    </Grid>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <Button Classes="iconBtn" Command="{Binding RefreshCommand}"
+                    ToolTip.Tip="Reload accounts and rules" AutomationProperties.Name="Reload mailbox">
+              <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconRefreshCw}" />
+            </Button>
+            <Button Classes="iconBtn" Command="{Binding PollNowCommand}"
+                    ToolTip.Tip="Poll now" AutomationProperties.AutomationId="mailPollNow" AutomationProperties.Name="Poll now">
+              <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconSync}" />
+            </Button>
+            <Button Classes="iconBtn" ToolTip.Tip="More actions" AutomationProperties.Name="More actions">
+              <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
+              <Button.Flyout>
+                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                  <MenuItem Header="New account" AutomationProperties.AutomationId="mailNewAccount"
+                            Command="{Binding NewAccountCommand}" />
+                  <MenuItem Header="New rule" AutomationProperties.AutomationId="mailNewRule"
+                            Command="{Binding NewRuleCommand}" />
+                  <Separator />
+                  <MenuItem Header="Close mailbox page (Esc)" Command="{Binding CloseCommand}" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
+            <Button Classes="tool primary" Command="{Binding NewRuleCommand}" Margin="4,0,0,0"
+                    AutomationProperties.AutomationId="mailNewRulePrimary">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <ctl:CoaxIcon Width="12" Height="12" StrokeThickness="2" Data="{StaticResource IconPlus}" />
+                <TextBlock Text="New Rule" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Grid>
 
-    <Grid Grid.Row="2" Margin="28,14,28,0">
-      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True">
-        <StackPanel Spacing="10" Margin="0,0,4,24">
-          <TextBlock Classes="meta" Text="{Binding StatusText}" TextWrapping="Wrap" />
-          <TextBlock Classes="blockReason" Text="{Binding ConfigError}" TextWrapping="Wrap"
-                     IsVisible="{Binding ConfigError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Padding="0,0,8,0">
+          <StackPanel Margin="0,0,0,40">
+            <TextBlock Classes="meta" Text="{Binding StatusText}" MaxLines="1" ToolTip.Tip="{Binding StatusText}" />
+            <TextBlock Classes="blockReason" Text="{Binding ConfigError}" MaxLines="2"
+                       IsVisible="{Binding ConfigError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
 
-          <!-- ── Accounts ── -->
-          <TextBlock Classes="sectionHeader" Text="{Binding AccountsTitle}" Margin="2,6,0,0" />
-          <ItemsControl ItemsSource="{Binding Accounts}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:MailAccountRow">
-                <Border Classes="listCard"
-                        AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:account:{0}'}">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                    <Border Grid.Column="0" Classes="itemIcon">
-                      <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                    VerticalAlignment="Center" Data="{StaticResource IconMail}" />
-                    </Border>
-                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
-                        <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
-                        <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                Content="{Binding EnabledText}"
-                                AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:toggle:{0}'}"
-                                ToolTip.Tip="Click to pause or resume polling for this account"
-                                Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ToggleAccountCommand}"
-                                CommandParameter="{Binding}" />
-                      </Grid>
-                      <TextBlock Classes="itemDesc" Text="{Binding Address}" />
-                      <TextBlock Classes="meta" Text="{Binding Endpoint}" />
-                      <TextBlock Classes="meta" Text="{Binding Meta}" />
-                      <TextBlock Classes="blockReason" Text="{Binding LastError}" TextWrapping="Wrap"
-                                 IsVisible="{Binding HasError}" />
-                      <TextBlock Classes="meta" Text="{Binding TestText}" TextWrapping="Wrap"
-                                 IsVisible="{Binding HasTestText}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Button Classes="tool" Content="Test" IsEnabled="{Binding !IsTesting}"
-                              AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:test:{0}'}"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).TestAccountCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="tool" Content="Send test" IsEnabled="{Binding !IsTesting}"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).SendTestCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="tool" Content="Edit"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).EditAccountCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="tool" Content="Remove"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DeleteAccountCommand}"
-                              CommandParameter="{Binding}" />
-                    </StackPanel>
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
-          <!-- 账户编辑器（新建 / 编辑同一份表单） -->
-          <Border Classes="inlineEditor" IsVisible="{Binding IsEditingAccount}">
-            <StackPanel>
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding AccountEditorTitle}" />
-                <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                        Command="{Binding CancelEditCommand}" ToolTip.Tip="Collapse editor" />
-              </Grid>
-              <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                <StackPanel Grid.Column="0">
-                  <TextBlock Classes="fieldLabel" Text="ID (letters, digits, . _ -)" Margin="0,4,0,5" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Id}" PlaceholderText="work" />
-                  <TextBlock Classes="fieldLabel" Text="Display name" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Name}" PlaceholderText="Work mailbox" />
-                  <TextBlock Classes="fieldLabel" Text="Address" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Address}" PlaceholderText="me@example.com" />
-                  <TextBlock Classes="fieldLabel" Text="IMAP host" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.ImapHost}" PlaceholderText="imap.example.com" />
-                  <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                    <StackPanel Grid.Column="0">
-                      <TextBlock Classes="fieldLabel" Text="IMAP port" />
-                      <TextBox Classes="field" Text="{Binding AccountDraft.ImapPort}" PlaceholderText="993" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                      <TextBlock Classes="fieldLabel" Text="Security" />
-                      <ComboBox Classes="field" ItemsSource="{Binding SecurityOptions}"
-                                SelectedItem="{Binding AccountDraft.ImapSecurity}" HorizontalAlignment="Stretch" />
-                    </StackPanel>
-                  </Grid>
-                  <TextBlock Classes="fieldLabel" Text="Folder" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Folder}" PlaceholderText="INBOX" />
-                </StackPanel>
-                <StackPanel Grid.Column="1">
-                  <TextBlock Classes="fieldLabel" Text="Auth" Margin="0,4,0,5" />
-                  <ComboBox Classes="field" ItemsSource="{Binding AuthOptions}"
-                            SelectedItem="{Binding AccountDraft.Auth}" HorizontalAlignment="Stretch" />
-                  <TextBlock Classes="fieldLabel" Text="Username" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Username}" PlaceholderText="me@example.com" />
-                  <TextBlock Classes="fieldLabel" Text="Password / app password" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Password}" PasswordChar="●"
-                           PlaceholderText="{Binding AccountDraft.PasswordPlaceholder}" />
-                  <TextBlock Classes="fieldLabel" Text="OAuth2 access token" />
-                  <TextBox Classes="field" Text="{Binding AccountDraft.Token}" PasswordChar="●"
-                           PlaceholderText="{Binding AccountDraft.TokenPlaceholder}" />
-                  <CheckBox Content="Enable this account" IsChecked="{Binding AccountDraft.Enabled}"
-                            FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
-                  <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,10,0,0"
-                             Text="SMTP (optional, for test mail) is edited in the JSON file: smtpHost / smtpPort / smtpSecurity." />
-                </StackPanel>
-              </Grid>
-              <TextBlock Classes="blockReason" Text="{Binding DraftError}" TextWrapping="Wrap" Margin="0,8,0,0"
-                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
-                <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
-                        Command="{Binding CancelEditCommand}" />
-                <Button Grid.Column="1" Classes="tool primary" Content="Save account"
-                        AutomationProperties.AutomationId="mailSaveAccount"
-                        Command="{Binding SaveAccountCommand}" />
-              </Grid>
-            </StackPanel>
-          </Border>
-
-          <!-- ── Messages ── -->
-          <TextBlock Classes="sectionHeader" Text="Messages" Margin="2,10,0,0" />
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-            <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding BrowseAccounts}"
-                      SelectedItem="{Binding SelectedBrowseAccount}" HorizontalAlignment="Stretch"
-                      AutomationProperties.AutomationId="mail:browse:account">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:MailBrowseAccount">
-                  <TextBlock Text="{Binding Label}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-            <Button Grid.Column="1" Classes="tool" Content="Refresh messages"
-                    AutomationProperties.AutomationId="mail:browse:refresh"
-                    IsEnabled="{Binding !IsLoadingMessages}"
-                    Command="{Binding RefreshMessagesCommand}" />
-          </Grid>
-          <TextBlock Classes="meta" Text="{Binding MessagesStatus}" Margin="2,6,0,0" />
-          <TextBlock Classes="blockReason" Text="{Binding MessageError}" TextWrapping="Wrap" Margin="2,6,0,0"
-                     IsVisible="{Binding HasMessageError}" />
-
-          <Grid ColumnDefinitions="340,*" ColumnSpacing="12" Margin="0,8,0,0"
-                IsVisible="{Binding HasMessages}">
-            <ScrollViewer Grid.Column="0" MaxHeight="460" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
-              <ItemsControl ItemsSource="{Binding Messages}"
-                            AutomationProperties.AutomationId="mail:browse:list">
+            <!-- ── Accounts ── -->
+            <TextBlock Classes="sectionHeader" Text="{Binding AccountsTitle}" />
+            <Border Classes="listGroup">
+              <ItemsControl ItemsSource="{Binding Accounts}">
                 <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:MailBrowseRow">
-                    <Button Classes="mailRow"
-                            Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).OpenMessageCommand}"
-                            CommandParameter="{Binding}">
-                      <Border Classes="listCard" Classes.selected="{Binding IsSelected}" Padding="12,9">
-                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
-                          <TextBlock Grid.Row="0" Grid.Column="0" Classes="itemTitle" Text="{Binding Subject}" />
-                          <TextBlock Grid.Row="1" Grid.Column="0" Classes="meta" Text="{Binding From}" />
-                          <TextBlock Grid.Row="0" Grid.Column="1" Classes="meta" Text="{Binding Meta}"
-                                     VerticalAlignment="Top" />
-                        </Grid>
-                      </Border>
-                    </Button>
+                  <DataTemplate x:DataType="vm:MailAccountRow">
+                    <Border Classes="listRow"
+                            AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:account:{0}'}">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <Border Grid.Column="0" Classes="rowIcon">
+                          <ctl:CoaxIcon Width="15" Height="15" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
+                                        Data="{StaticResource IconMail}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                          <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
+                            <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" MaxWidth="220" />
+                            <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                    Content="{Binding EnabledText}"
+                                    AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:toggle:{0}'}"
+                                    ToolTip.Tip="Click to pause or resume polling for this account"
+                                    Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ToggleAccountCommand}"
+                                    CommandParameter="{Binding}" />
+                          </Grid>
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Grid.Column="0" Classes="itemDesc" Text="{Binding Endpoint}" MaxLines="1" />
+                            <TextBlock Grid.Column="1" Classes="meta" Text="{Binding Address}" MaxWidth="180" />
+                          </Grid>
+                          <TextBlock Classes="meta" Text="{Binding Meta}" MaxLines="1" />
+                          <TextBlock Classes="blockReason" Text="{Binding LastError}" MaxLines="1"
+                                     IsVisible="{Binding HasError}" />
+                          <TextBlock Classes="meta" Text="{Binding TestText}" MaxLines="1"
+                                     IsVisible="{Binding HasTestText}" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="rowIconBtn" VerticalAlignment="Center"
+                                ToolTip.Tip="Account actions" AutomationProperties.Name="Account actions">
+                          <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
+                          <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                              <MenuItem Header="Test connection" IsEnabled="{Binding !IsTesting}"
+                                        AutomationProperties.AutomationId="{Binding Account.Id, StringFormat='mail:test:{0}'}"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).TestAccountCommand}"
+                                        CommandParameter="{Binding}" />
+                              <MenuItem Header="Send test mail" IsEnabled="{Binding !IsTesting}"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).SendTestCommand}"
+                                        CommandParameter="{Binding}" />
+                              <MenuItem Header="Edit"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).EditAccountCommand}"
+                                        CommandParameter="{Binding}" />
+                              <Separator />
+                              <MenuItem Header="Remove account"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DeleteAccountCommand}"
+                                        CommandParameter="{Binding}" />
+                            </MenuFlyout>
+                          </Button.Flyout>
+                        </Button>
+                      </Grid>
+                    </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
-            </ScrollViewer>
+            </Border>
 
-            <Border Grid.Column="1" Classes="listCard" IsVisible="{Binding HasMessageDetail}"
-                    VerticalAlignment="Top">
-              <StackPanel Spacing="5">
-                <TextBlock Classes="itemTitle" Text="{Binding MessageDetail.Subject}" TextWrapping="Wrap" />
-                <TextBlock Classes="meta" Text="{Binding MessageDetail.FromLine}" TextWrapping="Wrap" />
-                <TextBlock Classes="meta" Text="{Binding MessageDetail.ToLine}" TextWrapping="Wrap" />
-                <TextBlock Classes="meta" Text="{Binding MessageDetail.DateText}" />
-                <TextBlock Classes="meta" Text="{Binding MessageDetail.AttachmentsText}" TextWrapping="Wrap"
-                           IsVisible="{Binding MessageDetail.HasAttachments}" />
-                <Border BorderBrush="{DynamicResource CoaxLine}" BorderThickness="0,1,0,0" Margin="0,6,0,2" />
-                <ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled">
-                  <SelectableTextBlock Text="{Binding MessageDetail.Body}" TextWrapping="Wrap"
-                                       FontSize="{DynamicResource CoaxFsChat}" Foreground="{DynamicResource CoaxMutedBody}" />
-                </ScrollViewer>
-                <TextBlock Classes="meta" Text="{Binding MessageDetail.TruncatedText}" TextWrapping="Wrap"
-                           IsVisible="{Binding MessageDetail.HasTruncatedText}" />
+            <!-- 账户编辑器（新建 / 编辑同一份表单） -->
+            <Border Classes="fieldCard" IsVisible="{Binding IsEditingAccount}">
+              <StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding AccountEditorTitle}" />
+                  <Button Grid.Column="1" Classes="rowIconBtn" Command="{Binding CancelEditCommand}"
+                          ToolTip.Tip="Collapse editor" AutomationProperties.Name="Collapse editor">
+                    <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconX}" />
+                  </Button>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Classes="fieldLabel" Text="ID (letters, digits, . _ -)" Margin="0,4,0,5" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Id}" PlaceholderText="work" />
+                    <TextBlock Classes="fieldLabel" Text="Display name" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Name}" PlaceholderText="Work mailbox" />
+                    <TextBlock Classes="fieldLabel" Text="Address" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Address}" PlaceholderText="me@example.com" />
+                    <TextBlock Classes="fieldLabel" Text="IMAP host" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.ImapHost}" PlaceholderText="imap.example.com" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                      <StackPanel Grid.Column="0">
+                        <TextBlock Classes="fieldLabel" Text="IMAP port" />
+                        <TextBox Classes="field" Text="{Binding AccountDraft.ImapPort}" PlaceholderText="993" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1">
+                        <TextBlock Classes="fieldLabel" Text="Security" />
+                        <ComboBox Classes="field" ItemsSource="{Binding SecurityOptions}"
+                                  SelectedItem="{Binding AccountDraft.ImapSecurity}" HorizontalAlignment="Stretch" />
+                      </StackPanel>
+                    </Grid>
+                    <TextBlock Classes="fieldLabel" Text="Folder" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Folder}" PlaceholderText="INBOX" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="fieldLabel" Text="Auth" Margin="0,4,0,5" />
+                    <ComboBox Classes="field" ItemsSource="{Binding AuthOptions}"
+                              SelectedItem="{Binding AccountDraft.Auth}" HorizontalAlignment="Stretch" />
+                    <TextBlock Classes="fieldLabel" Text="Username" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Username}" PlaceholderText="me@example.com" />
+                    <TextBlock Classes="fieldLabel" Text="Password / app password" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Password}" PasswordChar="●"
+                             PlaceholderText="{Binding AccountDraft.PasswordPlaceholder}" />
+                    <TextBlock Classes="fieldLabel" Text="OAuth2 access token" />
+                    <TextBox Classes="field" Text="{Binding AccountDraft.Token}" PasswordChar="●"
+                             PlaceholderText="{Binding AccountDraft.TokenPlaceholder}" />
+                    <CheckBox Content="Enable this account" IsChecked="{Binding AccountDraft.Enabled}"
+                              FontSize="{DynamicResource CoaxFsChrome}" Margin="0,14,0,0" />
+                    <TextBlock Classes="meta" TextWrapping="Wrap" Margin="0,10,0,0" MaxLines="2"
+                               ToolTip.Tip="SMTP (optional, for test mail) is edited in the JSON file: smtpHost / smtpPort / smtpSecurity."
+                               Text="SMTP (optional) is edited in the JSON file." />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="blockReason" Text="{Binding DraftError}" TextWrapping="Wrap" Margin="0,8,0,0"
+                           IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+                <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+                  <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
+                          Command="{Binding CancelEditCommand}" />
+                  <Button Grid.Column="1" Classes="tool primary" Content="Save account"
+                          AutomationProperties.AutomationId="mailSaveAccount"
+                          Command="{Binding SaveAccountCommand}" />
+                </Grid>
               </StackPanel>
             </Border>
-            <TextBlock Grid.Column="1" Classes="meta" Text="Select a message to read it."
-                       VerticalAlignment="Top" Margin="4,8,0,0"
-                       IsVisible="{Binding !HasMessageDetail}" />
-          </Grid>
 
-          <Button Classes="tool" Content="Load older" HorizontalAlignment="Left" Margin="0,8,0,0"
-                  IsVisible="{Binding HasMoreMessages}"
-                  Command="{Binding LoadOlderMessagesCommand}" />
+            <!-- ── Messages ── -->
+            <TextBlock Classes="sectionHeader" Text="Messages" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding BrowseAccounts}"
+                        SelectedItem="{Binding SelectedBrowseAccount}" HorizontalAlignment="Stretch"
+                        AutomationProperties.AutomationId="mail:browse:account">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MailBrowseAccount">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Grid.Column="1" Classes="tool" Content="Refresh"
+                      AutomationProperties.AutomationId="mail:browse:refresh"
+                      IsEnabled="{Binding !IsLoadingMessages}"
+                      Command="{Binding RefreshMessagesCommand}" />
+            </Grid>
+            <TextBlock Classes="meta" Text="{Binding MessagesStatus}" Margin="2,6,0,0" MaxLines="1" />
+            <TextBlock Classes="blockReason" Text="{Binding MessageError}" TextWrapping="Wrap" Margin="2,6,0,0"
+                       IsVisible="{Binding HasMessageError}" />
 
-          <!-- ── Rules ── -->
-          <TextBlock Classes="sectionHeader" Text="{Binding RulesTitle}" Margin="2,10,0,0" />
-          <ItemsControl ItemsSource="{Binding Rules}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:MailRuleRow">
-                <Border Classes="listCard"
-                        AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule:{0}'}">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                    <Border Grid.Column="0" Classes="itemIcon">
-                      <ctl:CoaxIcon Width="14" Height="14" HorizontalAlignment="Center"
-                                    VerticalAlignment="Center" Data="{StaticResource IconZap}" />
-                    </Border>
-                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                      <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
-                        <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
-                        <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                Content="{Binding EnabledText}"
-                                AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule-toggle:{0}'}"
-                                ToolTip.Tip="Click to enable or pause this rule"
-                                Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ToggleRuleCommand}"
-                                CommandParameter="{Binding}" />
+            <Grid ColumnDefinitions="340,*" ColumnSpacing="12" Margin="0,8,0,0"
+                  IsVisible="{Binding HasMessages}">
+              <Border Grid.Column="0" Classes="listGroup" MaxHeight="460">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding Messages}"
+                                AutomationProperties.AutomationId="mail:browse:list">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:MailBrowseRow">
+                        <Button Classes="mailRow"
+                                Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).OpenMessageCommand}"
+                                CommandParameter="{Binding}">
+                          <Border Classes="listRow" Classes.selected="{Binding IsSelected}">
+                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
+                              <TextBlock Grid.Row="0" Grid.Column="0" Classes="itemTitle" Text="{Binding Subject}" />
+                              <TextBlock Grid.Row="1" Grid.Column="0" Classes="meta" Text="{Binding From}" MaxLines="1" />
+                              <TextBlock Grid.Row="0" Grid.Column="1" Classes="meta" Text="{Binding Meta}"
+                                         VerticalAlignment="Top" />
+                            </Grid>
+                          </Border>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Border>
+
+              <Border Grid.Column="1" Classes="fieldCard" IsVisible="{Binding HasMessageDetail}"
+                      VerticalAlignment="Top" Margin="0">
+                <StackPanel Spacing="5">
+                  <TextBlock Classes="itemTitle" Text="{Binding MessageDetail.Subject}" TextWrapping="Wrap" />
+                  <TextBlock Classes="meta" Text="{Binding MessageDetail.FromLine}" TextWrapping="Wrap" />
+                  <TextBlock Classes="meta" Text="{Binding MessageDetail.ToLine}" TextWrapping="Wrap" />
+                  <TextBlock Classes="meta" Text="{Binding MessageDetail.DateText}" />
+                  <TextBlock Classes="meta" Text="{Binding MessageDetail.AttachmentsText}" TextWrapping="Wrap"
+                             IsVisible="{Binding MessageDetail.HasAttachments}" />
+                  <Border BorderBrush="{DynamicResource CoaxLine}" BorderThickness="0,1,0,0" Margin="0,6,0,2" />
+                  <ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"
+                                HorizontalScrollBarVisibility="Disabled">
+                    <SelectableTextBlock Text="{Binding MessageDetail.Body}" TextWrapping="Wrap"
+                                         FontSize="{DynamicResource CoaxFsChat}" Foreground="{DynamicResource CoaxMutedBody}" />
+                  </ScrollViewer>
+                  <TextBlock Classes="meta" Text="{Binding MessageDetail.TruncatedText}" TextWrapping="Wrap"
+                             IsVisible="{Binding MessageDetail.HasTruncatedText}" />
+                </StackPanel>
+              </Border>
+              <TextBlock Grid.Column="1" Classes="meta" Text="Select a message to read it."
+                         VerticalAlignment="Top" Margin="4,8,0,0"
+                         IsVisible="{Binding !HasMessageDetail}" />
+            </Grid>
+
+            <Button Classes="rowAction" Content="Load older" HorizontalAlignment="Left" Margin="0,8,0,0"
+                    IsVisible="{Binding HasMoreMessages}"
+                    Command="{Binding LoadOlderMessagesCommand}" />
+
+            <!-- ── Rules ── -->
+            <TextBlock Classes="sectionHeader" Text="{Binding RulesTitle}" />
+            <Border Classes="listGroup">
+              <ItemsControl ItemsSource="{Binding Rules}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MailRuleRow">
+                    <Border Classes="listRow"
+                            AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule:{0}'}">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <Border Grid.Column="0" Classes="rowIcon">
+                          <ctl:CoaxIcon Width="15" Height="15" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
+                                        Data="{StaticResource IconZap}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                          <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
+                            <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" MaxWidth="220" />
+                            <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                    Content="{Binding EnabledText}"
+                                    AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule-toggle:{0}'}"
+                                    ToolTip.Tip="Click to enable or pause this rule"
+                                    Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ToggleRuleCommand}"
+                                    CommandParameter="{Binding}" />
+                          </Grid>
+                          <TextBlock Classes="itemDesc" Text="{Binding Conditions}" MaxLines="1" />
+                          <TextBlock Classes="meta" Text="{Binding Meta}" MaxLines="1" />
+                          <TextBlock Classes="meta" Text="{Binding LastHit}" IsVisible="{Binding HasLastHit}" MaxLines="1" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="rowIconBtn" VerticalAlignment="Center"
+                                ToolTip.Tip="Rule actions" AutomationProperties.Name="Rule actions">
+                          <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
+                          <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                              <MenuItem Header="Edit"
+                                        AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule-edit:{0}'}"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).EditRuleCommand}"
+                                        CommandParameter="{Binding}" />
+                              <Separator />
+                              <MenuItem Header="Remove rule"
+                                        Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DeleteRuleCommand}"
+                                        CommandParameter="{Binding}" />
+                            </MenuFlyout>
+                          </Button.Flyout>
+                        </Button>
                       </Grid>
-                      <TextBlock Classes="meta" Text="{Binding Conditions}" TextWrapping="Wrap" />
-                      <TextBlock Classes="meta" Text="{Binding Meta}" />
-                      <TextBlock Classes="meta" Text="{Binding LastHit}" IsVisible="{Binding HasLastHit}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Button Classes="tool" Content="Edit"
-                              AutomationProperties.AutomationId="{Binding Id, StringFormat='mail:rule-edit:{0}'}"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).EditRuleCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="tool" Content="Remove"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DeleteRuleCommand}"
-                              CommandParameter="{Binding}" />
-                    </StackPanel>
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
-          <Border Classes="inlineEditor" IsVisible="{Binding IsEditingRule}">
-            <StackPanel>
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding RuleEditorTitle}" />
-                <Button Grid.Column="1" Classes="tool" Content="✕" Padding="8,0"
-                        Command="{Binding CancelEditCommand}" ToolTip.Tip="Collapse editor" />
-              </Grid>
-              <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-                <StackPanel Grid.Column="0">
-                  <TextBlock Classes="fieldLabel" Text="ID" Margin="0,4,0,5" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.Id}" PlaceholderText="invoice" />
-                  <TextBlock Classes="fieldLabel" Text="Name" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.Name}" PlaceholderText="Invoice mail" />
-                  <TextBlock Classes="fieldLabel" Text="Order (lower runs first)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.Order}" PlaceholderText="100" />
-                  <TextBlock Classes="fieldLabel" Text="From contains" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.FromPattern}" PlaceholderText="billing@vendor.example" />
-                  <TextBlock Classes="fieldLabel" Text="To contains" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.ToPattern}" PlaceholderText="(optional)" />
-                  <TextBlock Classes="fieldLabel" Text="Subject regex" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.SubjectRegex}" PlaceholderText="(?i)invoice" />
-                  <TextBlock Classes="fieldLabel" Text="Body keywords (comma separated, all must match)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.BodyKeywords}" PlaceholderText="amount, due date" />
-                  <TextBlock Classes="fieldLabel" Text="Attachment extensions (comma separated)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.AttachmentExtensions}" PlaceholderText=".pdf, .xlsx" />
-                  <CheckBox Content="Require an attachment" IsChecked="{Binding RuleDraft.HasAttachments}"
-                            FontSize="{DynamicResource CoaxFsChrome}" Margin="0,10,0,0" />
-                  <TextBlock Classes="fieldLabel" Text="Folder (optional)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.Folder}" PlaceholderText="INBOX" />
-                </StackPanel>
-                <StackPanel Grid.Column="1">
-                  <TextBlock Classes="fieldLabel" Text="Extract" Margin="0,4,0,5"
-                             ToolTip.Tip="text / html / attachment: which body text matching and the prompt use" />
-                  <ComboBox Classes="field" ItemsSource="{Binding ExtractOptions}"
-                            SelectedItem="{Binding RuleDraft.Extract}" HorizontalAlignment="Stretch" />
-                  <TextBlock Classes="fieldLabel" Text="Policy" />
-                  <ComboBox Classes="field" ItemsSource="{Binding PolicyOptions}"
-                            SelectedItem="{Binding RuleDraft.Policy}" HorizontalAlignment="Stretch" />
-                  <TextBlock Classes="fieldLabel" Text="Run limit per hour (0 = unlimited)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.MaxPerHour}" PlaceholderText="0" />
-                  <TextBlock Classes="fieldLabel" Text="Target" />
-                  <ComboBox Classes="field" ItemsSource="{Binding TargetOptions}"
-                            SelectedItem="{Binding RuleDraft.TargetKind}" HorizontalAlignment="Stretch" />
-                  <TextBlock Classes="fieldLabel" Text="Workspace (required for target=session / todo)" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.Workspace}" PlaceholderText="D:\SDK\COAX" />
-                  <CheckBox Content="Stop after the first matching rule" IsChecked="{Binding RuleDraft.StopOnFirst}"
-                            FontSize="{DynamicResource CoaxFsChrome}" Margin="0,10,0,0" />
-                  <CheckBox Content="Enable this rule" IsChecked="{Binding RuleDraft.Enabled}"
-                            FontSize="{DynamicResource CoaxFsChrome}" Margin="0,6,0,0" />
-                  <TextBlock Classes="fieldLabel" Text="Prompt template"
-                             ToolTip.Tip="Placeholders: {{account}} {{rule}} {{from}} {{to}} {{subject}} {{date}} {{folder}} {{messageId}} {{attachments}} {{mailFile}} {{body}}" />
-                  <TextBox Classes="field" Text="{Binding RuleDraft.PromptTemplate}" AcceptsReturn="True"
-                           TextWrapping="Wrap" MinHeight="130" MaxHeight="240"
-                           ScrollViewer.VerticalScrollBarVisibility="Auto" />
-                </StackPanel>
-              </Grid>
-              <TextBlock Classes="blockReason" Text="{Binding DraftError}" TextWrapping="Wrap" Margin="0,8,0,0"
-                         IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
-              <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
-                <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
-                        Command="{Binding CancelEditCommand}" />
-                <Button Grid.Column="1" Classes="tool primary" Content="Save rule"
-                        AutomationProperties.AutomationId="mailSaveRule"
-                        Command="{Binding SaveRuleCommand}" />
-              </Grid>
-            </StackPanel>
-          </Border>
-
-          <!-- ── Approval queue ── -->
-          <TextBlock Classes="sectionHeader" Text="Awaiting approval" Margin="2,10,0,0" />
-          <TextBlock Classes="meta" Text="{Binding QueueCountText}" />
-          <ItemsControl ItemsSource="{Binding Queue}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:MailQueueRow">
-                <Border Classes="listCard">
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
-                      <TextBlock Classes="itemTitle" Text="{Binding Subject}" />
-                      <TextBlock Classes="meta" Text="{Binding Meta}" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Button Classes="tool primary" Content="Run"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ApproveCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Classes="tool" Content="Discard"
-                              Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DiscardCommand}"
-                              CommandParameter="{Binding}" />
-                    </StackPanel>
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
-          <!-- ── Journal ── -->
-          <TextBlock Classes="sectionHeader" Text="Recent activity" Margin="2,10,0,0" />
-          <ItemsControl ItemsSource="{Binding Logs}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:MailLogRow">
-                <Border Classes="listCard">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                    <Border Grid.Column="0" Classes="statusChip" Classes.err="{Binding IsError}">
-                      <TextBlock Classes="statusChipText" Text="{Binding Kind}" />
                     </Border>
-                    <TextBlock Grid.Column="1" Classes="meta" Text="{Binding Message}" TextWrapping="Wrap"
-                               VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2" Classes="meta" Text="{Binding Meta}" VerticalAlignment="Center" />
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
-          <StackPanel IsVisible="{Binding IsEmpty}" HorizontalAlignment="Center" Spacing="10" Margin="0,30,0,0">
-            <Border Width="56" Height="56" CornerRadius="16" Background="{DynamicResource CoaxFg05}"
-                    HorizontalAlignment="Center">
-              <ctl:CoaxIcon Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
-                            Data="{StaticResource IconMail}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </Border>
-            <TextBlock Text="No mailbox configured yet" FontSize="{DynamicResource CoaxFsChat}"
-                       FontWeight="SemiBold" Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-            <TextBlock Text="Add an IMAP account, then a rule: matching mail starts an agent turn."
-                       Classes="pageSub" HorizontalAlignment="Center" />
+
+            <Border Classes="fieldCard" IsVisible="{Binding IsEditingRule}">
+              <StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0" Classes="drawerTitle" Text="{Binding RuleEditorTitle}" />
+                  <Button Grid.Column="1" Classes="rowIconBtn" Command="{Binding CancelEditCommand}"
+                          ToolTip.Tip="Collapse editor" AutomationProperties.Name="Collapse editor">
+                    <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconX}" />
+                  </Button>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Classes="fieldLabel" Text="ID" Margin="0,4,0,5" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.Id}" PlaceholderText="invoice" />
+                    <TextBlock Classes="fieldLabel" Text="Name" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.Name}" PlaceholderText="Invoice mail" />
+                    <TextBlock Classes="fieldLabel" Text="Order (lower runs first)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.Order}" PlaceholderText="100" />
+                    <TextBlock Classes="fieldLabel" Text="From contains" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.FromPattern}" PlaceholderText="billing@vendor.example" />
+                    <TextBlock Classes="fieldLabel" Text="To contains" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.ToPattern}" PlaceholderText="(optional)" />
+                    <TextBlock Classes="fieldLabel" Text="Subject regex" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.SubjectRegex}" PlaceholderText="(?i)invoice" />
+                    <TextBlock Classes="fieldLabel" Text="Body keywords (comma separated, all must match)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.BodyKeywords}" PlaceholderText="amount, due date" />
+                    <TextBlock Classes="fieldLabel" Text="Attachment extensions (comma separated)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.AttachmentExtensions}" PlaceholderText=".pdf, .xlsx" />
+                    <CheckBox Content="Require an attachment" IsChecked="{Binding RuleDraft.HasAttachments}"
+                              FontSize="{DynamicResource CoaxFsChrome}" Margin="0,10,0,0" />
+                    <TextBlock Classes="fieldLabel" Text="Folder (optional)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.Folder}" PlaceholderText="INBOX" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1">
+                    <TextBlock Classes="fieldLabel" Text="Extract" Margin="0,4,0,5"
+                               ToolTip.Tip="text / html / attachment: which body text matching and the prompt use" />
+                    <ComboBox Classes="field" ItemsSource="{Binding ExtractOptions}"
+                              SelectedItem="{Binding RuleDraft.Extract}" HorizontalAlignment="Stretch" />
+                    <TextBlock Classes="fieldLabel" Text="Policy" />
+                    <ComboBox Classes="field" ItemsSource="{Binding PolicyOptions}"
+                              SelectedItem="{Binding RuleDraft.Policy}" HorizontalAlignment="Stretch" />
+                    <TextBlock Classes="fieldLabel" Text="Run limit per hour (0 = unlimited)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.MaxPerHour}" PlaceholderText="0" />
+                    <TextBlock Classes="fieldLabel" Text="Target" />
+                    <ComboBox Classes="field" ItemsSource="{Binding TargetOptions}"
+                              SelectedItem="{Binding RuleDraft.TargetKind}" HorizontalAlignment="Stretch" />
+                    <TextBlock Classes="fieldLabel" Text="Workspace (required for target=session / todo)" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.Workspace}" PlaceholderText="D:\SDK\COAX" />
+                    <CheckBox Content="Stop after the first matching rule" IsChecked="{Binding RuleDraft.StopOnFirst}"
+                              FontSize="{DynamicResource CoaxFsChrome}" Margin="0,10,0,0" />
+                    <CheckBox Content="Enable this rule" IsChecked="{Binding RuleDraft.Enabled}"
+                              FontSize="{DynamicResource CoaxFsChrome}" Margin="0,6,0,0" />
+                    <TextBlock Classes="fieldLabel" Text="Prompt template"
+                               ToolTip.Tip="Placeholders: {{account}} {{rule}} {{from}} {{to}} {{subject}} {{date}} {{folder}} {{messageId}} {{attachments}} {{mailFile}} {{body}}" />
+                    <TextBox Classes="field" Text="{Binding RuleDraft.PromptTemplate}" AcceptsReturn="True"
+                             TextWrapping="Wrap" MinHeight="130" MaxHeight="240"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="blockReason" Text="{Binding DraftError}" TextWrapping="Wrap" Margin="0,8,0,0"
+                           IsVisible="{Binding DraftError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+                <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+                  <Button Grid.Column="0" Classes="tool" Content="Cancel" HorizontalAlignment="Left"
+                          Command="{Binding CancelEditCommand}" />
+                  <Button Grid.Column="1" Classes="tool primary" Content="Save rule"
+                          AutomationProperties.AutomationId="mailSaveRule"
+                          Command="{Binding SaveRuleCommand}" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- ── Approval queue ── -->
+            <TextBlock Classes="sectionHeader" Text="Awaiting approval" />
+            <Border Classes="listGroup" IsVisible="{Binding HasQueue}">
+              <ItemsControl ItemsSource="{Binding Queue}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MailQueueRow">
+                    <Border Classes="listRow">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                          <TextBlock Classes="itemTitle" Text="{Binding Subject}" />
+                          <TextBlock Classes="meta" Text="{Binding Meta}" MaxLines="1" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                          <Button Classes="rowAction" Content="Run"
+                                  Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).ApproveCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Classes="rowAction" Content="Discard"
+                                  Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).DiscardCommand}"
+                                  CommandParameter="{Binding}" />
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Border>
+            <TextBlock Classes="meta" Text="{Binding QueueCountText}" Margin="2,0,0,0" />
+
+            <!-- ── Journal ── -->
+            <TextBlock Classes="sectionHeader" Text="Recent activity" />
+            <Border Classes="listGroup">
+              <ItemsControl ItemsSource="{Binding Logs}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MailLogRow">
+                    <Border Classes="listRow">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Grid.Column="0" Classes="statusChip" Classes.err="{Binding IsError}"
+                                VerticalAlignment="Center">
+                          <TextBlock Classes="statusChipText" Text="{Binding Kind}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Classes="meta" Text="{Binding Message}" MaxLines="1"
+                                   VerticalAlignment="Center" ToolTip.Tip="{Binding Message}" />
+                        <TextBlock Grid.Column="2" Classes="meta" Text="{Binding Meta}" VerticalAlignment="Center" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Border>
+
+            <!-- 空态 -->
+            <Border Classes="emptyBox" IsVisible="{Binding IsEmpty}"
+                    VerticalAlignment="Top" Margin="0,12,0,0">
+              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                <TextBlock Text="No mailbox configured yet" FontSize="{DynamicResource CoaxFsChat}"
+                           FontWeight="SemiBold" Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
+                <TextBlock Classes="pageSub" HorizontalAlignment="Center"
+                           Text="Add an IMAP account, then a rule: matching mail starts an agent turn." />
+                <Button Classes="tool primary" Content="New account" HorizontalAlignment="Center"
+                        Command="{Binding NewAccountCommand}" Margin="0,4,0,0" />
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </StackPanel>
-      </ScrollViewer>
-    </Grid>
+        </ScrollViewer>
+      </Grid>
+    </ctl:PageColumn>
   </Grid>
 </UserControl>
-

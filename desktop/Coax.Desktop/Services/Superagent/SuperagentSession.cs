@@ -36,6 +36,11 @@ public sealed partial class SuperagentSession
     /// 不走模型、不拉子进程。
     /// </summary>
     private readonly Func<string, JsonObject, CancellationToken, IAsyncEnumerable<JsonObject>>? _transport;
+    /// <summary>
+    /// 确保独立进程就绪（拉起 + 握手）：单测注入以覆盖「未预热直接发送」与启动失败分支；
+    /// 生产为 <see cref="SuperagentHostProcess.EnsureAsync"/>。
+    /// </summary>
+    private readonly Func<CancellationToken, Task<SuperagentHostInfo>>? _ensureHost;
     private readonly Action? _streamed;
     /// <summary>请求会话身份：对标 Grok Build 的 x-grok-session-id / agent-id，跨重启稳定。</summary>
     private readonly SuperagentConversationContext _headers;
@@ -105,7 +110,8 @@ public sealed partial class SuperagentSession
         SuperagentTools tools, SuperagentStore store, Action? changed = null, Action<string>? log = null,
         Action? onUserMessage = null, Func<IReadOnlyList<SuperagentModel>>? catalog = null,
         Func<string, JsonObject, CancellationToken, IAsyncEnumerable<JsonObject>>? transport = null,
-        Action? streamed = null)
+        Action? streamed = null,
+        Func<CancellationToken, Task<SuperagentHostInfo>>? ensureHost = null)
     {
         _runtime = runtime;
         _ui = ui;
@@ -122,6 +128,7 @@ public sealed partial class SuperagentSession
         _catalog = catalog;
         // 单测注入回合传输：同一进程里跑真实会话循环（对本地假 HTTP 端点），覆盖发送 / 停止键取消。
         _transport = transport;
+        _ensureHost = ensureHost;
         // 每个可见分片落行后通知宿主：视图据此走与普通会话相同的「跟随到底」节流。
         _streamed = streamed;
         RefreshModel();
@@ -414,12 +421,24 @@ public sealed partial class SuperagentSession
 
                 if (_transport is null)
                 {
-                    // 协议 2：旧子进程没有会话循环。版本不匹配时明确报错，不静默退化成「没有工具」。
-                    var host = SuperagentHostProcess.Current;
-                    if (host is null || !host.Capabilities.Contains("agent.turn"))
+                    // 协议 2：会话循环在子进程里。用户可能没进过 Super 页（预热没跑），发送前在这里补启动；
+                    // 旧子进程没有 agent.turn 时明确报错，不静默退化成「没有工具」。
+                    SuperagentHostInfo host;
+                    try
+                    {
+                        host = await (_ensureHost ?? SuperagentHostProcess.EnsureAsync)(ct).ConfigureAwait(true);
+                    }
+                    catch (SuperagentHostException ex)
+                    {
+                        var reason = $"Super agent 独立进程不可用（{ex.Kind}）：{ex.Message}";
+                        failure = reason;
+                        await AppendSystemAsync(reason);
+                        return true;
+                    }
+                    if (!host.Capabilities.Contains("agent.turn"))
                     {
                         var reason = "Coax.SuperAgent.exe 未提供 agent.turn（协议 " +
-                                     (host?.Protocol.ToString() ?? "?") + "）：用 build.ps1 重编独立进程";
+                                     host.Protocol + "）：用 build.ps1 重编独立进程";
                         failure = reason;
                         await AppendSystemAsync(reason);
                         return true;

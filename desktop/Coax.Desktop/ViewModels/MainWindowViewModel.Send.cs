@@ -1325,9 +1325,17 @@ public partial class MainWindowViewModel
         Post(() => DrainQueueObserved(runtime));
     }
 
-    /// <summary>回合槽释放后按运行时 Busy 刷新页头忙碌态（链异常提前退出也收口）。</summary>
+    /// <summary>回合槽 / wake 锁存变化后按运行时 Busy 刷新页头忙碌态（链异常提前退出也收口）。</summary>
     public void OnTurnBusyChanged(SessionRuntime runtime) => Post(() =>
     {
+        // 仍有回合在跑（本端槽或 agent 自发回合锁存）时，失败 / 取消文案不能把页头停在非运行态。
+        if (runtime.Busy)
+        {
+            runtime.StatusPill = "Working";
+            runtime.StatusText = "Working";
+            runtime.StatusState = "running";
+            if (IsTargetActive(runtime)) ApplyRuntimeStatus(runtime);
+        }
         if (ReferenceEquals(runtime, ChatSurface)) IsBusy = runtime.Busy;
         // OnTurnCompleted / OnTurnEnded 在槽释放前就会刷标签，那一刻读数仍是 Running；
         // 槽释放后的收口只有这一处，必须同时按真实忙碌态重会话行，否则左栏一直停在 Running。

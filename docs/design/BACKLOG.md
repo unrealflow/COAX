@@ -312,6 +312,19 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 | `todo-bound` 探针 | `probe.ps1 shot todo-bound -Full` 跑改写后的 TB9（申请 → review → Super 确认 → done） | 待运行 |
 | 无 Super 场景 | 关闭 / 不启动 Super，条目停在 review 且不刷屏、不重试 | 单测覆盖申请侧；真实宿主待目视 |
 
+## 2.29 Super Agent 内核迁移 CodeAlta + .NET 11（2026-12-30）
+
+来源：`todo/2026-12-30-superagent-codealta-migration-todo.md`。三步：全仓升级 .NET 11 并跑通 AOT；源码引入 CodeAlta 内核，剪枝为独立进程 `Coax.AgentHost` 且依赖单一版本；删除旧 `Coax.SuperAgent` 与全部回退路径。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| .NET 11 升级 | 安装 SDK、`Directory.Build.props` 改 `net11.0`、AOT 体积与告警对照 net10 基线 | 待实现 |
+| 内核拷贝与剪枝 | 拷贝 `Core` / `Agent` / `Agent.Anthropic` / `Artifacts.Format` / `Catalog` / `Plugins.Abstractions` / `Plugin.Mcp`；不拷 UI、TUI、前端、Fleet、Sandbox、Artifacts | 待实现 |
+| 依赖单一版本 | 中央包管理、`dotnet list package --include-transitive` 无重复；SkiaSharp 桌面 3.119.4 / 宿主 4.159.0 按进程隔离，作为唯一例外登记 | 待决策 D1 |
+| 独立进程与工具面 | `Coax.AgentHost` stdio NDJSON + 桌面 MCP 工具桥；事件投影到行模型；审批沿用 `PERMISSION_REQUIRED` | 待实现 |
+| 删除旧实现 | `Services/Superagent` 39 文件、测试 29 文件、VM 4 个、View 1 个、独立工程、9 个脚本接线、命令与 `agents.json` 键 | 待实现 |
+| 验收 | 探针 `AH1`–`AH4`；`rg -i superagent` 代码零命中；桌面与宿主 AOT 双产物通过 | 待取证 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|

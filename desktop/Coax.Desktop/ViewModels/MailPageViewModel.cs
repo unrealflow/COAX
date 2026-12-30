@@ -378,6 +378,7 @@ public sealed partial class MailPageViewModel : ObservableObject
     private string _messageError = "";
 
     public bool HasMessages => Messages.Count > 0;
+    public bool HasQueue => Queue.Count > 0;
     public bool HasMessageDetail => MessageDetail is not null;
     public bool HasMessageError => MessageError.Length > 0;
 
@@ -506,6 +507,7 @@ public sealed partial class MailPageViewModel : ObservableObject
             .ToList());
 
         OnPropertyChanged(nameof(QueueCountText));
+        OnPropertyChanged(nameof(HasQueue));
         OnPropertyChanged(nameof(IsEmpty));
 
         ConfigError = string.Join(" · ", new[]
@@ -746,6 +748,7 @@ public sealed partial class MailPageViewModel : ObservableObject
         AccountsTitle = "Accounts";
         RulesTitle = "Rules";
         OnPropertyChanged(nameof(QueueCountText));
+        OnPropertyChanged(nameof(HasQueue));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(HasMessages));
     }

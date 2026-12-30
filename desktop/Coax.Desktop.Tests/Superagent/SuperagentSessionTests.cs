@@ -15,6 +15,7 @@ using Xunit;
 namespace Coax.Desktop.Tests.Superagent;
 
 /// <summary><see cref="SuperagentSession"/>：启动时把本地回合恢复成会话行（行模型与 Chat 共用）。</summary>
+[Collection("SuperagentHostProcess")]
 public sealed class SuperagentSessionTests : IDisposable
 {
     private readonly string _workspace;

@@ -41,7 +41,9 @@ internal static class Program
     private static CancellationTokenSource? _turnCts;
     private static int _turns;
 
-    private static async Task<int> Main(string[] args)
+    public static int Main(string[] args) => MainAsync(args).GetAwaiter().GetResult();
+
+    private static async Task<int> MainAsync(string[] args)
     {
         _out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))
         {

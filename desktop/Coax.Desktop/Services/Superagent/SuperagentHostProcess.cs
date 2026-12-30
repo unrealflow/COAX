@@ -55,6 +55,8 @@ public static class SuperagentHostProcess
     private static readonly object Gate = new();
 
     private static Host? _host;
+    /// <summary>在途启动：预热与首个回合可能同时要求启动，合并成一次，避免拉起两个子进程后覆盖泄漏。</summary>
+    private static Task<Host>? _startTask;
 
     /// <summary>可执行文件是否存在：Super agent 必须走独立进程，缺失时会话直接标记不可用，不做进程内回退。</summary>
     public static bool Available => ResolveExePath() is not null;
@@ -74,13 +76,33 @@ public static class SuperagentHostProcess
     /// <summary>确保子进程已启动并握手完成；已就绪时直接返回。</summary>
     public static async Task<SuperagentHostInfo> EnsureAsync(CancellationToken ct = default)
     {
-        Host? ready;
-        lock (Gate) ready = _host is { Alive: true } host ? host : null;
-        if (ready is not null) return ready.Info;
+        Task<Host> start;
+        lock (Gate)
+        {
+            if (_host is { Alive: true } ready) return ready.Info;
+            start = _startTask ??= Task.Run(StartAndAdoptAsync);
+        }
+        // 调用方的 ct 只影响等待：在途启动继续跑，下次调用直接复用结果。
+        return (await start.WaitAsync(ct).ConfigureAwait(false)).Info;
+    }
 
-        var started = await StartAsync(ct).ConfigureAwait(false);
-        lock (Gate) _host = started;
-        return started.Info;
+    private static async Task<Host> StartAndAdoptAsync()
+    {
+        try
+        {
+            var started = await StartAsync(CancellationToken.None).ConfigureAwait(false);
+            lock (Gate)
+            {
+                _host = started;
+                _startTask = null;
+            }
+            return started;
+        }
+        catch
+        {
+            lock (Gate) _startTask = null;
+            throw;
+        }
     }
 
     /// <summary>
@@ -90,6 +112,20 @@ public static class SuperagentHostProcess
     public static async Task<SuperagentHostInfo> ReloadAsync(Action<string>? log = null,
         CancellationToken ct = default)
     {
+        Task<Host>? pending;
+        lock (Gate) pending = _startTask;
+        if (pending is not null)
+        {
+            try
+            {
+                await pending.ConfigureAwait(false);
+            }
+            catch (SuperagentHostException ex)
+            {
+                log?.Invoke("Super agent 预热启动失败，重载重新拉起：" + ex.Message);
+            }
+        }
+
         Host? previous;
         lock (Gate) previous = _host;
 

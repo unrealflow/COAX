@@ -12,7 +12,10 @@ namespace Coax.MailService;
 /// </summary>
 internal static class Program
 {
-    private static async Task<int> Main(string[] args)
+    // .NET 11 的 async Main 在 NativeAOT 下会引用不存在的 AsyncHelpers.HandleAsyncEntryPoint。
+    public static int Main(string[] args) => MainAsync(args).GetAwaiter().GetResult();
+
+    private static async Task<int> MainAsync(string[] args)
     {
         var home = ServiceHost.ResolveHome(args);
         if (args.Contains("--selftest", StringComparer.OrdinalIgnoreCase))

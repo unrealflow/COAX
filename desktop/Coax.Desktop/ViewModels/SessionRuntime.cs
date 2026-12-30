@@ -1386,43 +1386,79 @@ public sealed class SessionRuntime
     private readonly object _turnGate = new();
     private bool _turnBusy;
     private long _turnToken;
-    private long _wakeTurnToken;
+    private string? _wakeTurnId;
+    private long _wakeTurnSeenTicks;
+    private int _wakeTurnSeq;
 
     /// <summary>
-    /// agent 自注入回合（后台任务 auto-wake）占用的回合槽令牌：客户端没有发 prompt，注入块到达时
-    /// 由调用方替它 <see cref="TryBeginTurn(out long)"/> 占槽，再由该回合的 <c>turn_completed</c> 释放；
-    /// 0 表示当前占槽的不是 wake 回合。强制释放（<see cref="Busy"/> = false / <see cref="EndTurn()"/>）会清零。
+    /// agent 自发回合（后台任务 auto-wake / 其他订阅者的 prompt）的独立锁存（ChatACP <c>wakeTurnId</c> 口径）：
+    /// 不占回合槽，由 <see cref="Busy"/> 一并计入；该回合的 <c>turn_completed</c> 按 promptId 清空。
+    /// 强制释放（<see cref="Busy"/> = false / <see cref="EndTurn()"/>）会清零。
     /// </summary>
-    public long WakeTurnToken
+    public string? WakeTurnId
     {
-        get { lock (_turnGate) return _wakeTurnToken; }
-        set { lock (_turnGate) _wakeTurnToken = value; }
+        get { lock (_turnGate) return _wakeTurnId; }
+        set
+        {
+            lock (_turnGate)
+            {
+                _wakeTurnId = string.IsNullOrEmpty(value) ? null : value;
+                _wakeTurnSeenTicks = Environment.TickCount64;
+            }
+        }
+    }
+
+    /// <summary>wake 锁存最近一次收到该回合帧的时刻（<see cref="Environment.TickCount64"/> 毫秒）。</summary>
+    public long WakeTurnSeenTicks
+    {
+        get { lock (_turnGate) return _wakeTurnSeenTicks; }
+        set { lock (_turnGate) _wakeTurnSeenTicks = value; }
+    }
+
+    /// <summary>注入块没有 promptId 时给 wake 锁存一个可区分的替身 id。</summary>
+    public int NextWakeTurnSeq() => Interlocked.Increment(ref _wakeTurnSeq);
+
+    /// <summary>客户端 / 宿主回合槽是否被占用：回显判定只看它，wake 锁存不算自己的回合。</summary>
+    public bool HasTurnSlot
+    {
+        get { lock (_turnGate) return _turnBusy; }
+    }
+
+    /// <summary>清空 wake 锁存；返回此前是否有锁存。</summary>
+    public bool ClearWakeTurn()
+    {
+        lock (_turnGate)
+        {
+            if (_wakeTurnId is null) return false;
+            _wakeTurnId = null;
+            return true;
+        }
     }
 
     /// <summary>
-    /// 本会话是否正在跑回合；与回合槽是同一状态（原子占用 / 释放）。
+    /// 本会话是否正在跑回合：回合槽或 wake 锁存任一占用即为忙碌。
     /// 外部写点用于释放 / 恢复槽：同值写入是 no-op，不推进代次，避免切表面快照等写入使在途回合令牌失效。
     /// </summary>
     public bool Busy
     {
         get
         {
-            lock (_turnGate) return _turnBusy;
+            lock (_turnGate) return _turnBusy || _wakeTurnId is not null;
         }
         set
         {
             lock (_turnGate)
             {
-                if (_turnBusy == value) return;
+                if ((_turnBusy || _wakeTurnId is not null) == value) return;
                 _turnBusy = value;
                 _turnToken++;
-                if (!value) _wakeTurnToken = 0;
+                if (!value) _wakeTurnId = null;
             }
         }
     }
 
     /// <summary>
-    /// 原子占用回合槽：空闲返回 true 并给出本代令牌；已占用（含重连 / 宿主回合）返回 false。
+    /// 原子占用回合槽：空闲返回 true 并给出本代令牌；已占用（含 wake 锁存 / 重连 / 宿主回合）返回 false。
     /// 令牌用于 owner 校验：外部释放（<see cref="Busy"/> = false）或后继回合换代后，
     /// 旧回合的 <see cref="EndTurn(long)"/> 不会清掉别人的槽。
     /// </summary>
@@ -1430,7 +1466,7 @@ public sealed class SessionRuntime
     {
         lock (_turnGate)
         {
-            if (_turnBusy)
+            if (_turnBusy || _wakeTurnId is not null)
             {
                 token = 0;
                 return false;
@@ -1456,15 +1492,15 @@ public sealed class SessionRuntime
         }
     }
 
-    /// <summary>外部 / 兼容释放入口：直接释放回合槽并使在途令牌失效；返回此前是否处于占用状态。</summary>
+    /// <summary>外部 / 兼容释放入口：直接释放回合槽与 wake 锁存并使在途令牌失效；返回此前是否处于占用状态。</summary>
     public bool EndTurn()
     {
         lock (_turnGate)
         {
-            var was = _turnBusy;
+            var was = _turnBusy || _wakeTurnId is not null;
             _turnBusy = false;
             _turnToken++;
-            _wakeTurnToken = 0;
+            _wakeTurnId = null;
             return was;
         }
     }

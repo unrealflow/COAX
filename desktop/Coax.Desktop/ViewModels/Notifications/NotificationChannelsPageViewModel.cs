@@ -78,6 +78,13 @@ public sealed partial class NotificationChannelsPageViewModel : ObservableObject
 
     public bool IsEmpty => Channels.Count == 0;
 
+    /// <summary>底部状态条只在有操作结果时出现：与页头计数相同的一句不重复显示，空态有独立提示。</summary>
+    public bool ShowStatusNote => !IsEmpty && StatusText.Length > 0 && StatusText != CountText;
+
+    partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(ShowStatusNote));
+
+    partial void OnCountTextChanged(string value) => OnPropertyChanged(nameof(ShowStatusNote));
+
     /// <summary>行内展开编辑的那一行；null = 没有条目在编辑。</summary>
     private NotificationChannelRow? _editingRow;
 

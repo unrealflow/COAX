@@ -62,7 +62,7 @@ $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 # 发布物完整性校验（清单、编译 XAML 标记、源码指纹）与 run.ps1 / publish.ps1 共用。
 . (Join-Path $repo 'scripts\build\package-integrity.ps1')
 $desktop = Join-Path $repo 'desktop'
-$tfm = 'net10.0'
+$tfm = 'net11.0'
 $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'

@@ -138,7 +138,7 @@ function Build-MailServiceInto([string]$TargetDir) {
         Write-Output "MAILSERVICE-BUILD-FAILED exit=$LASTEXITCODE"
         return
     }
-    $releaseDir = Join-Path $repo 'desktop\Coax.MailService\bin\Release\net10.0'
+    $releaseDir = Join-Path $repo 'desktop\Coax.MailService\bin\Release\net11.0'
     if (-not (Test-Path -LiteralPath $releaseDir)) {
         Write-Output "MAILSERVICE-BIN-MISSING $releaseDir"
         return

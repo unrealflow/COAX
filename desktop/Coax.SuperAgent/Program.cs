@@ -58,7 +58,11 @@ internal static class Program
     /// <summary>会话循环单例：换模型 / 新对话时由请求里的 <c>modelKey</c> / <c>reset</c> 自行失效。</summary>
     private static readonly AgentRuntime Agent = new(line => Console.Error.WriteLine("coax-superagent: " + line));
 
-    public static async Task<int> Main(string[] args)
+    // .NET 11 的 async Main 会生成 AsyncHelpers.HandleAsyncEntryPoint，NativeAOT 运行时没有该方法；
+    // 用同步 Main 包异步体，保持行为不变。
+    public static int Main(string[] args) => MainAsync(args).GetAwaiter().GetResult();
+
+    private static async Task<int> MainAsync(string[] args)
     {
         if (args.Contains("--selftest", StringComparer.Ordinal)) return await SelfTest.RunAsync();
         if (args.Contains("--version", StringComparer.Ordinal))

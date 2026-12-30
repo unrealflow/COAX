@@ -1329,6 +1329,7 @@ public partial class MainWindowViewModel
         {
             runtime.Rows.Add(new SystemRow($"leader 会话 {sessionId} 已被窗口 {byWindowId} 接管，本窗口停止驱动"));
             runtime.Busy = false;
+            DisarmWakeHold(runtime);
             runtime.StatusPill = "Taken over";
             runtime.StatusText = "Session driven by another window";
             runtime.StatusState = "ready";
@@ -1982,7 +1983,17 @@ public partial class MainWindowViewModel
         ApplySessionContextWindow(runtime, session.ContextWindowTokens);
 
         Action<string, JsonObject> onVendor = (method, payload) =>
-            Post(() => AddLog($"{method} {Summarize(payload)}", "vendor"));
+            Post(() =>
+            {
+                // ChatACP 把 prompt_complete 与 turn_completed 同义：wake 回合的另一种终态。
+                if (method == GrokProtocol.Vendor.PromptComplete)
+                {
+                    ReleaseWakeTurn(runtime,
+                        Json.StrOf(payload, "promptId") ?? Json.StrOf(payload, "prompt_id"),
+                        Json.StrOf(payload, "stop_reason") ?? Json.StrOf(payload, "stopReason"));
+                }
+                AddLog($"{method} {Summarize(payload)}", "vendor");
+            });
         session.VendorNotification += onVendor;
         unhooks.Add(() => session.VendorNotification -= onVendor);
 
@@ -2040,6 +2051,7 @@ public partial class MainWindowViewModel
         Action<int?> onProcessExited = code => Post(() =>
         {
             runtime.Busy = false;
+            DisarmWakeHold(runtime);
             // E1：空闲 / 超额回收是我们自己停的进程，不能把它记成错误状态。
             if (runtime.Reclaimed)
             {
@@ -2107,6 +2119,7 @@ public partial class MainWindowViewModel
         {
             AddLog($"leader 会话 {runtime.Session!.SessionId} 重连预算耗尽，会话不可用", "error");
             runtime.Busy = false;
+            DisarmWakeHold(runtime);
             runtime.StatusPill = "Error";
             runtime.StatusText = "Leader reconnect failed";
             runtime.StatusState = "error";
@@ -2144,6 +2157,7 @@ public partial class MainWindowViewModel
         {
             AddLog($"会话 {runtime.Session!.SessionId} 的 agent 宿主恢复预算耗尽，会话不可用", "error");
             runtime.Busy = false;
+            DisarmWakeHold(runtime);
             runtime.StatusPill = "Error";
             runtime.StatusText = "Agent host recovery failed";
             runtime.StatusState = "error";
