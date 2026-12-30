@@ -1010,6 +1010,7 @@ public partial class MainWindowViewModel : ISuperagentCommandHost
 
     SuperagentOutcome ISuperagentCommandHost.AutomationRefresh()
     {
+        AutomationService.ReloadFromDisk();
         if (AutomationPage is { } page) page.RefreshCommand.Execute(null);
         return SuperagentOutcome.Ok(new System.Text.Json.Nodes.JsonObject
         {

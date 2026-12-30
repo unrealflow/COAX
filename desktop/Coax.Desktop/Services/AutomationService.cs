@@ -1416,6 +1416,23 @@ public sealed class AutomationService : IAsyncDisposable
         Host.Jobs.AddRange(jobs);
     }
 
+    /// <summary>
+    /// 重读共享 cron 文件（进入 Automation 页 / <c>automation.refresh</c> 时调用）。
+    /// 换掉内存作业表并广播共享变更；不写盘。
+    /// </summary>
+    public static void ReloadFromDisk()
+    {
+        lock (Host.Gate)
+        {
+            Host.Loaded = true;
+            var jobs = ReadDiskJobsLocked();
+            Host.Rev = ReadDiskRevLocked();
+            Host.Jobs.Clear();
+            Host.Jobs.AddRange(jobs);
+        }
+        NotifyShared();
+    }
+
     /// <summary>读共享文件；解析失败返回空集（隔离由 <see cref="EnsureCronLoadedLocked"/> 负责）。</summary>
     private static List<CronJob> ReadDiskJobsLocked()
     {

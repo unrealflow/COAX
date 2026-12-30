@@ -1540,6 +1540,7 @@ public partial class MainWindowViewModel
                 () => _state.AutomationPanel,
                 OpenChannelsPage);
         }
+        AutomationService.ReloadFromDisk();
         AutomationPage.RefreshCommand.Execute(null);
         RefreshAutomationBadge();
         OnPropertyChanged(nameof(AutomationPage));

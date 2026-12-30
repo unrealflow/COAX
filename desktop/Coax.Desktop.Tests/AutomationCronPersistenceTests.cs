@@ -138,6 +138,43 @@ public sealed class AutomationCronPersistenceTests : IDisposable
         Assert.False(Assert.Single(AutomationService.AllJobs, j => j.Id == TurnJobId).Enabled);
     }
 
+    [Fact]
+    public void ReloadFromDisk_Picks_Up_External_Edits_And_Broadcasts()
+    {
+        AutomationService.UpsertJob("keep-me", "保留", "0 9 * * *", "保留", AutomationService.ControlTarget, enabled: true);
+        AutomationService.UpsertJob("drop-me", "外部删掉", "0 10 * * *", "外部删掉", AutomationService.ControlTarget, enabled: true);
+        Assert.Contains(AutomationService.AllJobs, j => j.Id == "drop-me");
+
+        var shared = 0;
+        Action onShared = () => Interlocked.Increment(ref shared);
+        AutomationService.ChangedShared += onShared;
+        try
+        {
+            File.WriteAllText(Path.Combine(_home, "cron.json"), """
+                {
+                  "version": 1,
+                  "rev": 9,
+                  "jobs": [
+                    { "id": "keep-me", "cron": "0 9 * * *", "prompt": "保留", "enabled": true, "workspace": "@control" },
+                    { "id": "external-new", "cron": "0 11 * * *", "prompt": "外部新增", "enabled": true, "workspace": "@control" }
+                  ]
+                }
+                """);
+            Assert.DoesNotContain(AutomationService.AllJobs, j => j.Id == "external-new");
+
+            AutomationService.ReloadFromDisk();
+
+            var ids = AutomationService.AllJobs.Select(j => j.Id).ToList();
+            Assert.Contains("external-new", ids);
+            Assert.DoesNotContain("drop-me", ids);
+            Assert.True(shared > 0);
+        }
+        finally
+        {
+            AutomationService.ChangedShared -= onShared;
+        }
+    }
+
     private static JsonObject ReadDisk() =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(
             Environment.GetEnvironmentVariable("CHATACP_HOME")!, "cron.json")))!.AsObject();
