@@ -2919,12 +2919,12 @@
           <Panel>
     <!-- nx `.modal{background:#000 48% + blur(10px) saturate(1.05)}`：不再做整窗模糊，
          用更高的黑色不透明度补回「背景退后」的层次（避免设置页滚动掉帧）。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="scrim" Background="{DynamicResource CoaxScrimB0}"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="scrim" Background="{DynamicResource CoaxScrimB0}" IsVisible="False"
             svc:OverlayExit.IsOpen="{Binding AnyOverlayOpen}"
             PointerPressed="OnScrimPressed" ZIndex="20" />
 
     <!-- 命令面板 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard menu" MaxHeight="440" Width="{DynamicResource CoaxOverlayW620}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard menu" MaxHeight="440" Width="{DynamicResource CoaxOverlayW620}" IsVisible="False" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
                svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,90,0,0"
             Classes.shown="{Binding PaletteOpen}"
@@ -2961,7 +2961,7 @@
 
 
     <!-- R2 / C16：快捷键一览（Ctrl+/；Esc 或再按一次收起）。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="520" Width="{DynamicResource CoaxOverlayW430}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="520" Width="{DynamicResource CoaxOverlayW430}" IsVisible="False" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
                svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Center"
             Classes.shown="{Binding ShortcutsOpen}" svc:OverlayExit.IsOpen="{Binding ShortcutsOpen}" ZIndex="21">
@@ -2996,7 +2996,7 @@
 
 
     <!-- 设置 -->
-    <Border Name="SettingsCard"
+    <Border Name="SettingsCard" IsVisible="False"
             Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="560" Width="{DynamicResource CoaxOverlayW640}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
                svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -3457,7 +3457,7 @@
 
     <!-- agent 配置编辑器：agents.json 的 env / args / approvalMode / mcpServers 等键可视编辑。
          语义与 ChatACP 共用同一份文件：保存只覆盖编辑器管理的键，其余字段原样保留。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="620" Width="{DynamicResource CoaxOverlayW880}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="620" Width="{DynamicResource CoaxOverlayW880}" IsVisible="False" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
                svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Center"
             Classes.shown="{Binding AgentConfigOpen}"
@@ -3541,7 +3541,7 @@
 
     <!-- diff：左 = 变更文件列表，右 = 并排双栏（写前 / 写后，对标 VS Code 拆分视图）。
          面板占主窗口宽高的 0.8 倍：外层三行三列栅格取中间格。 -->
-    <Grid Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="21" svc:OverlayExit.IsOpen="{Binding DiffOpen}"
+    <Grid Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="21" IsVisible="False" svc:OverlayExit.IsOpen="{Binding DiffOpen}"
           ColumnDefinitions="0.1*,0.8*,0.1*" RowDefinitions="0.1*,0.8*,0.1*">
       <Border Grid.Row="1" Grid.Column="1" Classes="overlayCard"
               svc:FocusTrap.IsEnabled="True"
@@ -3675,7 +3675,7 @@
 
 
     <!-- 工具输出全文：内联段按字符上限渲染，完整正文在这里滚动查看（替掉不可达的中段）。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640" IsVisible="False"
             Width="{DynamicResource CoaxOverlayW880}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
             svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -3713,7 +3713,7 @@
     </Border>
 
     <!-- 回合快照：每轮用户输入后的工作区状态（独立影子 Git，保留 3 天）。 -->
-    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640"
+    <Border Grid.RowSpan="2" Grid.ColumnSpan="4" Classes="overlayCard" MaxHeight="640" IsVisible="False"
             Width="{DynamicResource CoaxOverlayW980}" MaxWidth="{DynamicResource CoaxOverlayMaxW}"
             svc:FocusTrap.IsEnabled="True"
             HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -3803,7 +3803,7 @@
             PointerPressed="OnLeaderPanelScrimPressed" />
     <Canvas x:Name="FlyoutLayer" Grid.RowSpan="2" Grid.ColumnSpan="4" ZIndex="60">
     <!-- Grok Leader 会话面板：右栏状态栏 leader 图标上方弹出，仅列 resident 会话，可手动关闭。 -->
-    <Border x:Name="LeaderSessionsPopover" Classes="overlayCard menu leaderPopover" Width="380" MaxHeight="440"
+    <Border x:Name="LeaderSessionsPopover" Classes="overlayCard menu leaderPopover" Width="380" MaxHeight="440" IsVisible="False"
             DataContext="{Binding LeaderSessions}"
             Classes.shown="{Binding IsPanelOpen}"
             svc:OverlayExit.IsOpen="{Binding IsPanelOpen}" ZIndex="22">
@@ -3984,7 +3984,7 @@
     </Border>
 
     <!-- 会话历史 -->
-    <Border x:Name="HistoryPopover" Classes="overlayCard menu" Width="480" MaxHeight="492"
+    <Border x:Name="HistoryPopover" Classes="overlayCard menu" Width="480" MaxHeight="492" IsVisible="False"
             Classes.shown="{Binding HistoryOpen}"
             svc:OverlayExit.IsOpen="{Binding HistoryOpen}" ZIndex="21">
       <DockPanel>
@@ -4121,7 +4121,7 @@
     </Border>
     <!-- Super agent 历史：只列 Super 自己的归档对话（新会话 / 载入前自动归档），
          不读工作区的 ~/.grok 会话历史，也不载入工作区会话。 -->
-    <Border x:Name="SuperHistoryPopover" Classes="overlayCard menu" Width="480" MaxHeight="492"
+    <Border x:Name="SuperHistoryPopover" Classes="overlayCard menu" Width="480" MaxHeight="492" IsVisible="False"
             Classes.shown="{Binding SuperHistoryOpen}"
             svc:OverlayExit.IsOpen="{Binding SuperHistoryOpen}" ZIndex="22">
       <DockPanel>
