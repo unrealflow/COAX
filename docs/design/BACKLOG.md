@@ -325,6 +325,18 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 | 删除旧实现 | `Services/Superagent` 39 文件、测试 29 文件、VM 4 个、View 1 个、独立工程、9 个脚本接线、命令与 `agents.json` 键 | 待实现 |
 | 验收 | 探针 `AH1`–`AH4`；`rg -i superagent` 代码零命中；桌面与宿主 AOT 双产物通过 | 待取证 |
 
+## 2.30 性能复核未收口项（2026-12-30）
+
+来源：`done/2026-12-30-overlay-first-open-long-frame.md` §6；`done/2026-12-30-perf-review-regressions.md`。浮层首开长帧已修（fmax 2133.2 → 350.7），以下为修复后仍剩余的观测项。
+
+| 项 | 现状 | 状态 |
+|---|---|---|
+| 生产内存峰值 | 12-30 的 `memory-20261230.log`（pid 104240）12:10–13:10 出现 `privPeak=1289`、`privMax=1252`、`heap=806`、`ledgerBytes=19.4 MB`、`gc=2117/1474/859`、`gcPause=57.5 s`；13:20 压缩后回落 825 → 623 MB；新实例稳态 486–577 MB。需用真实 `updates.jsonl` 回放复现并拆 `ledger` / `mdRebuilds` / `layouts` 增量 | 未取 |
+| 首开剩余长帧 | 修复后 `settings-scroll` 仍 351 ms（12-28 为 230 ms）；覆盖层带首次 inflate 227–300 ms；可考虑按浮层延迟加载 | 未做 |
+| `font-switch` 冷整形 | 4 次改字号各 200 ms 级（改后 55.8 ms）；可在可见行重整形或分批派生资源键 | 未做 |
+| AOT 口径 | release 未编译 `COAX_PROBE`，未取 AOT 帧耗；需要时用 `build-aot-stage.ps1 -WithMock` | 未取 |
+| JIT 冷路径 | 关分层编译后设置首开 1205 ms vs 2133 ms；生产走 AOT，不为 IL 迭代加开关 | 记录 |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|

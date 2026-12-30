@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-30。目录按状态划分，168 篇文档：待实现 4 篇、已完成 143 篇、废弃 21 篇。
+> 最后整理：2026-12-30。目录按状态划分，173 篇文档：待实现 4 篇、已完成 148 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 143 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 148 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -37,10 +37,15 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（143）
+## 3. 已完成（148）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-30-aot-gate-net11-server-tfm.md` | aot-gate 失败 `95df173`（server 单测 NU1201）：`server/Directory.Build.props` 升 `net11.0`、`aot-gate.yml` `11.0.x`、`publish-aot.ps1` `11.0.1` | 已完成（2026-12-30 归档）：本机无 dotnet/pwsh 未实测，待推送后 run 复核 |
+| `done/2026-12-30-automation-cron-reload.md` | 进入 Automation 页与 `automation.refresh` 时重读 `cron.json`：新增 `AutomationService.ReloadFromDisk()` 并接入 `EnsureAutomationPage()` / `AutomationRefresh()` | 已完成（2026-12-30 归档）：未本地验证；CLI `automations` 仍无 `refresh` 动词，MCP 经 `coax_do` 触发 |
+| `done/2026-12-30-automation-full-width-rows.md` | Automation 页改整栏 `listGroup` / `listRow` 行布局（对齐 TODO 行内编辑器展开/折叠），删 `cardSlot` / `gridCard` 样式 | 已完成（2026-12-30 归档）：本机未编译；未新增 TODO 式分组折叠头 |
+| `done/2026-12-30-overlay-first-open-long-frame.md` | 浮层首开 2 秒长帧：`25f7663` 回归（`OverlayExit.IsOpen` 默认 false 导致装载期不触发 `Changed`），11 处浮层根显式 `IsVisible="False"` + `OverlayExitTests` | 已完成（2026-12-30 归档）：数值来自 perf 复核记录，需重跑；未逐帧目视 200 ms 退场 |
+| `done/2026-12-30-perf-review-regressions.md` | 按 perf skill 复核历史性能修复在 HEAD 的复发情况 | 已完成（2026-12-30 归档）：逐项 grep 确认，未发现除浮层长帧外新复发项；未跑运行态 |
 | `done/2026-12-30-pages-zcode-parity.md` | 顶层四页（自动化 / TODO / 通知渠道 / 邮箱）样式与布局对标 ZCode 3.10.1 的自动化、插件、设置三页：24px 标题 + 计数徽标，内容列 `max-w-4xl` 落成 `PageColumn`（最大 896 居中，宽窗左右 32、窄窗 16）；3% 底圆角列表容器与 16/11 行（5% 分隔线、末行去掉）、36px 圆角行图标、13px 分组头（24/10）、两列 132px 任务卡（间距 16）、卡片式编辑器；页头动作收进图标钮与 `⋯` | 已完成（2026-12-30 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`probe.ps1 shot mainpanel -Full` 17/17（`png=10 err-bytes=0`，新增 `MP13/channels rows=2`）；截图像素采样核对内容列 896 居中、行分隔与容器底缘；1024/980 窄窗目视；临时 fixture 核对 TODO 行形态后已还原 `queue.json`；自动化卡片网格与行内编辑器展开态未目视 |
 | `done/2026-12-29-scm-sections-split-and-commit-diff.md` | 源代码管理三块区块改为稳定分界 + 可拖高度（含 Git Output，高度写进 `ScmLayout` 持久化）；点 Graph 提交打开同一条 Diff 覆盖层（左侧 = `git diff-tree` 的该提交变更文件，单文件 diff 点开才生成），删除「点提交 → `git show` 写 Git Output」旧支路 | 已完成（2026-12-29 归档）：`build.ps1 -Dev -Fast` 0 warning / 0 error；`SourceControlSectionsTests` 9/9（新增高度往返 / clamp / 提交文件集映射 / merge 空集 / 旧输出支路移除断言；全量 1710 例仅 1 红来自他人未提交的 `MailPageView.axaml` 字号）；`probe.ps1 shot source-control -Full` 13/13（`scmRows.default [277,111,145]`、拖动写回 `vm=[217,171,145]`、`scmCommitDiff files=10==git expected`、`gitOutput=False`）；真实鼠标拖动未目视 |
 | `done/2026-12-29-test-cleanup.md` | 测试代码清理：删 `B3_8UiRefactorTests`（8 条源码文本断言，4 条已因合法实现改动而红）、重复的 Grep 边界用例、server 端重复的 `ToolOutputStoreTests`（4 条）；补 1 条覆写不新增落盘文件的断言 | 已完成（2026-12-29 归档）：`build.ps1 -Dev` 0 warning / 0 error；桌面 1714 → 1705 条、失败 6 → 1（剩余红为他人未提交的 `MailPageView.axaml` 字号字面量）；server 654/654 |
