@@ -4,7 +4,7 @@
     顶层页面共用外壳：AutomationPageView / TodoPageView / NotificationChannelsPageView / MailPageView
     通过各自 UserControl.Styles 里的 StyleInclude 引用同一份。形态对标 ZCode 3.10.1 的
     「自动化 / 插件 / 设置」三页：24px 页标题 + 计数徽标、一行副标题、胶囊筛选、圆角列表容器与行、
-    两列 132px 任务卡、低对比空态、卡片式编辑器。只在这里改一次，控件内不写硬编码色值。
+    低对比空态、卡片式编辑器。只在这里改一次，控件内不写硬编码色值。
   -->
   <Style Selector="TextBlock.pageTitle">
     <Setter Property="FontSize" Value="24" />
@@ -84,23 +84,6 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
     <Setter Property="VerticalAlignment" Value="Center" />
-  </Style>
-
-  <!-- ── 任务卡网格（自动化页）── -->
-  <Style Selector="Border.cardSlot">
-    <Setter Property="Margin" Value="8" />
-  </Style>
-  <Style Selector="Border.gridCard">
-    <Setter Property="Height" Value="132" />
-    <Setter Property="Padding" Value="12" />
-    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
-    <Setter Property="ClipToBounds" Value="True" />
-  </Style>
-  <Style Selector="Border.gridCard:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
   </Style>
 
   <!-- 空态：低对比圆角框 + 单行说明 + 一个动作。 -->

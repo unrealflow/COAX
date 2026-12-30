@@ -99,7 +99,8 @@ Grid RowDefinitions="42,*"
 - `Border.listRow`：`Padding 16,11`、底边 1px `CoaxFg05`；hover `CoaxFg05` 底。
 - `ContentPresenter:nth-last-child(1) Border.listRow`：`BorderThickness 0`（末行无线）。
 - `Border.rowIcon`：36×36、`CoaxRadiusMd`、`CoaxBg`。
-- `Border.cardSlot`：`Margin 8`；`Border.gridCard`：`Height 132`、`Padding 12`。
+- `Border.cardSlot` / `Border.gridCard`（`Margin 8` / `Height 132`、`Padding 12`）：本次对标时新增，
+  已于 2026-12-30 晚些随整栏行改造从 `PagePanels.axaml` 删除（`2026-12-30-automation-full-width-rows.md`）。
 - `Border.fieldCard`：`Padding 14,12`、`Margin 0,12,0,10`。
 - `Border.emptyBox`：`CoaxFg03` + `CoaxLine` 1px、`CoaxRadiusLg`、`MinHeight 226`。
 - `Button.tool` 30、`Button.iconBtn` 30、`Button.rowIconBtn` 24、`Button.rowAction` 22。
@@ -108,9 +109,10 @@ Grid RowDefinitions="42,*"
 ## 7. 四页结构
 
 **Automation**：页头「Automation + 计数」+ 刷新 / `⋯`（Notification Channels / Reminders / Close）/
-`New Task`；工具行 = 胶囊筛选（Enabled / Paused / All）+ 300px 搜索；两列 132px 卡片
-（标题 + `⋯` 菜单、prompt、调度摘要、底部状态胶囊 / 上次结果 / 工作区）；空态满宽。
-卡片网格在 mock 下无任务，未目视。
+`New Task`；工具行 = 胶囊筛选（Enabled / Paused / All）+ 300px 搜索；任务列表在
+2026-12-30 当天晚些按用户要求改回整栏行布局（`listGroup` / `listRow`，对齐 TODO 的行形态与
+行内编辑器展开/折叠，见 `2026-12-30-automation-full-width-rows.md`）；空态满宽。
+原两列 132px 卡片网格与卡片内 `⋯` 菜单已被该变更取代。
 
 **TODO**：页头「TODO Queue + 统计徽标」+ 相位副标题 + 刷新 / `⋯` / `New TODO`；
 工作区下拉（`MinWidth 150`）+ 状态胶囊；五段共用行模板（36 图标 + 标题 + 状态胶囊 + ID、
@@ -158,7 +160,7 @@ Grid RowDefinitions="42,*"
 
 - ZCode 的「悬停才显形」行操作在 Avalonia 用常驻弱化按钮实现（`rowIconBtn` / `rowAction`），
   没有 group-hover；行尾 `⋯` 始终可见。
-- 卡片网格固定两列（ZCode 在窄容器降一列）；980 窗口、中栏 924 时仍为两列。
-- mock 下自动化任务为 0，卡片网格只声明「样式已编译进产物」，未目视有卡片形态；
-  TODO 行内编辑器、通知页编辑抽屉、邮箱消息详情长正文同样未目视。
+- 两列 132px 任务卡是本次对标时的形态，已于 2026-12-30 晚些改为整栏行（见
+  `2026-12-30-automation-full-width-rows.md`）；整栏行与行内编辑器展开/收起未目视。
+- TODO 行内编辑器、通知页编辑抽屉、邮箱消息详情长正文同样未目视。
 - 本机 ZCode 安装目录为空，无法运行 GUI 做像素级对照；结论基于组件源码与 CSS 变量。

@@ -10,7 +10,8 @@
   <!--
     顶层自动化任务页：由左栏入口打开；主面板路由下只占中栏（左栏保留、右栏释放列宽）。
     形态对标 ZCode 3.10.1「自动化」页：内容列宽 896 居中、24px 标题 + 计数徽标、
-    胶囊筛选 + 搜索、两列 132px 任务卡；行级动作收进卡片右上角 ⋯，页头只留刷新、⋯ 与新建。
+    胶囊筛选 + 搜索、整栏行列表（与 TODO 页同一套 listGroup / listRow 形态）；
+    行级动作收进行尾 ⋯，页头只留刷新、⋯ 与新建。
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
@@ -93,7 +94,7 @@
           </StackPanel>
         </Grid>
 
-        <!-- ── 筛选 / 搜索 + 卡片网格 ── -->
+        <!-- ── 筛选 / 搜索 + 任务列表 ── -->
         <Grid Grid.Row="1" RowDefinitions="Auto,*">
           <DockPanel Grid.Row="0" Margin="0,0,0,0">
             <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
@@ -123,82 +124,75 @@
 
           <Panel Grid.Row="1">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Padding="0,0,8,0">
-              <ItemsControl ItemsSource="{Binding Tasks}" Margin="-8,0,-8,40">
-                <ItemsControl.ItemsPanel>
-                  <ItemsPanelTemplate>
-                    <UniformGrid Columns="2" />
-                  </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:AutomationTaskRow">
-                    <StackPanel>
-                      <Border Classes="cardSlot">
-                        <Border Classes="gridCard"
+              <Border Classes="listGroup" Margin="0,0,0,40">
+                <ItemsControl ItemsSource="{Binding Tasks}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AutomationTaskRow">
+                      <StackPanel>
+                        <Border Classes="listRow"
                                 AutomationProperties.AutomationId="{Binding Id, StringFormat='job:{0}'}">
-                          <Grid RowDefinitions="Auto,*,Auto">
-                            <!-- 标题 + 行尾 ⋯（Run now / Edit / Toggle / Delete 都收进菜单）。 -->
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                              <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
-                              <Button Grid.Column="1" Classes="rowIconBtn" VerticalAlignment="Top"
-                                      ToolTip.Tip="More actions" AutomationProperties.Name="More actions">
-                                <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
-                                <Button.Flyout>
-                                  <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                    <MenuItem Header="Run now"
-                                              Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RunNowCommand}"
-                                              CommandParameter="{Binding}" />
-                                    <MenuItem Header="Edit"
-                                              Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).EditTaskCommand}"
-                                              CommandParameter="{Binding}" />
-                                    <MenuItem Header="{Binding ToggleText}"
-                                              Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
-                                              CommandParameter="{Binding}" />
-                                    <Separator />
-                                    <MenuItem Header="Delete task"
-                                              Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RequestDeleteCommand}"
-                                              CommandParameter="{Binding}" />
-                                  </MenuFlyout>
-                                </Button.Flyout>
-                              </Button>
-                            </Grid>
+                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <Border Grid.Column="0" Classes="rowIcon" VerticalAlignment="Center">
+                              <ctl:CoaxIcon Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            Foreground="{DynamicResource CoaxMuted}" Data="{StaticResource IconZap}" />
+                            </Border>
 
-                            <!-- 两行 prompt + 一行调度摘要。 -->
-                            <StackPanel Grid.Row="1" Spacing="2" Margin="0,10,0,0">
-                              <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" />
+                                <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                        Content="{Binding EnabledText}"
+                                        AutomationProperties.AutomationId="{Binding Id, StringFormat='job-toggle:{0}'}"
+                                        ToolTip.Tip="Click to enable or pause"
+                                        Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
+                                        CommandParameter="{Binding}" />
+                                <Border Grid.Column="2" Classes="statusChip" Classes.ok="{Binding StatusOk}"
+                                        Classes.err="{Binding StatusErr}" IsVisible="{Binding HasLastStatus}">
+                                  <TextBlock Classes="statusChipText" Text="{Binding LastStatus}" />
+                                </Border>
+                              </Grid>
+                              <TextBlock Classes="itemDesc" Text="{Binding PromptPreview}" MaxLines="1" />
                               <TextBlock Classes="meta" Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
                                          MaxLines="1" />
-                              <TextBlock Classes="meta" Text="{Binding MetaText}" MaxLines="1" />
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Classes="meta" Text="{Binding MetaText}" MaxLines="1" />
+                                <TextBlock Grid.Column="1" Classes="meta" Text="{Binding WorkspaceName}"
+                                           MaxWidth="150" ToolTip.Tip="{Binding WorkspaceName}" />
+                              </Grid>
                             </StackPanel>
 
-                            <!-- 底部：启停胶囊 + 上次结果 + 工作区。 -->
-                            <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6"
-                                  VerticalAlignment="Bottom">
-                              <Button Grid.Column="0" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                      Content="{Binding EnabledText}"
-                                      AutomationProperties.AutomationId="{Binding Id, StringFormat='job-toggle:{0}'}"
-                                      ToolTip.Tip="Click to enable or pause"
-                                      Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
-                                      CommandParameter="{Binding}" />
-                              <Border Grid.Column="1" Classes="statusChip" Classes.ok="{Binding StatusOk}"
-                                      Classes.err="{Binding StatusErr}" IsVisible="{Binding HasLastStatus}">
-                                <TextBlock Classes="statusChipText" Text="{Binding LastStatus}" />
-                              </Border>
-                              <TextBlock Grid.Column="2" Classes="meta" Text="{Binding WorkspaceName}"
-                                         HorizontalAlignment="Right" MaxWidth="150"
-                                         ToolTip.Tip="{Binding WorkspaceName}" />
-                            </Grid>
+                            <Button Grid.Column="2" Classes="rowIconBtn" VerticalAlignment="Center"
+                                    ToolTip.Tip="More actions" AutomationProperties.Name="More actions">
+                              <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
+                              <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                  <MenuItem Header="Run now"
+                                            Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RunNowCommand}"
+                                            CommandParameter="{Binding}" />
+                                  <MenuItem Header="Edit"
+                                            Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).EditTaskCommand}"
+                                            CommandParameter="{Binding}" />
+                                  <MenuItem Header="{Binding ToggleText}"
+                                            Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).ToggleCommand}"
+                                            CommandParameter="{Binding}" />
+                                  <Separator />
+                                  <MenuItem Header="Delete task"
+                                            Command="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext).RequestDeleteCommand}"
+                                            CommandParameter="{Binding}" />
+                                </MenuFlyout>
+                              </Button.Flyout>
+                            </Button>
                           </Grid>
                         </Border>
-                      </Border>
-                      <!-- 点 Edit 在卡片下方展开编辑器（同一时刻只展开一条）。 -->
-                      <ctl:CollapsiblePanel Margin="8,0,8,12"
-                                           ContentContext="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext)}"
-                                           IsExpanded="{Binding IsEditing}"
-                                           DeferredTemplate="{StaticResource AutomationInlineEditor}" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
+                        <!-- 点 Edit 在行下方展开编辑器（同一时刻只展开一条）。 -->
+                        <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:AutomationPageViewModel)DataContext)}"
+                                             IsExpanded="{Binding IsEditing}"
+                                             DeferredTemplate="{StaticResource AutomationInlineEditor}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Border>
             </ScrollViewer>
 
             <!-- 空态：低对比圆角框 + 单行说明 + 一个动作。 -->
