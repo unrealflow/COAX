@@ -44,10 +44,10 @@ $hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
 $superLock = Join-Path $aotLockDir 'Coax.SuperAgent.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
-# AOT 工具链走 NuGet 运行时包，版本默认跟随本机 SDK。SDK 10.0.300 自带 ILCompiler 10.0.8，
-# 命中 GHSA-p3jp-9v83-76w9（NU1903，patched 10.0.14）。固定到 10.0.16（与 CI 的 SDK 10.0.405 一致），
-# 这样旧 SDK 也能取到已修复的 ILCompiler / NativeAOT 运行时包；SDK 升到更高补丁后再抬这个值。
-$runtimeFrameworkVersion = '10.0.16'
+# AOT 工具链走 NuGet 运行时包，版本跟随 .NET 11 运行时（11.0.1 为 NuGet 上最新补丁）。
+# 之前 .NET 10 固定 10.0.16 是为绕开 ILCompiler 10.0.8 的 GHSA-p3jp-9v83-76w9（NU1903）；
+# 11.0.1 是否包含该修复未单独核对，SDK 升到更高补丁后再抬这个值。
+$runtimeFrameworkVersion = '11.0.1'
 
 # 随包 ConPTY 二进制不入库：发布前补齐（失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop "Coax.Desktop\conpty\$Runtime\conpty.dll"

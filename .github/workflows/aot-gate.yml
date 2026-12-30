@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       # 单测先跑：几分钟内暴露逻辑回归，不用等 10 分钟的 AOT 发布。
       - name: server 单测
