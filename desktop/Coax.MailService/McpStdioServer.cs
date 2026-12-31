@@ -157,7 +157,7 @@ internal sealed class McpStdioServer
             case "tools/list":
             {
                 var array = new JsonArray();
-                foreach (var definition in _tools.Definitions()) array.Add(definition);
+                foreach (var definition in _tools.Definitions()) array.Add((JsonNode)definition);
                 return Result(id, new JsonObject { ["tools"] = array });
             }
 

@@ -22,7 +22,7 @@
     artifacts\win-x64-aot\Coax.MockAgent.exe    AOT mock（--mock 零额度）
     artifacts\win-x64-aot\Coax.AcpHost.exe      AOT ACP 宿主（agent 进程隔离）
     artifacts\win-x64-aot\Coax.AgentHost.exe    AOT Agent 宿主子进程（懒启动 / 免重启重载）
-    artifacts\win-x64-aot\Coax.MailService.exe  邮箱服务（自包含单文件 IL；桌面只经它读写邮箱）
+    artifacts\win-x64-aot\Coax.MailService.exe  邮箱服务（NativeAOT；桌面只经它读写邮箱）
     artifacts\win-x64-aot-spike\Coax.Spike.exe  bench 用的无头场景运行器（默认发，-SkipSpike 可跳过）
 
 退出码与 build.ps1 一致：0 成功（含跳过）；1 编译/发布失败；2 缺少工程文件；3 产物被占用。

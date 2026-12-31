@@ -188,10 +188,8 @@ foreach ($f in Get-ChildItem -LiteralPath $agentOut -Recurse -File) {
 Remove-Item -LiteralPath $agentOut -Recurse -Force
 Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
-# 邮箱服务（2026-12-29）：桌面只经这个子进程读写邮箱，缺了邮箱面板整页不可用（不做进程内回退）。
-# 自包含单文件 + 压缩（约 37 MiB）：MailKit 未做 NativeAOT 校验，IL 包与 AOT 包共用同一份 exe。
-# 不走 AOT 的另一个原因：桌面 Directory.Build.props 开了 -p:EnableAotAnalyzer，MailKit 的
-# trim 告警在 TreatWarningsAsErrors 下会把发布直接判失败。
+# 邮箱服务：桌面只经这个子进程读写邮箱，缺了邮箱面板整页不可用（不做进程内回退）。
+# IL 基线包保持自包含单文件 + 压缩（与整包同形态）；NativeAOT 包（publish-aot.ps1）里是原生单文件。
 $mailOut = Join-Path $out 'mailservice'
 $mailArgs = @(
     'publish', $mailProject,

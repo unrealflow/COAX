@@ -162,7 +162,7 @@ internal sealed class MailTools
         {
             foreach (var row in status.Accounts)
             {
-                accountRows.Add(new JsonObject
+                accountRows.Add((JsonNode)new JsonObject
                 {
                     ["accountId"] = row.AccountId,
                     ["name"] = row.Name,
@@ -194,7 +194,7 @@ internal sealed class MailTools
     {
         var config = MailSecretStore.LoadAccounts(_home);
         var array = new JsonArray();
-        foreach (var account in config.Accounts) array.Add(AccountJson(account));
+        foreach (var account in config.Accounts) array.Add((JsonNode)AccountJson(account));
         return ToolResult.Ok($"{config.Accounts.Count} account(s)", new JsonObject
         {
             ["accounts"] = array,
@@ -276,7 +276,7 @@ internal sealed class MailTools
         var items = new JsonArray();
         foreach (var item in result.Items)
         {
-            items.Add(new JsonObject
+            items.Add((JsonNode)new JsonObject
             {
                 ["uid"] = item.Uid,
                 ["date"] = item.Date.ToString("O"),
@@ -323,7 +323,7 @@ internal sealed class MailTools
         var attachments = new JsonArray();
         foreach (var attachment in mail.Attachments)
         {
-            attachments.Add(new JsonObject
+            attachments.Add((JsonNode)new JsonObject
             {
                 ["fileName"] = attachment.FileName,
                 ["contentType"] = attachment.ContentType,
@@ -376,7 +376,7 @@ internal sealed class MailTools
     {
         var config = MailStore.LoadRules(_home);
         var array = new JsonArray();
-        foreach (var rule in config.Rules) array.Add(rule.ToJson());
+        foreach (var rule in config.Rules) array.Add((JsonNode)rule.ToJson());
         return ToolResult.Ok($"{config.Rules.Count} rule(s)", new JsonObject
         {
             ["rules"] = array,
@@ -429,7 +429,7 @@ internal sealed class MailTools
         var array = new JsonArray();
         foreach (var item in queue.Take(limit))
         {
-            array.Add(new JsonObject
+            array.Add((JsonNode)new JsonObject
             {
                 ["id"] = item.Id,
                 ["ruleId"] = item.RuleId,
@@ -456,7 +456,7 @@ internal sealed class MailTools
         var array = new JsonArray();
         foreach (var entry in entries)
         {
-            array.Add(new JsonObject
+            array.Add((JsonNode)new JsonObject
             {
                 ["at"] = entry.At.ToString("O"),
                 ["kind"] = entry.Kind,
@@ -526,7 +526,7 @@ internal sealed class MailTools
             if (events.Count > 0)
             {
                 var array = new JsonArray();
-                foreach (var entry in events.Take(20)) array.Add(EventJson(entry));
+                foreach (var entry in events.Take(20)) array.Add((JsonNode)EventJson(entry));
                 return ToolResult.Ok($"{events.Count} event(s)", new JsonObject { ["events"] = array });
             }
             if (DateTimeOffset.UtcNow >= deadline)

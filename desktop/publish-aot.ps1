@@ -12,7 +12,7 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
 
 产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
 + Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.AgentHost.exe（AOT Agent 宿主）
-+ Coax.MailService.exe（邮箱服务，自包含单文件 IL：MailKit 未做 NativeAOT 校验）。
++ Coax.MailService.exe（邮箱服务，NativeAOT 原生单文件）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功后把形态写进 artifacts\.publish-form-<Runtime>-aot.txt，run-aot.ps1 据此判断要不要重发。
 #>
@@ -42,6 +42,7 @@ $desktopLock = Join-Path $aotLockDir 'Coax.Desktop.lock.json'
 $mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
 $hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
 $agentLock = Join-Path $aotLockDir 'Coax.AgentHost.lock.json'
+$mailLock = Join-Path $aotLockDir 'Coax.MailService.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
 # AOT 工具链走 NuGet 运行时包，版本跟随 .NET 11 运行时（11.0.1 为 NuGet 上最新补丁）。
@@ -236,9 +237,8 @@ foreach ($f in Get-ChildItem -LiteralPath $agentOut -Recurse -File) {
 Remove-Item -LiteralPath $agentOut -Recurse -Force
 Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
-# 邮箱服务（2026-12-29）：与 IL 包共用同一份自包含单文件（约 37 MiB）。MailKit 未做 NativeAOT
-# 校验，且桌面 Directory.Build.props 开了 AOT 分析器 + TreatWarningsAsErrors，AOT 发布会被 trim
-# 告警判失败；单文件自包含 IL 在 AOT 包目录里同样能直接运行，不依赖系统 .NET。
+# 邮箱服务：MailKit / MimeKit 已通过 NativeAOT 分析（JsonArray.Add 泛型重载改为 JsonNode 重载），
+# 与其余 exe 一样原生发布，不再保留 IL 单文件回退。
 $mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $mailOut = Join-Path $out 'mailservice'
 $mailArgs = @(
@@ -246,10 +246,19 @@ $mailArgs = @(
     '-c', $Configuration,
     '-r', $Runtime,
     '--self-contained', 'true',
-    '-p:PublishSingleFile=true',
-    '-p:EnableCompressionInSingleFile=true',
+    # AOT 的隐式包写独立锁文件，不污染 IL 链路的 packages.lock.json。
+    "-p:NuGetLockFilePath=$mailLock",
+    "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
+    '-p:PublishAot=true',
+    '-p:PublishTrimmed=true',
+    '-p:TrimMode=full',
+    '-p:JsonSerializerIsReflectionEnabledByDefault=false',
+    '-p:EnableTrimAnalyzer=true',
+    '-p:EnableAotAnalyzer=true',
     '-p:DebugType=none',
+    '-p:StripSymbols=true',
     '-p:GenerateDocumentationFile=false',
+    '-p:PublishSingleFile=false',
     '-o', $mailOut
 )
 dotnet @mailArgs
@@ -258,9 +267,15 @@ $mailExe = Join-Path $mailOut 'Coax.MailService.exe'
 if (-not (Test-Path -LiteralPath $mailExe)) { Write-Output "MAILSERVICE-MISSING $mailExe"; exit 1 }
 & $mailExe --selftest --home (Join-Path $mailOut 'selftest-home')
 if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
-Copy-Item -LiteralPath $mailExe -Destination (Join-Path $out 'Coax.MailService.exe') -Force
+$added = 0
+foreach ($f in Get-ChildItem -LiteralPath $mailOut -File) {
+    $dest = Join-Path $out $f.Name
+    if (Test-Path -LiteralPath $dest) { continue }
+    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+    $added++
+}
 Remove-Item -LiteralPath $mailOut -Recurse -Force
-Write-Output "MAILSERVICE-MERGE added=1"
+Write-Output ("MAILSERVICE-MERGE added={0}" -f $added)
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
