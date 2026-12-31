@@ -266,47 +266,72 @@ public static class R1Scenario
                 && jobsB[0].Id == "job-b",
                 $"a={jobsA.Count} b={jobsB.Count} a0='{(jobsA.Count > 0 ? jobsA[0].Id : "-")}'");
 
-            var saved = JsonNode.Parse(File.ReadAllText(AutomationService.CronPath))!.AsObject();
-            var array = (JsonArray)saved["jobs"]!;
-            var workspaces = array.Select(x => x?["workspace"]?.GetValue<string>() ?? "").ToList();
+            // 存储契约（workspace-store-split）：工作区作业写各自 .wci/automation/jobs.json，
+            // 全局 cron.json 只留 @super / @all / @control / 空工作区作业。
+            var (idsA, workspacesA) = ReadCronJobs(AutomationService.WorkspaceJobsPath(wsA));
+            var (idsB, workspacesB) = ReadCronJobs(AutomationService.WorkspaceJobsPath(wsB));
+            var (globalIds, _) = ReadCronJobs(AutomationService.CronPath);
             Check(failures, "R8-CRON-PERSIST",
-                array.Count == 2 && workspaces.Any(w => w.EndsWith("ws-a", StringComparison.OrdinalIgnoreCase))
-                                 && workspaces.Any(w => w.EndsWith("ws-b", StringComparison.OrdinalIgnoreCase)),
-                $"jobs={array.Count} workspaces='{string.Join(",", workspaces)}'");
+                idsA.SequenceEqual(["job-a"]) && idsB.SequenceEqual(["job-b"])
+                && workspacesA.Count == 1 && workspacesA[0].EndsWith("ws-a", StringComparison.OrdinalIgnoreCase)
+                && workspacesB.Count == 1 && workspacesB[0].EndsWith("ws-b", StringComparison.OrdinalIgnoreCase)
+                && globalIds.Count == 0,
+                $"a='{string.Join(",", idsA)}' b='{string.Join(",", idsB)}' global='{string.Join(",", globalIds)}'");
 
             // 原子写入：临时文件不残留。
-            var leftovers = Directory.EnumerateFiles(home, "cron.json.tmp-*").ToList();
+            var leftovers = new[] { home, wsA, wsB }
+                .SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+                .Where(f => Path.GetFileName(f).Contains(".tmp-", StringComparison.Ordinal))
+                .ToList();
             Check(failures, "R9-CRON-ATOMIC", leftovers.Count == 0, $"tmp={leftovers.Count}");
 
-            // 写锁被占：cron 写入放弃而不是无锁覆盖；锁释放后的下一次写入把内存里的作业补上。
-            var beforeLock = File.ReadAllText(AutomationService.CronPath);
-            using (AtomicFile.Acquire(AutomationService.CronPath, TimeSpan.FromMilliseconds(100)))
+            // 写锁被占：工作区 jobs.json 写入放弃而不是无锁覆盖；锁释放后的下一次写入把内存里的作业补上。
+            var wsAPath = AutomationService.WorkspaceJobsPath(wsA);
+            var beforeLock = File.ReadAllText(wsAPath);
+            using (WorkspaceStore.Acquire(wsAPath, TimeSpan.FromMilliseconds(100)))
             {
                 a.AddJob("job-c", "*/7 * * * *", "提醒 C");
-                var afterLock = File.ReadAllText(AutomationService.CronPath);
+                var afterLock = File.ReadAllText(wsAPath);
                 Check(failures, "R9-CRON-LOCK-STRICT", afterLock == beforeLock,
                     $"unchanged={afterLock == beforeLock}");
             }
             a.AddJob("job-d", "*/8 * * * *", "提醒 D");
             var jobsAfter = a.Jobs;
+            var (diskAfterLock, _) = ReadCronJobs(wsAPath);
             Check(failures, "R9-CRON-LOCK-RETRY",
-                jobsAfter.Any(j => j.Id == "job-c") && jobsAfter.Any(j => j.Id == "job-d"),
-                $"jobs='{string.Join(",", jobsAfter.Select(j => j.Id))}'");
+                jobsAfter.Any(j => j.Id == "job-c") && jobsAfter.Any(j => j.Id == "job-d")
+                && diskAfterLock.Contains("job-c") && diskAfterLock.Contains("job-d"),
+                $"jobs='{string.Join(",", jobsAfter.Select(j => j.Id))}' disk='{string.Join(",", diskAfterLock)}'");
 
-            // 换名后被非协作写入者覆盖成无 rev / 空作业表：重新读盘合并，已有作业不消失。
+            // 换名后被非协作写入者覆盖成无 rev / 空作业表：全局文件写后按 rev 校验，重新读盘合并，已有作业不消失。
+            AutomationService.UpsertJob("job-g", "", "*/5 * * * *", "全局提醒 G", "");
+            var cronPath = AutomationService.CronPath;
             AtomicFile.AfterWriteForTest = path =>
-                File.WriteAllText(path, new JsonObject { ["version"] = 1, ["jobs"] = new JsonArray() }.ToJsonString());
-            a.AddJob("job-e", "*/9 * * * *", "提醒 E");
-            var savedAfter = JsonNode.Parse(File.ReadAllText(AutomationService.CronPath))!.AsObject();
-            var ids = ((JsonArray)savedAfter["jobs"]!).Select(x => x?["id"]?.GetValue<string>() ?? "").ToList();
+            {
+                if (string.Equals(path, cronPath, StringComparison.OrdinalIgnoreCase))
+                    File.WriteAllText(path, new JsonObject { ["version"] = 1, ["jobs"] = new JsonArray() }.ToJsonString());
+            };
+            AutomationService.UpsertJob("job-h", "", "*/6 * * * *", "全局提醒 H", "");
+            var (globalAfterMerge, _) = ReadCronJobs(cronPath);
             Check(failures, "R9-CRON-OVERWRITE-MERGED",
-                ids.Contains("job-a") && ids.Contains("job-e"),
-                $"ids='{string.Join(",", ids)}'");
+                globalAfterMerge.Contains("job-g") && globalAfterMerge.Contains("job-h"),
+                $"ids='{string.Join(",", globalAfterMerge)}'");
         }
         finally
         {
             Environment.SetEnvironmentVariable("CHATACP_HOME", previous);
         }
+    }
+
+    /// <summary>读 cron 作业文件的 id 与 workspace 列；文件不存在按空表处理。</summary>
+    private static (List<string> Ids, List<string> Workspaces) ReadCronJobs(string path)
+    {
+        if (!File.Exists(path)) return ([], []);
+        var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        var array = (JsonArray)saved["jobs"]!;
+        return (
+            array.Select(x => x?["id"]?.GetValue<string>() ?? "").ToList(),
+            array.Select(x => x?["workspace"]?.GetValue<string>() ?? "").ToList());
     }
 
     /// <summary>R4：额度是客户端级租约 —— 满额拒绝、释放可复用、重复 Dispose 只减一次。</summary>
