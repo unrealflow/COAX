@@ -2,15 +2,13 @@
 发布脚本：产出 win64 自包含、无 PDB 的合规包（默认上限 200 MiB），供 build.ps1 / run.ps1 默认消费。
 
 用法：
-    pwsh -File publish.ps1                         # 默认：目录形态（exe + 依赖），自包含 win-x64，无 PDB，纯 IL
-    pwsh -File publish.ps1 -SingleFile             # 单文件形态（1 个 exe；每次换包后的首次启动多 ~3.5 s 解压）
-    pwsh -File publish.ps1 -SingleFile -Compress   # 单文件 + 压缩（约 47 MiB，首次启动更慢）
+    pwsh -File publish.ps1                         # 目录形态（exe + 依赖），自包含 win-x64，无 PDB，纯 IL
     pwsh -File publish.ps1 -NoClean                # 保留上次输出目录
     pwsh -File publish.ps1 -MaxSizeMB 200          # 体积闸门（默认 200，超出即失败）
     pwsh -File publish.ps1 -SkipAcpHost            # 不带 ACP 宿主（运行期回退同进程，会写告警文件）
 
-产物：<repo>/artifacts/<runtime>/（含 Coax.AgentHost.exe：Agent 独立进程宿主，必需；Coax.MailService.exe：
-邮箱服务自包含单文件，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
+产物：<repo>/artifacts/<runtime>/（含 Coax.AgentHost.exe：Agent 独立进程宿主，必需；Coax.MailService.exe 与同目录
+依赖：邮箱服务，目录形态合并，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功前检查必需文件与 Coax.Desktop.dll 的编译 XAML 标记，并在目录根写 .coax-package.json（文件大小/SHA256、
 源码指纹与构建参数）；结构或清单校验失败打印 PACKAGE-INVALID 并退出 1。
 发布成功后把形态写进 artifacts\.publish-form-<runtime>.txt（固定 il：开发用 IL，发布用 AOT，无 R2R 中间态），
@@ -19,8 +17,6 @@ run.ps1 据此判断要不要重发。
 param(
     [string]$Runtime = 'win-x64',
     [string]$Configuration = 'Release',
-    [switch]$SingleFile,
-    [switch]$Compress,
     [int]$MaxSizeMB = 200,
     [switch]$NoClean,
     [switch]$SkipMockAgent,
@@ -69,23 +65,16 @@ $publishArgs = @(
     '--self-contained', 'true',
     '-p:DebugType=none',
     '-p:GenerateDocumentationFile=false',
+    '-p:PublishSingleFile=false',
     "-p:PublishReadyToRun=false",
     '-o', $out
 )
-if ($SingleFile) {
-    $publishArgs += '-p:PublishSingleFile=true'
-    $publishArgs += '-p:IncludeNativeLibrariesForSelfExtract=true'
-    if ($Compress) { $publishArgs += '-p:EnableCompressionInSingleFile=true' }
-}
-else {
-    $publishArgs += '-p:PublishSingleFile=false'
-}
 
 dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 
 # --mock 零额度冒烟要用 MockAgent：目录形态合并进主包根目录（应用目录优先于 bin 回退）。
-# 主包已有同一份 BCL，只补缺失文件；单文件形态会把 70 MB 运行时再打一份。
+# 主包已有同一份 BCL，只补缺失文件，子 exe 共享主包运行时。
 if (-not $SkipMockAgent) {
     $mockOut = Join-Path $out 'mock'
     $mockArgs = @(
@@ -189,15 +178,14 @@ Remove-Item -LiteralPath $agentOut -Recurse -Force
 Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
 # 邮箱服务：桌面只经这个子进程读写邮箱，缺了邮箱面板整页不可用（不做进程内回退）。
-# IL 基线包保持自包含单文件 + 压缩（与整包同形态）；NativeAOT 包（publish-aot.ps1）里是原生单文件。
+# 与其余 exe 一样目录形态发布并合并进主包根目录，共享主包 BCL。
 $mailOut = Join-Path $out 'mailservice'
 $mailArgs = @(
     'publish', $mailProject,
     '-c', $Configuration,
     '-r', $Runtime,
     '--self-contained', 'true',
-    '-p:PublishSingleFile=true',
-    '-p:EnableCompressionInSingleFile=true',
+    '-p:PublishSingleFile=false',
     '-p:DebugType=none',
     '-p:GenerateDocumentationFile=false',
     '-o', $mailOut
@@ -207,12 +195,23 @@ if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-PUBLISH-FAILED exit=$LASTEX
 $mailExe = Join-Path $mailOut 'Coax.MailService.exe'
 if (-not (Test-Path -LiteralPath $mailExe)) { Write-Output "MAILSERVICE-MISSING $mailExe"; exit 1 }
 # 产物当场自检（协议协商 / 工具清单 / 凭据加密与迁移 10 项，不联网）；坏包不进发布目录。
-$mailHome = Join-Path $mailOut 'selftest-home'
+$mailHome = Join-Path ([IO.Path]::GetTempPath()) ("coax-mail-selftest-" + [guid]::NewGuid().ToString('N'))
 & $mailExe --selftest --home $mailHome
-if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
-Copy-Item -LiteralPath $mailExe -Destination (Join-Path $out 'Coax.MailService.exe') -Force
+$mailSelfTestExit = $LASTEXITCODE
+if (Test-Path -LiteralPath $mailHome) { Remove-Item -LiteralPath $mailHome -Recurse -Force }
+if ($mailSelfTestExit -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$mailSelfTestExit"; exit 1 }
+$added = 0
+foreach ($f in Get-ChildItem -LiteralPath $mailOut -Recurse -File) {
+    $rel = $f.FullName.Substring($mailOut.Length + 1)
+    $dest = Join-Path $out $rel
+    if (Test-Path -LiteralPath $dest) { continue }
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
+    Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+    $added++
+}
 Remove-Item -LiteralPath $mailOut -Recurse -Force
-Write-Output "MAILSERVICE-MERGE added=1"
+Write-Output ("MAILSERVICE-MERGE added={0}" -f $added)
 
 # Coax.Spike 是 IL/AOT 对比的效率运行器：单独目录，不进主包（否则它的依赖会计入包体）。
 if (-not $SkipSpike) {
@@ -235,7 +234,7 @@ if (-not $SkipSpike) {
     Write-Output ("SPIKE-OUT {0}" -f $spikeOut)
 }
 
-# SkiaSharp / HarfBuzzSharp 会把包内原生 .pdb 复制进发布目录（约 100 MiB），单文件/目录都不该带。
+# SkiaSharp / HarfBuzzSharp 会把包内原生 .pdb 复制进发布目录（约 100 MiB），目录形态也不该带。
 Get-ChildItem $out -Recurse -File -Filter *.pdb -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $files = @(Get-ChildItem $out -Recurse -File)
@@ -243,7 +242,7 @@ $sizeMb = [math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1)
 $pdbs = @($files | Where-Object { $_.Extension -eq '.pdb' })
 
 Write-Output ("OUT {0}" -f $out)
-Write-Output ("FORM {0}  runtime={1}  self-contained" -f $(if ($SingleFile) { 'single-file' } else { 'folder' }), $Runtime)
+Write-Output ("FORM folder  runtime={0}  self-contained" -f $Runtime)
 Write-Output ("SIZE {0:N1} MiB  FILES {1}  PDB {2}  LIMIT {3} MiB" -f $sizeMb, $files.Count, $pdbs.Count, $MaxSizeMB)
 
 if ($pdbs.Count -gt 0) {
@@ -256,8 +255,7 @@ if ($sizeMb -gt $MaxSizeMB) {
 }
 
 # 结构校验在写清单之前：缺宿主/缺 exe/DLL 没有编译 XAML 标记的包不算发布成功。
-# 单文件形态没有同目录 Coax.Desktop.dll，只能校验必需载体文件。
-$structure = Test-CoaxPackageStructure -Dir $out -SingleFile:($SingleFile.IsPresent) `
+$structure = Test-CoaxPackageStructure -Dir $out `
     -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireAgentHost -RequireMailService
 if (-not $structure.Ok) {
     Write-Output "PACKAGE-INVALID $out  $($structure.Reasons -join '；')"
@@ -271,7 +269,7 @@ Write-Output "PACKAGE-MANIFEST $manifestPath  files=$manifestFiles"
 
 if ($SourceFingerprint) {
     $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $out -ExpectedFingerprint $SourceFingerprint `
-        -SingleFile:($SingleFile.IsPresent) -RequireMockAgent:(-not $SkipMockAgent) `
+        -RequireMockAgent:(-not $SkipMockAgent) `
         -RequireAcpHost:(-not $SkipAcpHost) -RequireAgentHost -RequireMailService
     if (-not $packageCheck.Ok) {
         Write-Output "PACKAGE-INVALID $out  $($packageCheck.Reasons -join '；')"
@@ -281,7 +279,7 @@ if ($SourceFingerprint) {
 }
 
 # 形态标记放在发布目录外：run.ps1 看到旧标记（或没有标记）就重发。
-# 自定义 -OutputDir 是旁路产物（例如单文件对比），不能改写默认基线的标记。
+# 自定义 -OutputDir 是旁路产物（例如对比评测），不能改写默认基线的标记。
 $form = 'il'
 if ($OutputDir) {
     Write-Output "FORM-TAG skipped  custom-out=$out"

@@ -47,7 +47,7 @@ dotnet publish desktop/Coax.MailService/Coax.MailService.csproj -c Release -r li
 
 未验证：Windows（win-x64）上的 `publish-aot.ps1` 整链与 `--selftest` 10/10；本机无 pwsh / Windows 运行环境。
 
-## 4. 为什么仍保留 IL 单文件给 `publish.ps1`
+## 4. 为什么仍保留 IL 单文件给 `publish.ps1`（2026-12-31 后续：已改为目录形态，见 `2026-12-31-two-package-paths-unified.md`）
 
 `desktop/publish.ps1` 是 IL 基线链路，桌面与伴随 exe 都是多文件 IL 共享主包 BCL；邮箱服务在该链路保持
 自包含单文件 + 压缩即可。`publish-aot.ps1` 的包（`run-aot.ps1` 消费）现在邮箱服务也是原生 AOT exe。

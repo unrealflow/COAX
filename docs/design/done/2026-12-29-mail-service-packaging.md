@@ -1,4 +1,4 @@
-状态：已完成（2026-12-29 归档）；2026-12-31 跟进：`publish-aot.ps1` 的邮箱服务已改 NativeAOT 原生发布，见 `docs/design/done/2026-12-31-mail-service-nativeaot.md`
+状态：已完成（2026-12-29 归档）；2026-12-31 跟进：`publish-aot.ps1` 的邮箱服务已改 NativeAOT 原生发布，见 `docs/design/done/2026-12-31-mail-service-nativeaot.md`；同日两条发布路径统一为目录形态、SingleFile 关闭、self-contained（IL 共享主包运行时），本文中的「自包含单文件 + 压缩」已被取代，见 `docs/design/done/2026-12-31-two-package-paths-unified.md`
 
 # 发布链路带上邮箱服务：run.ps1 / run-aot.ps1 一并产出 Coax.MailService.exe
 

@@ -39,8 +39,6 @@ function Get-CoaxBuildFingerprint {
         [string]$Configuration,
         [bool]$DevMode,
         [bool]$PackageMode,
-        [bool]$SingleFile,
-        [bool]$Compress,
         [bool]$Probe,
         [string]$OutDirFull
     )
@@ -59,7 +57,7 @@ function Get-CoaxBuildFingerprint {
             }
             finally { $stream.Dispose() }
         }
-        $tail = [Text.Encoding]::UTF8.GetBytes("|$Variant|$Configuration|$DevMode|$PackageMode|$SingleFile|$Compress|$Probe|$OutDirFull")
+        $tail = [Text.Encoding]::UTF8.GetBytes("|$Variant|$Configuration|$DevMode|$PackageMode|$Probe|$OutDirFull")
         [void]$sha.TransformBlock($tail, 0, $tail.Length, $null, 0)
         [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
         return (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join '')
@@ -163,7 +161,6 @@ function Reset-CoaxDesktopRidCache {
 function Test-CoaxPackageStructure {
     param(
         [string]$Dir,
-        [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
         [switch]$RequireAgentHost,
@@ -177,13 +174,8 @@ function Test-CoaxPackageStructure {
     }
 
     $required = [System.Collections.Generic.List[string]]::new()
-    if ($SingleFile) {
-        $required.Add('Coax.Desktop.exe')
-    }
-    else {
-        foreach ($name in @('Coax.Desktop.exe', 'Coax.Desktop.dll', 'Coax.Desktop.deps.json', 'Coax.Desktop.runtimeconfig.json')) {
-            $required.Add($name)
-        }
+    foreach ($name in @('Coax.Desktop.exe', 'Coax.Desktop.dll', 'Coax.Desktop.deps.json', 'Coax.Desktop.runtimeconfig.json')) {
+        $required.Add($name)
     }
     if ($RequireAcpHost) {
         foreach ($name in @('Coax.AcpHost.exe', 'Coax.AcpHost.dll', 'Coax.AcpHost.deps.json', 'Coax.AcpHost.runtimeconfig.json')) {
@@ -196,8 +188,11 @@ function Test-CoaxPackageStructure {
         }
     }
     if ($RequireMockAgent) { $required.Add('Coax.MockAgent.exe') }
-    # 邮箱服务自包含单文件：发布时只落一个 exe（压缩单文件不产生旁挂 dll / deps）。
-    if ($RequireMailService) { $required.Add('Coax.MailService.exe') }
+    if ($RequireMailService) {
+        foreach ($name in @('Coax.MailService.exe', 'Coax.MailService.dll', 'Coax.MailService.deps.json', 'Coax.MailService.runtimeconfig.json')) {
+            $required.Add($name)
+        }
+    }
 
     foreach ($name in $required) {
         $path = Join-Path $Dir $name
@@ -210,10 +205,8 @@ function Test-CoaxPackageStructure {
         }
     }
 
-    if (-not $SingleFile) {
-        $xamlError = Test-CoaxCompiledXaml -AssemblyPath (Join-Path $Dir 'Coax.Desktop.dll')
-        if ($xamlError) { $reasons.Add($xamlError) }
-    }
+    $xamlError = Test-CoaxCompiledXaml -AssemblyPath (Join-Path $Dir 'Coax.Desktop.dll')
+    if ($xamlError) { $reasons.Add($xamlError) }
 
     return [pscustomobject]@{ Ok = ($reasons.Count -eq 0); Reasons = @($reasons) }
 }
@@ -270,7 +263,6 @@ function Test-CoaxPackageIntegrity {
         [string]$Dir,
         [string]$ExpectedFingerprint = '',
         [switch]$RequireCurrent,
-        [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
         [switch]$RequireAgentHost,
@@ -278,7 +270,7 @@ function Test-CoaxPackageIntegrity {
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
-    $structure = Test-CoaxPackageStructure -Dir $Dir -SingleFile:$SingleFile `
+    $structure = Test-CoaxPackageStructure -Dir $Dir `
         -RequireMockAgent:$RequireMockAgent -RequireAcpHost:$RequireAcpHost -RequireAgentHost:$RequireAgentHost `
         -RequireMailService:$RequireMailService
     foreach ($reason in $structure.Reasons) { $reasons.Add($reason) }
@@ -357,7 +349,6 @@ function Test-CoaxPackageIntegrity {
                 $current = Get-CoaxBuildFingerprint -Repo $Repo -SourceFiles $sourceFiles `
                     -Variant ([string]$inputs.variant) -Configuration ([string]$inputs.configuration) `
                     -DevMode ([bool]$inputs.devMode) -PackageMode ([bool]$inputs.packageMode) `
-                    -SingleFile ([bool]$inputs.singleFile) -Compress ([bool]$inputs.compress) `
                     -Probe ([bool]$inputs.probe) -OutDirFull ([string]$inputs.outDirFull)
                 if ($current -eq [string]$manifest.sourceFingerprint) {
                     $fresh = $true

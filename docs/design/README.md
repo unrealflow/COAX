@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-30。目录按状态划分，174 篇文档：待实现 4 篇、已完成 149 篇、废弃 21 篇。
+> 最后整理：2026-12-31。目录按状态划分，180 篇文档：待实现 4 篇、已完成 155 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 148 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 155 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -37,10 +37,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（149）
+## 3. 已完成（155）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `done/2026-12-31-two-package-paths-unified.md` | 两条发布路径统一：IL 路径统一目录形态（删除 `-SingleFile`/`-Compress`，邮箱服务改目录形态递归合并共享主包运行时）；AOT 路径全工程补 `-p:PublishSingleFile=false` 且邮箱服务递归合并；`package-integrity` 删除单文件分支、`-RequireMailService` 扩为四件 | 已完成（2026-12-31 归档）：linux-x64 实测 IL 邮箱服务目录 203 文件 / 196 同名共享，新增 7 个 / 2.90 MiB；`--selftest` 6 项通过（4 项 DPAPI 平台差异）；AOT 仅 1 个可执行文件 10.1 MiB；结构校验缺件报错生效；Windows 整链待补验 |
 | `done/2026-12-31-mail-service-nativeaot.md` | `Coax.MailService` 切 NativeAOT：9 处 `JsonArray.Add` 泛型调用改 `Add(JsonNode?)` 后 0 IL 告警；`publish-aot.ps1` 邮箱服务段改 AOT 参数；附多程序共享运行时调研结论 | 已完成（2026-12-31 归档）：linux-x64 AOT 产物 10.1 MiB（原 IL 单文件 39.3 MiB），MCP 19 工具与 MailKit IMAP/MIME 实测通过；`--selftest` 6/10，4 项因 Linux 无 DPAPI；Windows 侧待补验 |
 | `done/2026-12-30-aot-gate-net11-server-tfm.md` | aot-gate 失败 `95df173`（server 单测 NU1201）：`server/Directory.Build.props` 升 `net11.0`、`aot-gate.yml` `11.0.x`、`publish-aot.ps1` `11.0.1` | 已完成（2026-12-30 归档）：本机无 dotnet/pwsh 未实测，待推送后 run 复核 |
 | `done/2026-12-30-automation-cron-reload.md` | 进入 Automation 页与 `automation.refresh` 时重读 `cron.json`：新增 `AutomationService.ReloadFromDisk()` 并接入 `EnsureAutomationPage()` / `AutomationRefresh()` | 已完成（2026-12-30 归档）：未本地验证；CLI `automations` 仍无 `refresh` 动词，MCP 经 `coax_do` 触发 |

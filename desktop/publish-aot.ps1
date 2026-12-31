@@ -10,9 +10,9 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
     pwsh -File desktop\publish-aot.ps1 -MaxSizeMB 160           # 体积闸门（默认 160 MiB）
     pwsh -File desktop\publish-aot.ps1 -SkipAcpHost             # 不发布 ACP 宿主（MCP 端点随之不可用）
 
-产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
+产物：<OutputDir>\Coax.Desktop.exe + 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
 + Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.AgentHost.exe（AOT Agent 宿主）
-+ Coax.MailService.exe（邮箱服务，NativeAOT 原生单文件）。
++ Coax.MailService.exe 及同目录随包文件（邮箱服务，NativeAOT，目录形态）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功后把形态写进 artifacts\.publish-form-<Runtime>-aot.txt，run-aot.ps1 据此判断要不要重发。
 #>
@@ -109,6 +109,7 @@ $publishArgs = @(
     '-p:DebugType=none',
     '-p:StripSymbols=true',
     '-p:GenerateDocumentationFile=false',
+    '-p:PublishSingleFile=false',
     '-o', $out
 )
 
@@ -133,6 +134,7 @@ if (-not $SkipMockAgent) {
         '-p:DebugType=none',
         '-p:StripSymbols=true',
         '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
         '-o', $mockOut
     )
     dotnet @mockArgs
@@ -238,7 +240,7 @@ Remove-Item -LiteralPath $agentOut -Recurse -Force
 Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
 # 邮箱服务：MailKit / MimeKit 已通过 NativeAOT 分析（JsonArray.Add 泛型重载改为 JsonNode 重载），
-# 与其余 exe 一样原生发布，不再保留 IL 单文件回退。
+# 与其余 exe 一样原生目录形态发布并合并进主包根目录。
 $mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $mailOut = Join-Path $out 'mailservice'
 $mailArgs = @(
@@ -265,12 +267,18 @@ dotnet @mailArgs
 if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
 $mailExe = Join-Path $mailOut 'Coax.MailService.exe'
 if (-not (Test-Path -LiteralPath $mailExe)) { Write-Output "MAILSERVICE-MISSING $mailExe"; exit 1 }
-& $mailExe --selftest --home (Join-Path $mailOut 'selftest-home')
-if ($LASTEXITCODE -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+$mailHome = Join-Path ([IO.Path]::GetTempPath()) ("coax-mail-selftest-" + [guid]::NewGuid().ToString('N'))
+& $mailExe --selftest --home $mailHome
+$mailSelfTestExit = $LASTEXITCODE
+if (Test-Path -LiteralPath $mailHome) { Remove-Item -LiteralPath $mailHome -Recurse -Force }
+if ($mailSelfTestExit -ne 0) { Write-Output "MAILSERVICE-SELFTEST-FAILED exit=$mailSelfTestExit"; exit 1 }
 $added = 0
-foreach ($f in Get-ChildItem -LiteralPath $mailOut -File) {
-    $dest = Join-Path $out $f.Name
+foreach ($f in Get-ChildItem -LiteralPath $mailOut -Recurse -File) {
+    $rel = $f.FullName.Substring($mailOut.Length + 1)
+    $dest = Join-Path $out $rel
     if (Test-Path -LiteralPath $dest) { continue }
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
     Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
     $added++
 }
@@ -301,6 +309,7 @@ if (-not $SkipSpike) {
         '-p:DebugType=none',
         '-p:StripSymbols=true',
         '-p:GenerateDocumentationFile=false',
+        '-p:PublishSingleFile=false',
         '-o', $spikeOut
     )
     dotnet @spikeArgs

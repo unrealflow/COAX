@@ -262,14 +262,12 @@ if (-not $NoBuild) {
                     configuration = $Configuration
                     devMode       = $false
                     packageMode   = $true
-                    singleFile    = $false
-                    compress      = $false
                     probe         = $false
                     outDirFull    = ''
                 }
                 $fingerprint = Get-CoaxBuildFingerprint -Repo $repo -SourceFiles $sourceFiles -Variant $variant `
-                    -Configuration $Configuration -DevMode $false -PackageMode $true -SingleFile $false `
-                    -Compress $false -Probe $false -OutDirFull ''
+                    -Configuration $Configuration -DevMode $false -PackageMode $true `
+                    -Probe $false -OutDirFull ''
                 $fingerprintInputsJson = $fingerprintInputs | ConvertTo-Json -Compress
                 $targets = @(Get-ChildItem -LiteralPath $launchDir -File -Recurse -ErrorAction SilentlyContinue |
                     Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })

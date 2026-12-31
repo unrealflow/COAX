@@ -5,8 +5,6 @@
     pwsh -File build.ps1                      # 默认：发布合规包到中间目录 artifacts\win-x64-stage + 编出 MockAgent
     pwsh -File build.ps1 -Stage               # 与默认相同（保留兼容开关）：发布只落中间目录
     pwsh -File build.ps1 -StageDir <dir>      # 中间目录换到指定路径（run.ps1 自动传入）
-    pwsh -File build.ps1 -SingleFile          # 单文件形态（1 个 exe；换包后首次启动多 ~3.5 s 解压）
-    pwsh -File build.ps1 -SingleFile -Compress # 单文件 + 压缩（约 47 MiB）
     pwsh -File build.ps1 -Dev                 # 只做开发编译（desktop/Coax.slnx，保留 bin 下的 PDB）
     pwsh -File build.ps1 -Dev -Fast           # 开发编译的最快路径：只编 Coax.Desktop.csproj
     pwsh -File build.ps1 -Dev -Fast -OutDir <dir>  # 影子产物：编到独立目录，不与运行中的实例争 bin 的句柄
@@ -24,7 +22,7 @@
 
 源码与构建参数都没变、stage 产物通过完整性校验时直接跳过编译（打印 SKIP unchanged 并返回 0）：
 指纹覆盖 desktop/ 与 server/ChatACP.WorkerServer.Core/ 下的源文件内容（排除 bin/obj）、
-NuGet.config、本脚本、scripts\build\*.ps1，以及 -Configuration / -Dev / -Fast / -SingleFile / -Compress
+NuGet.config、本脚本、scripts\build\*.ps1，以及 -Configuration / -Dev / -Fast
 这些影响产物的参数；成功后写进 artifacts\.build-stamp-<变体>。
 跳过条件还要求 stage 的 .coax-package.json 清单、逐文件哈希和 Coax.Desktop.dll 的编译 XAML 标记全部通过；
 清单/结构不通过时打印 CLEAN-REBUILD reason=stage-invalid，清理 Desktop 的 RID 中间产物后重编，-Force 也做同样清理。
@@ -44,8 +42,6 @@ param(
     [switch]$NoElevate,
     [switch]$Force,
     [switch]$Publish,
-    [switch]$SingleFile,
-    [switch]$Compress,
     [switch]$Detailed,
     [switch]$Probe,
     [switch]$Stage,
@@ -115,7 +111,7 @@ $variant = if ($devMode) {
     "dev-$Configuration" + $(if ($Fast) { '-fast' } else { '-sln' }) + $(if ($packageMode) { '-pub' } else { '' }) + $(if ($Probe) { '-probe' } else { '' })
 }
 else {
-    "pkg-$Configuration" + $(if ($SingleFile) { '-single' } else { '-folder' }) + $(if ($Compress) { '-compress' } else { '' }) + '-il-stage'
+    "pkg-$Configuration-folder-il-stage"
 }
 if ($outFull) {
     # 影子目录各算一个变体：不同目录的产物集合互不满足，不能共用一份 stamp。
@@ -155,15 +151,12 @@ $fingerprintInputs = [ordered]@{
     configuration = $Configuration
     devMode       = [bool]$devMode
     packageMode   = [bool]$packageMode
-    singleFile    = [bool]$SingleFile.IsPresent
-    compress      = [bool]$Compress.IsPresent
     probe         = [bool]$Probe.IsPresent
     outDirFull    = [string]$outFull
 }
 $fingerprintInputsJson = $fingerprintInputs | ConvertTo-Json -Compress
 $fingerprint = Get-CoaxBuildFingerprint -Repo $repo -SourceFiles $sourceFiles -Variant $variant `
     -Configuration $Configuration -DevMode ([bool]$devMode) -PackageMode ([bool]$packageMode) `
-    -SingleFile ([bool]$SingleFile.IsPresent) -Compress ([bool]$Compress.IsPresent) `
     -Probe ([bool]$Probe.IsPresent) -OutDirFull ([string]$outFull)
 
 # 发布物不能只看 stamp：stage 可能被死机截断、清单缺失/文件被改、DLL 缺编译 XAML。
@@ -273,7 +266,7 @@ if ($packageMode -and -not $skipBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
 
     # 发布只落中间目录；最终目录的解锁与复制由 run.ps1 负责（启动前做，避免构建时打断在跑的实例）。
-    Write-Output "PUBLISH $Configuration win-x64  (single-file=$($SingleFile.IsPresent) il) -> stage"
+    Write-Output "PUBLISH $Configuration win-x64  (folder il) -> stage"
     $publishArgs = @{
         Configuration     = $Configuration
         Runtime           = 'win-x64'
@@ -281,8 +274,6 @@ if ($packageMode -and -not $skipBuild) {
         SourceFingerprint = $fingerprint
         FingerprintInputs = $fingerprintInputsJson
     }
-    if ($SingleFile) { $publishArgs.SingleFile = $true }
-    if ($Compress) { $publishArgs.Compress = $true }
     & $publishScript @publishArgs
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
     # 发布脚本自己会校验并写清单；这里再独立复核一遍，失败绝不写 stamp。

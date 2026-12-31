@@ -21,7 +21,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 
 | 脚本 | 作用 | 常用调用 |
 |---|---|---|
-| `build.ps1` | 默认把**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）发布到中间目录 `artifacts\win-x64-stage` + 编出 `Coax.MockAgent`；源码与参数未变且发布清单/文件哈希/编译 XAML 校验通过时直接跳过；stage 损坏时自动清理 Desktop RID 缓存重编 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制干净重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Detailed` 详细日志 |
+| `build.ps1` | 默认把**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）发布到中间目录 `artifacts\win-x64-stage` + 编出 `Coax.MockAgent`；源码与参数未变且发布清单/文件哈希/编译 XAML 校验通过时直接跳过；stage 损坏时自动清理 Desktop RID 缓存重编 | `pwsh -File build.ps1`；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制干净重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Detailed` 详细日志 |
 | `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根；启动前按发布清单校验 stage 与最终目录（文件哈希、编译 XAML、当前源码指纹），随后才复制/启动 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net11.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
 
 `desktop/publish.ps1` 是发布实现：目录形态默认，发布后递归删除 `*.pdb`（SkiaSharp/HarfBuzzSharp 会带入
@@ -37,12 +37,12 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 
 发布结束后 `publish.ps1` 在包目录根写 `.coax-package.json`：记录 runtime、源码指纹与参数、逐文件大小和 SHA256。
 写清单前会检查必需文件（Desktop、AcpHost、AgentHost、MockAgent 及运行时文件）和 `Coax.Desktop.dll` 里
-的已编译 XAML 标记（`XamlClosure_*` 嵌套类型；单文件形态只查载体文件）；失败打印 `PACKAGE-INVALID` 并退出 1，
+的已编译 XAML 标记（`XamlClosure_*` 嵌套类型）；失败打印 `PACKAGE-INVALID` 并退出 1，
 不会写形态标记或构建 stamp。校验助手在 `scripts/build/package-integrity.ps1`，被 build / publish / run 共用。
 
 `build.ps1` 还带增量跳过：把 `desktop/`、`server/ChatACP.WorkerServer.Core/` 下的源文件内容（排除 `bin` / `obj`）、
-`NuGet.config`、`build.ps1`、`scripts/build/*.ps1`、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`、
-`-SingleFile`、`-Compress`）算成指纹，成功后写到 `artifacts\.build-stamp-<变体>`。跳过还要求 stage 的清单和逐文件哈希通过；
+`NuGet.config`、`build.ps1`、`scripts/build/*.ps1`、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`）
+算成指纹，成功后写到 `artifacts\.build-stamp-<变体>`。跳过还要求 stage 的清单和逐文件哈希通过；
 若清单缺失、文件哈希不符或 DLL 缺编译 XAML，打印 `CLEAN-REBUILD reason=stage-invalid`，删除
 `desktop\Coax.Desktop\bin|obj\<cfg>\net11.0\win-x64` 后重编（`-Force` 也走同样清理），避免死机留下的半成品被
 MSBuild 增量缓存继续当成最新。下一次指纹一致且产物齐备就打印 `SKIP unchanged variant=…` 直接返回 0。
@@ -90,9 +90,10 @@ dotnet run --project Coax.Spike -c Debug -- basic <workdir>
 实发 agent（消耗额度）：`pwsh -File run.ps1 -Live`。
 
 发布合规包：`pwsh -File build.ps1` 发到中间目录 `artifacts/win-x64-stage`，`pwsh -File run.ps1` 解锁最终目录
-并复制到 `artifacts/win-x64/Coax.Desktop.exe`（目录形态，win-x64 自包含、纯 IL、无 PDB、106 MiB，不含 VS Code / node 依赖）。加 `-R2R` 改发预编译形态
-（包更大、冷启动更快）；单文件形态加 `-SingleFile`
-（换包后首次启动约多 3.5 s 解压），再加 `-Compress` 约 47 MiB。
+并复制到 `artifacts/win-x64/Coax.Desktop.exe`（目录形态，win-x64 自包含、纯 IL、无 PDB，不含 VS Code / node 依赖）。
+IL 路径统一为目录形态、SingleFile 关闭、self-contained：`Coax.MockAgent` / `Coax.AcpHost` / `Coax.AgentHost` /
+`Coax.MailService` 与桌面主程序共用同一份随包运行时文件。AOT 路径统一为 NativeAOT、目录形态、self-contained
+（`desktop/publish-aot.ps1`）。
 
 包体口径、启动耗实测与待修问题清单见 `docs/design/done/2026-11-14-coax-open-issues-and-startup.md`。
 
