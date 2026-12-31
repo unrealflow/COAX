@@ -42,7 +42,6 @@ public static class AtomicFile
     {
         for (var attempt = 0; ; attempt++)
         {
-            BeforeMoveAttemptForTest?.Invoke(attempt);
             try
             {
                 File.Move(temp, path, overwrite: true);
@@ -55,9 +54,6 @@ public static class AtomicFile
             }
         }
     }
-
-    /// <summary>回归注入：每次换名尝试前调用，参数为尝试序号（从 0 开始）。</summary>
-    internal static Action<int>? BeforeMoveAttemptForTest;
 
     /// <summary>回归注入：原子替换成功后执行一次。</summary>
     internal static Action<string>? AfterWriteForTest;
