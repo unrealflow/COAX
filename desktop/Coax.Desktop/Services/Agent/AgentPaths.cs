@@ -51,6 +51,23 @@ public static class AgentPaths
     /// <summary>解析工作区根的真实路径（目录遍历时缓存一次，避免逐项重复解析根）；失败返回 null。</summary>
     public static string? RealRoot(string workspaceRoot) => WorkspacePolicy.RealRoot(workspaceRoot);
 
+    /// <summary>完整路径是否位于工作区根内（含根本身）；按规范化后的路径前缀比较。</summary>
+    public static bool IsInside(string workspaceRoot, string fullPath)
+    {
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+            var full = Path.GetFullPath(fullPath);
+            if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase)) return true;
+            var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+            return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 遍历用逐项校验：条目词法上在根内、且真实路径也在已解析的根内（符号链接逃逸拒绝）。
     /// 根的真实路径由调用方用 <see cref="RealRoot"/> 解析一次后传入。

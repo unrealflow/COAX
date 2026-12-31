@@ -123,7 +123,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "agent"));
         // 需授权命令弹卡等用户裁决（卡片落在 Agent 会话流，设计 2026-12-29 §3）。
         _superRegistry.ApprovalHandler = RequestCommandApprovalAsync;
-        _superTools = new AgentTools(this);
+        _superTools = new AgentTools(this, _superRegistry);
         // 能力通道先起来：会话循环在子进程里跑，工具经这里按 tools/list 声明调用。
         _superCapability = AgentCapabilityServer.Start(_superRegistry, _superTools,
             line => AddLog(line, "agent"));

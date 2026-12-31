@@ -433,6 +433,14 @@ public partial class TerminalViewModel : ObservableObject
     public void SyncHostGrid(int cols, int rows)
     {
         if (!ControlMode || !Running || cols <= 0 || rows <= 0) return;
+        // 独立 PTY 宿主 / SSH 会话下 _host 没有运行，尺寸只能走当前会话；
+        // 只碰 _host 会让会话停在创建尺寸，全屏 TUI 按别的列宽排版后在本地面板里折行错乱。
+        if (_ptySession is { } session)
+        {
+            if (cols == session.Columns && rows == session.Rows) return;
+            session.Resize(cols, rows);
+            return;
+        }
         if (cols == _host.Columns && rows == _host.RowsCount) return;
         _host.Resize(cols, rows);
     }
@@ -936,15 +944,18 @@ public partial class TerminalViewModel : ObservableObject
         var targetScript = string.IsNullOrWhiteSpace(_cwd)
             ? ""
             : "Set-Location -LiteralPath '" + _cwd.Replace("'", "''") + "'";
+        // 远端默认终端是 pwsh，ssh 把命令行交给 pwsh -Command 解析：路径须用调用运算符 + 单引号，
+        // 写双引号会在本地 ssh 参数解析时被剥掉，远端把 C:\Program 当成命令名。
+        var invokeShell = "& '" + shell.Replace("'", "''") + "'";
         string remoteCommand;
         if (targetScript.Length > 0)
         {
             var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(targetScript));
-            remoteCommand = "\"" + shell + "\" -NoLogo -NoProfile -NoExit -EncodedCommand " + enc;
+            remoteCommand = invokeShell + " -NoLogo -NoProfile -NoExit -EncodedCommand " + enc;
         }
         else
         {
-            remoteCommand = "\"" + shell + "\" -NoLogo -NoProfile -NoExit";
+            remoteCommand = invokeShell + " -NoLogo -NoProfile -NoExit";
         }
         var sb = new StringBuilder();
         sb.Append("-tt -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new");

@@ -686,6 +686,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         TerminalSnapshotEnabled = _agentsConfig.GetBool("terminal", "snapshot") ?? true;
         ShellIntegrationEnabled = _agentsConfig.GetBool("terminal", "history") ?? false;
         ShowThinking = _agentsConfig.GetBool("ui", "showThinking") ?? true;
+        // Super agent 审批自动同意（默认开：不再逐条弹审批卡；可在设置页关闭回到逐条询问）。
+        AgentAutoApprove = _agentsConfig.GetBool("agent", "autoApprove") ?? true;
 
         // 默认页 = 文件游览器（资源管理器 + 文件查看器）：details 首个页签，
         // 工作台 / 终端 / 检查器都作为同类页签按需切换。

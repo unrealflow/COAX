@@ -73,9 +73,8 @@ internal sealed class McpToolBridge : IDisposable
         }
 
         _originalByRegistered.Clear();
-        var usedNames = new HashSet<string>(
-            AgentBuiltInToolFactory.BuiltInToolNames.Where(static name => !string.Equals(name, "request_user_input", StringComparison.Ordinal)),
-            StringComparer.Ordinal);
+        // 内置工具已全部禁用：能力通道工具按声明名原样注册（不再因内置名冲突追加 _2）。
+        var usedNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in declarations)
         {
             if (item is not JsonObject declaration) continue;

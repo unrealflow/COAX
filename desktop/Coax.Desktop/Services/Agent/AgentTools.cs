@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -133,6 +134,7 @@ public sealed class AgentTools
     private readonly IAgentToolHost _host;
     private readonly WebSearch _webSearch = new();
     private readonly GrokMemoryStore _memory = new();
+    private readonly IWorkspaceBackend? _backend;
     private bool _autoTurn;
 
     /// <summary>search.apiKey 已配置：<c>web_search</c> 才进入工具清单。</summary>
@@ -143,11 +145,14 @@ public sealed class AgentTools
 
     private readonly CoaxCommandRegistry? _registry;
 
-    /// <summary>命令注册表只为单测适配层保留（生产由能力通道直接分发命令）。</summary>
-    public AgentTools(IAgentToolHost host, CoaxCommandRegistry? registry = null)
+    /// <summary>工作区执行后端：未显式注入时按当前执行环境（本机 / SSH）每次取当前。</summary>
+    private IWorkspaceBackend Backend => _backend ?? WorkspaceBackends.Current;
+
+    public AgentTools(IAgentToolHost host, CoaxCommandRegistry? registry = null, IWorkspaceBackend? backend = null)
     {
         _host = host;
         _registry = registry;
+        _backend = backend;
     }
 
     internal IAgentToolHost HostForTests => _host;
@@ -167,59 +172,55 @@ public sealed class AgentTools
     internal async Task<object> ReadFileAsync(string workspace, string path,
         int maxBytes = DefaultMaxBytes, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (!AgentPaths.TryResolveReadable(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
-        if (!File.Exists(full)) return Fail("FILE_NOT_FOUND", "文件不存在：" + path);
+        if (!Backend.TryStat(full, out var isDir, out var length, out _) || isDir)
+            return Fail("FILE_NOT_FOUND", "文件不存在：" + path);
 
         if (ImageMimeOf(full) is { } imageMime)
-            return await ReadImageAsync(root, full, imageMime, ct).ConfigureAwait(false);
+            return await ReadImageAsync(root, full, imageMime, length, ct).ConfigureAwait(false);
 
         var cap = Math.Clamp(maxBytes, 1, MaxReadBytes);
+        var readCap = Math.Min(length, cap);
+        byte[]? buffer;
         try
         {
-            using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var length = (int)Math.Min(stream.Length, cap);
-            var buffer = new byte[length];
-            var read = 0;
-            while (read < length)
-            {
-                var chunk = await stream.ReadAsync(buffer.AsMemory(read, length - read), ct).ConfigureAwait(false);
-                if (chunk <= 0) break;
-                read += chunk;
-            }
-            // UTF-16 文本（.rc / .reg 等）按 BOM 识别并按对应编码解码，避免被二进制探测误伤。
-            Encoding encoding = Encoding.UTF8;
-            var offset = 0;
-            if (read >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
-            {
-                encoding = Encoding.Unicode;
-                offset = 2;
-            }
-            else if (read >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
-            {
-                encoding = Encoding.BigEndianUnicode;
-                offset = 2;
-            }
-            // 二进制探测：UTF-8 文本里不该出现 NUL；命中就不把乱码喂进模型上下文。
-            else if (Array.IndexOf(buffer, (byte)0, 0, read) >= 0)
-            {
-                return Fail("BINARY_FILE", "二进制文件不读入模型上下文：" + path);
-            }
-            var text = encoding.GetString(buffer, offset, read - offset);
-            return Ok(new JsonObject
-            {
-                ["path"] = AgentPaths.DisplayPath(root, full),
-                ["bytes"] = read,
-                ["truncated"] = stream.Length > read,
-                ["text"] = text,
-            });
+            buffer = await Task.Run(() => Backend.ReadBytes(full, readCap), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             return Fail("READ_FAILED", "读取失败：" + ex.Message);
         }
+        if (buffer is null) return Fail("READ_FAILED", "读取失败：" + path);
+        var read = buffer.Length;
+        // UTF-16 文本（.rc / .reg 等）按 BOM 识别并按对应编码解码，避免被二进制探测误伤。
+        Encoding encoding = Encoding.UTF8;
+        var offset = 0;
+        if (read >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
+        {
+            encoding = Encoding.Unicode;
+            offset = 2;
+        }
+        else if (read >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
+        {
+            encoding = Encoding.BigEndianUnicode;
+            offset = 2;
+        }
+        // 二进制探测：UTF-8 文本里不该出现 NUL；命中就不把乱码喂进模型上下文。
+        else if (Array.IndexOf(buffer, (byte)0, 0, read) >= 0)
+        {
+            return Fail("BINARY_FILE", "二进制文件不读入模型上下文：" + path);
+        }
+        var text = encoding.GetString(buffer, offset, read - offset);
+        return Ok(new JsonObject
+        {
+            ["path"] = AgentPaths.DisplayPath(root, full),
+            ["bytes"] = read,
+            ["truncated"] = length > read,
+            ["text"] = text,
+        });
     }
 
     /// <summary>图片读取结果上限：缩放 / 转码后仍超过它就报错，避免超大图塞进上下文与 session.json。</summary>
@@ -236,21 +237,22 @@ public sealed class AgentTools
     };
 
     /// <summary>图片按 <see cref="ImageSendPolicy"/> 缩放 / 转码后作为图像内容返回，文本元数据随图一起进工具结果。</summary>
-    private async Task<object> ReadImageAsync(string root, string full, string sourceMime, CancellationToken ct)
+    private async Task<object> ReadImageAsync(string root, string full, string sourceMime, long size,
+        CancellationToken ct)
     {
-        var size = new FileInfo(full).Length;
         if (size > ViewImageService.MaxImageBytes)
             return Fail("IMAGE_TOO_LARGE", $"图片超过上限（{size} bytes > {ViewImageService.MaxImageBytes}）：{full}");
 
-        byte[] raw;
+        byte[]? raw;
         try
         {
-            raw = await File.ReadAllBytesAsync(full, ct).ConfigureAwait(false);
+            raw = await Task.Run(() => Backend.ReadBytes(full, ViewImageService.MaxImageBytes), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             return Fail("READ_FAILED", "读取失败：" + ex.Message);
         }
+        if (raw is null) return Fail("READ_FAILED", "读取失败：" + full);
 
         using var decoded = SkiaSharp.SKBitmap.Decode(raw);
         if (decoded is null) return Fail("IMAGE_DECODE_FAILED", "无法解码为图片：" + full);
@@ -284,26 +286,25 @@ public sealed class AgentTools
 
     internal async Task<string> ListDirAsync(string workspace, string path = ".", CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (!AgentPaths.TryResolveReadable(root, path, out var full, out var error))
             return Fail("PATH_REJECTED", error ?? "路径无效");
-        if (!Directory.Exists(full)) return Fail("DIR_NOT_FOUND", "目录不存在：" + path);
+        if (!Backend.TryStat(full, out var isDir, out _, out _) || !isDir)
+            return Fail("DIR_NOT_FOUND", "目录不存在：" + path);
 
         try
         {
             var entries = new JsonArray();
-            foreach (var entry in Directory.EnumerateFileSystemEntries(full))
+            foreach (var entry in Backend.ListDirectory(full))
             {
-                var info = new FileInfo(entry);
-                var isDir = Directory.Exists(entry);
                 entries.Add((JsonNode)new JsonObject
                 {
-                    ["name"] = Path.GetFileName(entry),
-                    ["type"] = isDir ? "dir" : "file",
-                    ["size"] = isDir ? null : info.Exists ? info.Length : 0,
-                    ["updatedAt"] = info.Exists
-                        ? new DateTimeOffset(info.LastWriteTimeUtc).ToString("O")
+                    ["name"] = entry.Name,
+                    ["type"] = entry.IsDir ? "dir" : "file",
+                    ["size"] = entry.IsDir ? null : entry.Length,
+                    ["updatedAt"] = entry.LastWriteUtcTicks > 0
+                        ? new DateTimeOffset(new DateTime(entry.LastWriteUtcTicks, DateTimeKind.Utc)).ToString("O")
                         : null,
                 });
                 if (entries.Count >= 500) break;
@@ -316,14 +317,22 @@ public sealed class AgentTools
         }
     }
 
-    /// <summary>内容检索：默认走 ripgrep（尊重 .gitignore），rg 缺失时按 COAX_GREP_ENGINE 报错或回退内置扫描器。</summary>
+    /// <summary>内容检索：由工作区后端执行（本机走 ripgrep / 内置扫描；SSH 走远端 rg 或逐文件扫描）。</summary>
     internal async Task<string> GrepAsync(string workspace, string pattern,
         string? glob = null, int maxResults = DefaultGrepResults, CancellationToken ct = default)
     {
-        if ((await ResolveWorkspaceAsync(_host, workspace).ConfigureAwait(false)) is not { } root)
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
             return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
 
-        var outcome = await AgentGrep.SearchAsync(root, pattern, glob, maxResults, ct).ConfigureAwait(false);
+        AgentGrepOutcome outcome;
+        try
+        {
+            outcome = await Backend.GrepAsync(root, pattern, glob, maxResults, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Fail("GREP_FAILED", "搜索失败：" + ex.Message);
+        }
         if (outcome.ErrorCode is { } code) return Fail(code, outcome.ErrorMessage ?? code);
 
         var matches = new JsonArray();
@@ -344,6 +353,306 @@ public sealed class AgentTools
         };
         if (!string.IsNullOrEmpty(outcome.Warning)) data["warning"] = outcome.Warning;
         return Ok(data);
+    }
+
+    // ───────────────────────────── 图片 / 写入 / 命令 ─────────────────────────────
+
+    /// <summary><c>view_image</c>：读任意路径图片（工作区相对或绝对），按图像内容返回。</summary>
+    internal async Task<object> ViewImageAsync(string workspace, string path, CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!AgentPaths.TryResolveReadable(root, path, out var full, out var error))
+            return Fail("PATH_REJECTED", error ?? "路径无效");
+        var mime = ImageMimeOf(full);
+        if (mime is null) return Fail("UNSUPPORTED_IMAGE", "不是支持的图片类型：" + path);
+        if (!Backend.TryStat(full, out var isDir, out var length, out _) || isDir)
+            return Fail("FILE_NOT_FOUND", "图片不存在：" + path);
+        return await ReadImageAsync(root, full, mime, length, ct).ConfigureAwait(false);
+    }
+
+    internal async Task<object> WriteFileAsync(string workspace, string path, string content,
+        CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!TryResolveWritable(root, path, out var full, out var error))
+            return Fail("PATH_REJECTED", error);
+        if (await AuthorizeToolAsync("write_file", "写入文件", path, destructive: false, ct).ConfigureAwait(false)
+            is { } denied)
+            return Fail(denied, "写入未获授权：" + path);
+        try
+        {
+            await Task.Run(() => Backend.WriteBytes(full, Encoding.UTF8.GetBytes(content ?? "")), ct)
+                .ConfigureAwait(false);
+            InvalidateRemoteCaches();
+        }
+        catch (Exception ex)
+        {
+            return Fail("WRITE_FAILED", "写入失败：" + ex.Message);
+        }
+        return Ok(new JsonObject
+        {
+            ["path"] = AgentPaths.DisplayPath(root, full),
+            ["bytes"] = Encoding.UTF8.GetByteCount(content ?? ""),
+        });
+    }
+
+    internal async Task<object> ReplaceInFileAsync(string workspace, string path, string? oldString,
+        string? newString, bool replaceAll, string? editsJson, CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!TryResolveWritable(root, path, out var full, out var error))
+            return Fail("PATH_REJECTED", error);
+        var edits = ParseEdits(oldString, newString, replaceAll, editsJson, out var editsError);
+        if (edits is null) return Fail("ARG_REQUIRED", editsError ?? "缺少 old_string / new_string 或 edits");
+
+        if (await AuthorizeToolAsync("replace_in_file", "替换文件内容", path, destructive: false, ct)
+                .ConfigureAwait(false) is { } denied)
+            return Fail(denied, "替换未获授权：" + path);
+
+        try
+        {
+            if (!Backend.TryStat(full, out var isDir, out var size, out _) || isDir)
+                return Fail("FILE_NOT_FOUND", "文件不存在：" + path);
+            if (size > MaxReplaceBytes)
+                return Fail("FILE_TOO_LARGE", $"文件超过替换上限（{size} bytes > {MaxReplaceBytes}）：" + path);
+            var bytes = await Task.Run(() => Backend.ReadBytes(full, size), ct).ConfigureAwait(false);
+            if (bytes is null) return Fail("READ_FAILED", "读取失败：" + path);
+            var hasBom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+            var text = Encoding.UTF8.GetString(bytes, hasBom ? 3 : 0, bytes.Length - (hasBom ? 3 : 0));
+            var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+            var total = 0;
+            // 先在内存里完成全部替换；任一条匹配失败都不写盘。
+            foreach (var edit in edits)
+            {
+                var oldText = NormalizeNewlines(edit.Old, newline);
+                var newText = NormalizeNewlines(edit.New, newline);
+                if (oldText.Length == 0) return Fail("ARG_REQUIRED", "old_string 不能为空");
+                var count = CountOccurrences(text, oldText);
+                if (count == 0) return Fail("NO_MATCH", "未找到要替换的文本：" + path);
+                if (count > 1 && !edit.ReplaceAll)
+                    return Fail("MULTIPLE_MATCH", "old_string 命中 " + count + " 处：" + path +
+                                                   "（提供更多上下文，或设置 replace_all）");
+                text = edit.ReplaceAll
+                    ? text.Replace(oldText, newText, StringComparison.Ordinal)
+                    : ReplaceFirst(text, oldText, newText);
+                total += edit.ReplaceAll ? count : 1;
+            }
+            var body = Encoding.UTF8.GetBytes(text);
+            if (hasBom)
+            {
+                var withBom = new byte[body.Length + 3];
+                withBom[0] = 0xEF;
+                withBom[1] = 0xBB;
+                withBom[2] = 0xBF;
+                Buffer.BlockCopy(body, 0, withBom, 3, body.Length);
+                body = withBom;
+            }
+            await Task.Run(() => Backend.WriteBytes(full, body), ct).ConfigureAwait(false);
+            InvalidateRemoteCaches();
+            return Ok(new JsonObject
+            {
+                ["path"] = AgentPaths.DisplayPath(root, full),
+                ["replacements"] = total,
+                ["bytes"] = body.Length,
+            });
+        }
+        catch (Exception ex)
+        {
+            return Fail("REPLACE_FAILED", "替换失败：" + ex.Message);
+        }
+    }
+
+    internal async Task<object> DeleteFileOrDirAsync(string workspace, string path, CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!TryResolveWritable(root, path, out var full, out var error))
+            return Fail("PATH_REJECTED", error);
+        if (string.Equals(Path.TrimEndingDirectorySeparator(full), Path.TrimEndingDirectorySeparator(root),
+                StringComparison.OrdinalIgnoreCase))
+            return Fail("PATH_REJECTED", "不能删除工作区根目录");
+        var backend = Backend;
+        if (!backend.TryStat(full, out var isDir, out _, out _))
+            return Fail("NOT_FOUND", "目标不存在：" + path);
+        if (await AuthorizeToolAsync("delete_file_or_dir", "删除文件或目录", path, destructive: true, ct)
+                .ConfigureAwait(false) is { } denied)
+            return Fail(denied, "删除未获授权：" + path);
+        try
+        {
+            await Task.Run(() => backend.Delete(full), ct).ConfigureAwait(false);
+            InvalidateRemoteCaches();
+        }
+        catch (Exception ex)
+        {
+            return Fail("DELETE_FAILED", "删除失败：" + ex.Message);
+        }
+        return Ok(new JsonObject
+        {
+            ["path"] = AgentPaths.DisplayPath(root, full),
+            ["type"] = isDir ? "dir" : "file",
+        });
+    }
+
+    internal async Task<object> RenameFileOrDirAsync(string workspace, string oldPath, string newPath,
+        CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (!TryResolveWritable(root, oldPath, out var src, out var srcError))
+            return Fail("PATH_REJECTED", srcError);
+        if (!TryResolveWritable(root, newPath, out var dst, out var dstError))
+            return Fail("PATH_REJECTED", dstError);
+        if (string.Equals(Path.TrimEndingDirectorySeparator(src), Path.TrimEndingDirectorySeparator(root),
+                StringComparison.OrdinalIgnoreCase))
+            return Fail("PATH_REJECTED", "不能移动工作区根目录");
+        var backend = Backend;
+        if (!backend.TryStat(src, out _, out _, out _)) return Fail("NOT_FOUND", "源不存在：" + oldPath);
+        if (backend.TryStat(dst, out _, out _, out _)) return Fail("ALREADY_EXISTS", "目标已存在：" + newPath);
+        if (await AuthorizeToolAsync("rename_file_or_dir", "移动 / 重命名文件或目录",
+                oldPath + " -> " + newPath, destructive: false, ct).ConfigureAwait(false) is { } denied)
+            return Fail(denied, "重命名未获授权：" + oldPath);
+        try
+        {
+            await Task.Run(() => backend.Move(src, dst), ct).ConfigureAwait(false);
+            InvalidateRemoteCaches();
+        }
+        catch (Exception ex)
+        {
+            return Fail("RENAME_FAILED", "重命名失败：" + ex.Message);
+        }
+        return Ok(new JsonObject
+        {
+            ["from"] = AgentPaths.DisplayPath(root, src),
+            ["to"] = AgentPaths.DisplayPath(root, dst),
+        });
+    }
+
+    internal async Task<object> ApplyPatchAsync(string workspace, string input, CancellationToken ct = default)
+    {
+        if (await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false) is not { } root)
+            return Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        if (string.IsNullOrWhiteSpace(input)) return Fail("ARG_REQUIRED", "input 不能为空");
+        if (await AuthorizeToolAsync("apply_patch", "应用补丁修改文件", SummarizePatch(input),
+                destructive: false, ct).ConfigureAwait(false) is { } denied)
+            return Fail(denied, "补丁未获授权");
+        var result = await Task.Run(() => AgentPatch.Apply(Backend, root, input), ct).ConfigureAwait(false);
+        if (!result.Ok) return Fail("PATCH_FAILED", result.Error ?? "补丁失败");
+        InvalidateRemoteCaches();
+        var changed = new JsonArray();
+        foreach (var path in result.Changed) changed.Add((JsonNode)JsonValue.Create(path)!);
+        return Ok(new JsonObject
+        {
+            ["applied"] = result.Applied,
+            ["files"] = changed,
+        });
+    }
+
+    internal async Task<object> ShellCommandAsync(string workspace, string command, string? workdir,
+        int? timeoutMs, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return Fail("ARG_REQUIRED", "command 不能为空");
+        var resolvedWorkspace = await ResolveFileWorkspaceAsync(_host, workspace).ConfigureAwait(false);
+        var root = resolvedWorkspace ?? "";
+        var cwd = root;
+        if (!string.IsNullOrWhiteSpace(workdir))
+        {
+            if (!AgentPaths.TryResolveReadable(root, workdir, out cwd, out var cwdError))
+                return Fail("PATH_REJECTED", cwdError ?? "workdir 无效");
+        }
+        if (cwd.Length == 0) return Fail("WORKSPACE_NOT_FOUND", "缺少工作区与 workdir");
+        // 与内置 shell_command 同口径：破坏性命令在任何模式下都先拒绝。
+        if (Coax.AgentProtocol.DestructiveCommandPolicy.TryFindViolation(command, hostRules: true, out var reason))
+            return Fail("COMMAND_REJECTED", "命令被安全策略拒绝：" + reason);
+        var backend = Backend;
+        if (!backend.TryStat(cwd, out var isDir, out _, out _) || !isDir)
+            return Fail("DIR_NOT_FOUND", "工作目录不存在：" + workdir);
+        if (await AuthorizeToolAsync("shell_command", "执行 shell 命令", command,
+                destructive: false, ct).ConfigureAwait(false) is { } denied)
+            return Fail(denied, "命令未获授权");
+        WorkspaceShellResult result;
+        try
+        {
+            result = await backend.ShellAsync(command, cwd, timeoutMs, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return Fail("COMMAND_CANCELLED", "命令已取消");
+        }
+        catch (Exception ex)
+        {
+            return Fail("COMMAND_FAILED", "命令执行失败：" + ex.Message);
+        }
+        var (stdout, stdoutTruncated) = TruncateOutput(result.Stdout);
+        var (stderr, stderrTruncated) = TruncateOutput(result.Stderr);
+        if (result.TimedOut)
+            return Fail("COMMAND_TIMEOUT", "命令超时：" + (timeoutMs is { } ms ? ms + " ms" : "无时限") +
+                                           "\n" + FormatShellOutput(result.ExitCode, stdout, stderr, cwd));
+        return Ok(new JsonObject
+        {
+            ["exitCode"] = result.ExitCode,
+            ["stdout"] = stdout,
+            ["stderr"] = stderr,
+            ["workingDirectory"] = cwd,
+            ["truncated"] = stdoutTruncated || stderrTruncated,
+            ["output"] = FormatShellOutput(result.ExitCode, stdout, stderr, cwd),
+        });
+    }
+
+    internal async Task<object> WebGetAsync(string url, int? timeoutSeconds, bool rawHtml, bool includeHttpStatus,
+        CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return Fail("ARG_INVALID", "url 必须是 http / https 绝对地址");
+        var timeout = Math.Clamp(timeoutSeconds ?? 20, 1, 120);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
+        try
+        {
+            using var response = await WebGetHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                .ConfigureAwait(false);
+            var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+            if (!(mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ||
+                  mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
+                  mediaType.Equals("application/xml", StringComparison.OrdinalIgnoreCase) ||
+                  mediaType.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase)))
+                return Fail("WEBGET_UNSUPPORTED", "不支持的内容类型：" + mediaType);
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[8192];
+            while (buffer.Length < MaxWebGetBytes)
+            {
+                var read = await stream.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, MaxWebGetBytes - buffer.Length)),
+                    deadline.Token).ConfigureAwait(false);
+                if (read <= 0) break;
+                buffer.Write(chunk, 0, read);
+            }
+            var text = Encoding.UTF8.GetString(buffer.ToArray());
+            var isHtml = mediaType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) ||
+                         mediaType.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase);
+            if (isHtml && !rawHtml) text = SimplifyHtml(text);
+            if (includeHttpStatus)
+                text = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}\nContent-Type: {mediaType}\n\n{text}";
+            return Ok(new JsonObject
+            {
+                ["url"] = uri.ToString(),
+                ["status"] = (int)response.StatusCode,
+                ["contentType"] = mediaType,
+                ["truncated"] = buffer.Length >= MaxWebGetBytes,
+                ["text"] = text.Trim(),
+            });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Fail("WEBGET_TIMEOUT", $"请求超时（{timeout} s）");
+        }
+        catch (Exception ex)
+        {
+            return Fail("WEBGET_FAILED", "请求失败：" + ex.Message);
+        }
     }
 
     // ───────────────────────────── Grok 记忆（memory-v2，只读） ─────────────────────────────
@@ -746,6 +1055,206 @@ public sealed class AgentTools
             StringComparison.OrdinalIgnoreCase);
 
     // ───────────────────────────── 公共 ─────────────────────────────
+
+    private sealed record TextEdit(string Old, string New, bool ReplaceAll);
+
+    private const long MaxWebGetBytes = 1024 * 1024;
+    private const long MaxReplaceBytes = 16 * 1024 * 1024;
+    private const int MaxShellOutputChars = 30_000;
+    private static readonly string[] ProtectedSegments = [".git"];
+
+    private static readonly HttpClient WebGetHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        AutomaticDecompression = System.Net.DecompressionMethods.All,
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    /// <summary>文件工具的工作区解析：显式传入按 label / 路径解析，省略时取当前激活工作区。</summary>
+    private static async Task<string?> ResolveFileWorkspaceAsync(IAgentToolHost host, string workspace)
+    {
+        if (!string.IsNullOrWhiteSpace(workspace))
+            return await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false);
+        var rows = await host.Ui.InvokeAsync(host.AgentListWorkspaces).ConfigureAwait(false);
+        return rows.FirstOrDefault(row => row.Active)?.Path;
+    }
+
+    /// <summary>写入类路径解析：相对路径基于工作区根，解析结果必须位于工作区内且不落在受保护目录。</summary>
+    private static bool TryResolveWritable(string root, string? path, out string full, out string error)
+    {
+        full = "";
+        error = "";
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            error = "路径不能为空";
+            return false;
+        }
+        if (!AgentPaths.TryResolveReadable(root, path, out full, out var resolveError))
+        {
+            error = resolveError ?? "路径无效";
+            return false;
+        }
+        if (!AgentPaths.IsInside(root, full))
+        {
+            error = "写入路径必须位于工作区内：" + path;
+            return false;
+        }
+        var relative = Path.GetRelativePath(root, full);
+        foreach (var segment in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+        {
+            if (!ProtectedSegments.Contains(segment, StringComparer.OrdinalIgnoreCase)) continue;
+            error = "禁止修改受保护目录：" + segment;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>写 / 命令类工具审批：复用命令注册表的审批卡，自动继续轮不弹卡。</summary>
+    private async Task<string?> AuthorizeToolAsync(string tool, string description, string summary, bool destructive,
+        CancellationToken ct)
+    {
+        if (_registry is null) return "PERMISSION_REQUIRED";
+        var result = await _registry.RequestToolApprovalAsync(tool, description, Shorten(summary, 240),
+            destructive, _autoTurn, ct).ConfigureAwait(false);
+        return result.Ok ? null : (result.Permission ?? result.Error ?? "PERMISSION_DENIED");
+    }
+
+    private static List<TextEdit>? ParseEdits(string? oldString, string? newString, bool replaceAll,
+        string? editsJson, out string? error)
+    {
+        error = null;
+        var list = new List<TextEdit>();
+        if (!string.IsNullOrEmpty(oldString))
+        {
+            if (newString is null)
+            {
+                error = "提供 old_string 时必须同时提供 new_string";
+                return null;
+            }
+            list.Add(new TextEdit(oldString, newString, replaceAll));
+        }
+        if (!string.IsNullOrWhiteSpace(editsJson))
+        {
+            try
+            {
+                var node = JsonNode.Parse(editsJson);
+                if (node is not JsonArray array)
+                {
+                    error = "edits 必须是 JSON 数组";
+                    return null;
+                }
+                foreach (var item in array)
+                {
+                    if (item is not JsonObject obj)
+                    {
+                        error = "edits 元素必须是对象";
+                        return null;
+                    }
+                    var oldText = obj["old_string"]?.GetValue<string>();
+                    var newText = obj["new_string"]?.GetValue<string>();
+                    if (string.IsNullOrEmpty(oldText) || newText is null)
+                    {
+                        error = "edits 元素需要 old_string 与 new_string";
+                        return null;
+                    }
+                    var all = obj["replace_all"] is JsonValue flag && flag.TryGetValue<bool>(out var b) && b;
+                    list.Add(new TextEdit(oldText, newText, all));
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "edits 解析失败：" + ex.Message;
+                return null;
+            }
+        }
+        if (list.Count == 0)
+        {
+            error = "缺少 old_string / new_string 或 edits";
+            return null;
+        }
+        return list;
+    }
+
+    private static string NormalizeNewlines(string text, string newline)
+    {
+        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        return newline == "\r\n" ? normalized.Replace("\n", "\r\n") : normalized;
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
+    }
+
+    private static string ReplaceFirst(string text, string oldValue, string newValue)
+    {
+        var index = text.IndexOf(oldValue, StringComparison.Ordinal);
+        return index < 0
+            ? text
+            : string.Concat(text.AsSpan(0, index), newValue, text.AsSpan(index + oldValue.Length));
+    }
+
+    private static string SummarizePatch(string input)
+    {
+        var files = new List<string>();
+        foreach (var raw in input.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.StartsWith("*** Add File:", StringComparison.Ordinal) ||
+                line.StartsWith("*** Delete File:", StringComparison.Ordinal) ||
+                line.StartsWith("*** Update File:", StringComparison.Ordinal))
+                files.Add(line.Trim());
+            if (files.Count >= 6) break;
+        }
+        return files.Count == 0 ? "(patch)" : string.Join("; ", files);
+    }
+
+    private static (string Text, bool Truncated) TruncateOutput(string text)
+    {
+        if (text.Length <= MaxShellOutputChars) return (text, false);
+        return (text[..MaxShellOutputChars] + "\n…(truncated)", true);
+    }
+
+    private static string FormatShellOutput(int exitCode, string stdout, string stderr, string workdir)
+    {
+        var builder = new StringBuilder();
+        builder.Append("exit code: ").Append(exitCode).AppendLine();
+        if (stdout.Length > 0) builder.AppendLine("stdout:").AppendLine(stdout);
+        if (stderr.Length > 0) builder.AppendLine("stderr:").AppendLine(stderr);
+        return builder.ToString().TrimEnd();
+    }
+
+    private static string SimplifyHtml(string html)
+    {
+        var text = System.Text.RegularExpressions.Regex.Replace(html, "<(script|style)[^>]*>.*?</\\1>", " ",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        text = System.Text.RegularExpressions.Regex.Replace(text, "<[^>]+>", " ");
+        text = System.Net.WebUtility.HtmlDecode(text);
+        return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    private static string Shorten(string text, int max)
+    {
+        var single = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        return single.Length <= max ? single : single[..max] + "…";
+    }
+
+    private void InvalidateRemoteCaches()
+    {
+        if (!Backend.IsRemote) return;
+        RemoteFs.InvalidateStatCache();
+        RemoteFs.InvalidateWalk();
+    }
 
     internal static async Task<string?> ResolveWorkspaceAsync(IAgentToolHost host, string workspace)
     {

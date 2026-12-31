@@ -454,6 +454,8 @@ public partial class TerminalPanel : UserControl
             SyncShellState();
             // 后台页签在不可见时挂上：光标动画按页签可见性压住（§11-12）。
             if (!_visible) _control.SuppressCursor = true;
+            // attach 前已经完成首次排版：挂上后立刻按当前控件网格对齐 PTY 尺寸。
+            SyncControlGrid();
         }
         catch (Exception ex)
         {

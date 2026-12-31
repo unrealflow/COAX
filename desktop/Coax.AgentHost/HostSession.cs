@@ -12,6 +12,15 @@ internal sealed class HostSession : IAsyncDisposable
 {
     private const string ProviderKey = "coax";
 
+    /// <summary>内置工具一律禁用：文件 / 检索 / 写入 / 命令统一走桌面能力通道（工作区执行后端）。</summary>
+    /// <remarks>
+    /// 通过 provider 的 <c>BuiltInToolOverrides</c> 逐项置 false 关闭：<c>DisabledBuiltInTools</c> 会连带
+    /// 过滤掉能力通道里同名的 <c>read_file</c> / <c>write_file</c> / <c>shell_command</c> 等工具。
+    /// </remarks>
+    private static readonly IReadOnlyDictionary<string, bool> BuiltInToolsDisabled =
+        AgentBuiltInToolFactory.BuiltInToolNames.ToDictionary(static name => name, static _ => false,
+            StringComparer.Ordinal);
+
     private readonly Action<object> _emit;
     private readonly Action<string> _log;
     private readonly object _gate = new();
@@ -59,7 +68,7 @@ internal sealed class HostSession : IAsyncDisposable
                             Compaction = AgentCompactionSettings.Default,
                             Profile = new AgentProviderProfile
                             {
-                                BuiltInToolOverrides = new Dictionary<string, bool>(StringComparer.Ordinal) { ["apply_patch"] = true },
+                                BuiltInToolOverrides = BuiltInToolsDisabled,
                             },
                         },
                         TurnExecutor = new ChatClientTurnExecutor(
@@ -659,10 +668,11 @@ internal sealed class HostSession : IAsyncDisposable
         }
         builder.AppendLine();
         builder.AppendLine("【图片】");
-        builder.AppendLine("- view_image 可读任意路径的图片文件，直接返回图像内容（长边缩到 2000），直接看图判断，不要凭文件名猜内容。");
-        builder.AppendLine("- 能力通道的 read_file 重名为 read_file_2（内置 read_file 只读文本文件）；它同样能读图片（长边缩到 1568）。");
+        builder.AppendLine("- view_image 可读任意路径的图片文件，直接返回图像内容，直接看图判断，不要凭文件名猜内容。");
+        builder.AppendLine("- read_file 读文本文件；遇到图片同样返回图像内容（可直接查看）。");
         builder.AppendLine("- 工作区内的图片路径可以写进 TODO 的正文 / 验收，后续会话按路径回看。");
         builder.AppendLine("- 临时目录（%TEMP% 等）的图片只在本回合读取内容；不要把临时路径写进 TODO（会被清理），需要留证时把结论或图片复制到工作区后再引用。");
+        builder.AppendLine("- 文件 / 检索 / 写入 / 命令工具统一经桌面能力通道执行，默认作用于当前工作区（SSH 模式下是远端主机）。");
         builder.AppendLine();
         builder.AppendLine("【工具契约】");
         builder.AppendLine("工具清单、参数与错误码以能力通道下发的各工具说明为准；本提示不重复工具规则。" + (instructions.Length > 0 ? string.Empty : "AGENT.md 缺失时按默认行为：先结论后背景；失败如实说明；高风险操作走 coax_do 并等待用户授权。"));

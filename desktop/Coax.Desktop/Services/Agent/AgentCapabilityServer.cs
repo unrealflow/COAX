@@ -524,30 +524,113 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         static JsonObject Str(string description) => new() { ["type"] = "string", ["description"] = description };
         static JsonObject Num(string description) => new() { ["type"] = "number", ["description"] = description };
         static JsonObject Flag(string description) => new() { ["type"] = "boolean", ["description"] = description };
+        static JsonObject EditArray() => new()
+        {
+            ["type"] = "array",
+            ["description"] = "多条替换（[{old_string, new_string, replace_all?}]）；与 old_string/new_string 二选一。",
+            ["items"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["old_string"] = Str("要替换的原文"),
+                    ["new_string"] = Str("替换后的文本"),
+                    ["replace_all"] = Flag("是否替换全部命中（默认 false，要求唯一命中）"),
+                },
+                ["required"] = new JsonArray
+                {
+                    (JsonNode)JsonValue.Create("old_string")!, (JsonNode)JsonValue.Create("new_string")!,
+                },
+            },
+        };
+        static string? EditsJson(JsonObject args) =>
+            args["edits"] is JsonArray array ? array.ToJsonString() : Text(args, "edits");
 
         var tools = new List<ToolEntry>
         {
             new("read_file",
-                "读取文件：文本返回正文（按 maxBytes 截断）；图片返回图像内容（长边缩到 1568，可直接查看）。" +
+                "读取文件：文本返回正文（按 maxBytes 截断）；图片返回图像内容（可直接查看）。" +
                 "相对路径按工作区根解析，绝对路径（工作区内或外）都可读。",
-                Obj(("workspace", Str("工作区路径或显示名")), ("path", Str("文件路径")),
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")), ("path", Str("文件路径")),
                     ("maxBytes", Num("文本读取上限（默认 256 KB，最多 1 MB）"))),
                 async (args, ct) => await AdaptAsync(_tools.ReadFileAsync(
                     Text(args, "workspace") ?? "", Text(args, "path") ?? "", Number(args, "maxBytes") ?? AgentTools.DefaultMaxBytes,
                     ct)).ConfigureAwait(false)),
+            new("view_image",
+                "读取任意路径的图片（工作区相对或绝对），直接返回图像内容，看图判断不要凭文件名猜内容。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")), ("path", Str("图片路径"))),
+                async (args, ct) => await AdaptAsync(_tools.ViewImageAsync(
+                    Text(args, "workspace") ?? "", Text(args, "path") ?? "", ct)).ConfigureAwait(false)),
             new("list_dir",
                 "列出目录的一层目录项；相对路径按工作区根解析，也可传绝对路径。",
-                Obj(("workspace", Str("工作区路径或显示名")), ("path", Str("目录路径（默认 .）"))),
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")), ("path", Str("目录路径（默认 .）"))),
                 async (args, ct) => Json(await _tools.ListDirAsync(
                     Text(args, "workspace") ?? "", Text(args, "path") ?? ".", ct).ConfigureAwait(false))),
             new("grep",
-                "在工作区内按正则搜索文件内容（ripgrep 驱动，遵守 .gitignore；返回工作区相对路径 / 行号 / 行文本）。",
-                Obj(("workspace", Str("工作区路径或显示名")), ("pattern", Str("正则表达式")),
+                "在工作区内按正则搜索文件内容（返回工作区相对路径 / 行号 / 行文本）。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")), ("pattern", Str("正则表达式")),
                     ("glob", Str("文件 glob 过滤（可省略）")),
                     ("maxResults", Num("结果条数上限（默认 200，最多 1000）"))),
                 async (args, ct) => Json(await _tools.GrepAsync(
                     Text(args, "workspace") ?? "", Text(args, "pattern") ?? "", Text(args, "glob"),
                     Number(args, "maxResults") ?? AgentTools.DefaultGrepResults, ct).ConfigureAwait(false))),
+            new("write_file",
+                "写入整个文件（新建或覆盖，UTF-8）；路径相对工作区根且必须位于工作区内。需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")),
+                    ("path", Str("文件路径（相对工作区根）")), ("content", Str("完整文件内容"))),
+                async (args, ct) => await AdaptAsync(_tools.WriteFileAsync(
+                    Text(args, "workspace") ?? "", Text(args, "path") ?? "", Text(args, "content") ?? "",
+                    ct)).ConfigureAwait(false)),
+            new("replace_in_file",
+                "按原文替换文件内容（默认要求唯一命中；replace_all=true 替换全部）。" +
+                "old_string/new_string 与 edits 二选一；路径必须位于工作区内。需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")),
+                    ("path", Str("文件路径（相对工作区根）")),
+                    ("old_string", Str("要替换的原文")), ("new_string", Str("替换后的文本")),
+                    ("replace_all", Flag("是否替换全部命中")), ("edits", EditArray())),
+                async (args, ct) => await AdaptAsync(_tools.ReplaceInFileAsync(
+                    Text(args, "workspace") ?? "", Text(args, "path") ?? "",
+                    Text(args, "old_string"), Text(args, "new_string"), Bool(args, "replace_all") ?? false,
+                    EditsJson(args), ct)).ConfigureAwait(false)),
+            new("delete_file_or_dir",
+                "删除文件或目录（递归）；路径必须位于工作区内，不能删除工作区根。需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")),
+                    ("path", Str("文件或目录路径（相对工作区根）"))),
+                async (args, ct) => await AdaptAsync(_tools.DeleteFileOrDirAsync(
+                    Text(args, "workspace") ?? "", Text(args, "path") ?? "", ct)).ConfigureAwait(false)),
+            new("rename_file_or_dir",
+                "移动 / 重命名文件或目录；源与目标都必须位于工作区内，目标不能已存在。需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")),
+                    ("old_path", Str("现有路径（相对工作区根）")),
+                    ("new_path", Str("新路径（相对工作区根）"))),
+                async (args, ct) => await AdaptAsync(_tools.RenameFileOrDirAsync(
+                    Text(args, "workspace") ?? "", Text(args, "old_path") ?? "", Text(args, "new_path") ?? "",
+                    ct)).ConfigureAwait(false)),
+            new("apply_patch",
+                "应用 Codex/OpenAI 补丁（*** Begin Patch / Add File / Delete File / Update File / Move to / @@ hunks）。" +
+                "所有路径必须位于工作区内；任一段失败则不改文件。需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")), ("input", Str("补丁全文"))),
+                async (args, ct) => await AdaptAsync(_tools.ApplyPatchAsync(
+                    Text(args, "workspace") ?? "", Text(args, "input") ?? "", ct)).ConfigureAwait(false)),
+            new("shell_command",
+                "在工作区内执行 shell 命令（本机模式用本机 shell，SSH 模式在远端主机执行）；" +
+                "破坏性命令先被安全策略拒绝；需要用户批准。",
+                Obj(("workspace", Str("工作区路径或显示名（省略 = 当前工作区）")),
+                    ("command", Str("要执行的命令或脚本")),
+                    ("workdir", Str("工作目录（相对工作区根，可省略）")),
+                    ("timeoutMs", Num("超时毫秒（可省略）"))),
+                async (args, ct) => await AdaptAsync(_tools.ShellCommandAsync(
+                    Text(args, "workspace") ?? "", Text(args, "command") ?? "", Text(args, "workdir"),
+                    Number(args, "timeoutMs"), ct)).ConfigureAwait(false)),
+            new("webget",
+                "抓取 http/https 页面文本（默认简化 HTML 为纯文本；上限 1 MB；超时默认 20 秒）。",
+                Obj(("url", Str("http / https 绝对地址")),
+                    ("timeoutSeconds", Num("超时秒数（1–120，可省略）")),
+                    ("rawHtml", Flag("true 返回原始 HTML 标记")),
+                    ("includeHttpStatus", Flag("true 在正文前加 HTTP 状态行与内容类型"))),
+                async (args, ct) => await AdaptAsync(_tools.WebGetAsync(
+                    Text(args, "url") ?? "", Number(args, "timeoutSeconds"), Bool(args, "rawHtml") ?? false,
+                    Bool(args, "includeHttpStatus") ?? false, ct)).ConfigureAwait(false)),
             new("memory_list",
                 "列出指定工作区的 Grok 跨会话记忆（memory-v2）：global / workspace 两个作用域的 MEMORY.md 索引、" +
                 "topics 与 observations/_inbox 文件。workspace 省略时用当前工作区。",
@@ -590,6 +673,8 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
     /// <summary>文件工具返回 JSON 字符串；图片结果（<see cref="AIContent"/> 集合）转成带 dataUri 的 JSON。</summary>
     private static async Task<JsonObject> AdaptAsync(object result)
     {
+        // 调用点直接传入 Task<object>（未 await）：这里统一解包，兼容返回对象为文本或图片。
+        if (result is Task<object> pending) result = await pending.ConfigureAwait(false);
         if (result is string json) return await Task.FromResult(Json(json)).ConfigureAwait(false);
         if (result is IEnumerable<Microsoft.Extensions.AI.AIContent> contents)
         {

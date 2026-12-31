@@ -3031,6 +3031,19 @@
                             ToolTip.Tip="Checked: auto-approve; unchecked: ask each time. This run only; switching restarts the session with the new environment (approvalMode / --always-approve)" />
                 </Grid>
                 <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.AgentAutoApproveVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="Agent auto-approve" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding AgentAutoApproveText}" />
+                    <TextBlock Classes="toolKind" Text="Super agent requests are approved automatically (agent.autoApprove · agents.json)" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="On"
+                            IsChecked="{Binding AgentAutoApprove, Mode=OneWay}"
+                            Command="{Binding ToggleAgentAutoApproveCommand}"
+                            ToolTip.Tip="Checked: Super agent command / permission requests are approved automatically without cards; unchecked: ask each time" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
                       IsVisible="{Binding SettingsVisibility.WriteGuardVisible}">
                   <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
                              Text="Write guard" TextWrapping="Wrap" />

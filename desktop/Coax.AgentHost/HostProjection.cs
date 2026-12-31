@@ -12,7 +12,9 @@ internal sealed class HostProjection
     private readonly Action<object> _emit;
     private readonly object _lock = new();
 
-    private readonly Dictionary<string, AgentContentKind> _contentKind = new(StringComparer.Ordinal);
+    // 按 (contentId, kind) 记已流式交付过的内容：Anthropic 流式响应里思考块与正文块共用同一个
+    // message.id 作为 ContentId，只按 contentId 记会让两类互相覆盖，完成事件回查失配后整段重发。
+    private readonly HashSet<(string ContentId, AgentContentKind Kind)> _streamedContents = new();
     private readonly Dictionary<string, AgentActivityEvent> _activities = new(StringComparer.Ordinal);
     private readonly HashSet<string> _emittedResults = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AgentActivityEvent> _finalActivities = new(StringComparer.Ordinal);
@@ -96,12 +98,12 @@ internal sealed class HostProjection
         switch (delta.Kind)
         {
             case AgentContentKind.Assistant:
-                _contentKind[contentId] = AgentContentKind.Assistant;
+                _streamedContents.Add((contentId, AgentContentKind.Assistant));
                 Emit(new AgentWire.DeltaEvent(_turnId, delta.Delta, "text", contentId));
                 break;
             case AgentContentKind.Reasoning:
             case AgentContentKind.ReasoningSummary:
-                _contentKind[contentId] = AgentContentKind.Reasoning;
+                _streamedContents.Add((contentId, AgentContentKind.Reasoning));
                 Emit(new AgentWire.ThinkingEvent(_turnId, delta.Delta, contentId));
                 break;
         }
@@ -116,17 +118,17 @@ internal sealed class HostProjection
                 if (!string.IsNullOrEmpty(completed.Content))
                 {
                     _reply.Append(completed.Content);
-                    if (!_contentKind.TryGetValue(contentId, out var prior) || prior != AgentContentKind.Assistant)
+                    if (!_streamedContents.Contains((contentId, AgentContentKind.Assistant)))
                         Emit(new AgentWire.DeltaEvent(_turnId, completed.Content, "text", contentId));
                 }
-                _contentKind[contentId] = AgentContentKind.Assistant;
+                _streamedContents.Add((contentId, AgentContentKind.Assistant));
                 break;
             case AgentContentKind.Reasoning:
             case AgentContentKind.ReasoningSummary:
                 if (!string.IsNullOrEmpty(completed.Content) &&
-                    (!_contentKind.TryGetValue(contentId, out var kind) || kind != AgentContentKind.Reasoning))
+                    !_streamedContents.Contains((contentId, AgentContentKind.Reasoning)))
                     Emit(new AgentWire.ThinkingEvent(_turnId, completed.Content, contentId));
-                _contentKind[contentId] = AgentContentKind.Reasoning;
+                _streamedContents.Add((contentId, AgentContentKind.Reasoning));
                 break;
             case AgentContentKind.ToolOutput:
                 EmitToolResult(completed.ParentActivityId, completed);

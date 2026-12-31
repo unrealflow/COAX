@@ -14,6 +14,7 @@ namespace Coax.Desktop.ViewModels;
 public sealed partial class SettingsFilterState : ObservableObject
 {
     [ObservableProperty] private bool _approvalVisible;
+    [ObservableProperty] private bool _agentAutoApproveVisible;
     [ObservableProperty] private bool _writeGuardVisible;
     [ObservableProperty] private bool _motionVisible;
     [ObservableProperty] private bool _autoContinueVisible;
@@ -87,6 +88,7 @@ public sealed partial class SettingsFilterState : ObservableObject
 
         const string run = "Runtime toggles";
         var approvalVisible = M(run, "运行开关", "Approval mode", "Approval", "Ask every time", "Auto-approve", "批准档位", "批准模式", "每次询问", "自动批准", "approvalMode", "--always-approve");
+        var agentAutoApproveVisible = M(run, "Agent auto-approve", "Agent approvals", "Agent 审批", "Super 审批", "自动同意", "agent.autoApprove", "Auto-approve all requests");
         var writeGuardVisible = M(run, "Write guard", "写守卫", "拒绝过期写入", "Reject stale writes", "writeGuard", "stale-write");
         var motionVisible = M(run, "UI motion", "界面动效", "动效", "动画", "Motion", "Animations", "MotionPolicy");
         var autoContinueVisible = M(run, "Auto-continue", "自动继续", "auto-continue", "maxConsecutive");
@@ -97,7 +99,7 @@ public sealed partial class SettingsFilterState : ObservableObject
         var shellIntegrationVisible = M(run, "Terminal command history", "终端命令历史", "命令历史", "Command history", "terminal.history", "OSC 133");
         var agentConfigVisible = M(run, "Agent config", "Agent 配置", "自定义 agent", "agents.json", "Custom agent", "Edit");
         var runDocsVisible = M(run, "Docs", "说明", "restarts the session", "Computer use", "Read current terminal", "Terminal command history");
-        var runSectionVisible = approvalVisible || writeGuardVisible || motionVisible || autoContinueVisible
+        var runSectionVisible = approvalVisible || agentAutoApproveVisible || writeGuardVisible || motionVisible || autoContinueVisible
                                 || primaryCreateLockVisible || terminalSnapshotVisible || computerUseVisible
                                 || computerUseConsentVisible || shellIntegrationVisible || agentConfigVisible
                                 || runDocsVisible;
@@ -156,6 +158,7 @@ public sealed partial class SettingsFilterState : ObservableObject
 
         // 逐个比较，只在值变化时赋值；生成的属性 setter 只在变化时触发 OnPropertyChanged。
         if (ApprovalVisible != approvalVisible) ApprovalVisible = approvalVisible;
+        if (AgentAutoApproveVisible != agentAutoApproveVisible) AgentAutoApproveVisible = agentAutoApproveVisible;
         if (WriteGuardVisible != writeGuardVisible) WriteGuardVisible = writeGuardVisible;
         if (MotionVisible != motionVisible) MotionVisible = motionVisible;
         if (AutoContinueVisible != autoContinueVisible) AutoContinueVisible = autoContinueVisible;

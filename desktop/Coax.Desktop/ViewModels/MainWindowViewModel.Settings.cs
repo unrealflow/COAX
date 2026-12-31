@@ -575,6 +575,11 @@ public partial class MainWindowViewModel
     /// <summary>批准档位的勾选语义：勾上 = 自动批准（OneWay 绑定，切换仍走 ToggleApprovalModeCommand）。</summary>
     public bool ApprovalAutoApprove => !ApprovalAskMode;
 
+    /// <summary>Super agent 审批自动同意开关的当前值文案。</summary>
+    public string AgentAutoApproveText => AgentAutoApprove ? "Auto-approve all requests" : "Ask every time";
+
+    partial void OnAgentAutoApproveChanged(bool value) => OnPropertyChanged(nameof(AgentAutoApproveText));
+
     public string WriteGuardText => SettingsText.WriteGuard(WriteGuardEnabled);
 
     /// <summary>界面动效（G5）：跟随系统「显示动画」；关掉后过渡落终态，装饰循环动效不再启动。</summary>
@@ -700,6 +705,24 @@ public partial class MainWindowViewModel
         ApprovalAskMode = !ApprovalAskMode;
         LoadAutoContinue();
         RestartLiveAgent();
+    }
+
+    /// <summary>Super agent 全部审批自动同意开关：切换即生效（无需重启），写回 agents.json 的 agent.autoApprove。</summary>
+    [RelayCommand]
+    private void ToggleAgentAutoApprove()
+    {
+        AgentAutoApprove = !AgentAutoApprove;
+        _agentsConfig.Set(JsonValue.Create(AgentAutoApprove), "agent", "autoApprove");
+        if (_agentsConfig.Save())
+        {
+            AddAction($"Agent approvals: {AgentAutoApproveText} (written to agents.json)", "setting",
+                $"agent.autoApprove={AgentAutoApprove}");
+        }
+        else
+        {
+            AddAction("Agent approval setting not saved", "setting", _agentsConfig.SaveFailureText);
+            AddLog($"agent.autoApprove 未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        }
     }
 
     [RelayCommand]

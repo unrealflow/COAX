@@ -226,6 +226,44 @@ public sealed class CoaxCommandRegistry
     }
 
     /// <summary>
+    /// 对不经过命令注册表登记的工具调用（Super 的文件写 / shell_command 等）做同一套审批门禁：
+    /// 卡片落在 Super 会话流，等待、超时、取消与审计口径与 <see cref="ExecuteAsync"/> 一致。
+    /// </summary>
+    public async Task<CoaxCommandResult> RequestToolApprovalAsync(string name, string description, string argsSummary,
+        bool destructive, bool autoContinue, CancellationToken ct = default)
+    {
+        var summary = string.IsNullOrEmpty(argsSummary) ? "{}" : argsSummary;
+        const string reason = "tool_call";
+        if (autoContinue)
+        {
+            Audit(name, summary, $"ok=False denied=true decision=auto reason={reason} approved=False auto=True");
+            return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED_AUTO");
+        }
+        if (ApprovalHandler is not { } ask)
+        {
+            Audit(name, summary, $"ok=False denied=true decision=denied reason={reason} approved=False auto=False");
+            return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED");
+        }
+        var request = new CommandApprovalRequest(name, description, reason, destructive, summary);
+        var decision = await AskAsync(ask, request, ct).ConfigureAwait(false);
+        if (decision != CommandApprovalDecision.Approved)
+        {
+            var code = decision switch
+            {
+                CommandApprovalDecision.Timeout => "PERMISSION_TIMEOUT",
+                CommandApprovalDecision.Cancelled => "PERMISSION_CANCELLED",
+                _ => "PERMISSION_DENIED",
+            };
+            var terminal = code["PERMISSION_".Length..].ToLowerInvariant();
+            Audit(name, summary,
+                $"ok=False denied=true decision={terminal} reason={reason} approved=False auto=False");
+            return CoaxCommandResult.PermissionGate(code);
+        }
+        Audit(name, summary, "ok=True approved=True decision=approved");
+        return CoaxCommandResult.Success();
+    }
+
+    /// <summary>
     /// 等待用户在卡上裁决：超时与回合取消都通过链接令牌终止等待，命令不执行。
     /// 截止时间到点而回合本身仍在跑时归为超时（卡已被 <see cref="ApprovalHandler"/> 收口为不可点）。
     /// </summary>

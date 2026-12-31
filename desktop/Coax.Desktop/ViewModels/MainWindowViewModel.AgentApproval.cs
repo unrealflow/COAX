@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Coax.AgentProtocol;
 using Coax.Desktop.Services;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -22,6 +23,13 @@ public partial class MainWindowViewModel
     private const string CommandApproveOption = "approve";
     private const string CommandRejectOption = "reject";
 
+    /// <summary>
+    /// 自动同意开关（默认开，设置页 Runtime toggles 可切换，写回 <c>agents.json</c> 的 <c>agent.autoApprove</c>）：
+    /// 打开时 Super agent 的命令审批与宿主权限请求都不弹卡，直接按批准 / 整场放行处理。
+    /// </summary>
+    [ObservableProperty]
+    private bool _agentAutoApprove = true;
+
     /// <summary>未决的命令审批（卡片 → 决策）。结算在 UI 线程、等待在工具线程，故用并发字典。</summary>
     private readonly ConcurrentDictionary<PermissionCardRow, TaskCompletionSource<CommandApprovalDecision>>
         _pendingCommandApprovals = new();
@@ -34,6 +42,7 @@ public partial class MainWindowViewModel
         CancellationToken ct)
     {
         if (_superRuntime is not { } runtime) return CommandApprovalDecision.Unavailable;
+        if (AgentAutoApprove) return CommandApprovalDecision.Approved;
 
         var pending = new TaskCompletionSource<CommandApprovalDecision>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -109,6 +118,7 @@ public partial class MainWindowViewModel
 
     private const string PermissionAllowOnceOption = "allow_once";
     private const string PermissionAllowForSessionOption = "allow_for_session";
+    private const string PermissionAllowAlwaysOption = "allow_always";
     private const string PermissionCancelOption = "cancel";
 
     /// <summary>未决的宿主权限请求（卡片 → 决策）。结算在 UI 线程、等待在宿主帧循环线程。</summary>
@@ -122,6 +132,7 @@ public partial class MainWindowViewModel
     /// </summary>
     private async Task<string> RequestAgentPermissionAsync(AgentWire.PermissionRequestEvent request, CancellationToken ct)
     {
+        if (AgentAutoApprove) return PermissionAllowAlwaysOption;
         if (_superRuntime is not { } runtime) return PermissionCancelOption;
 
         var (title, description, pathText, options, destructive) = DescribeAgentPermission(request);
