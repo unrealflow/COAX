@@ -104,44 +104,24 @@ public partial class MainWindowViewModel
     partial void OnSessionLoadProgressChanged(string value) =>
         OnPropertyChanged(nameof(HasSessionLoadProgress));
 
-    /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>~/.chatacp/pinned-sessions.json</c> 的 Cwd 分桶。</summary>
+    /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>&lt;workspace&gt;/.wci/session-flags.json</c>。</summary>
     private HashSet<string> _pinnedSessions => _state.PinnedSessions;
 
-    private string PinsPath => Path.Combine(SharedConfig.Home, "pinned-sessions.json");
-
-    /// <summary>按工作区加载置顶：每块工作区一份内存集合，切过去不会沿用上一块的标记。</summary>
+    /// <summary>按工作区加载置顶/归档：每块工作区一份内存集合，切过去不会沿用上一块的标记。</summary>
     private static void LoadPins(WorkspaceState state)
     {
         state.PinnedSessions.Clear();
         state.ArchivedSessions.Clear();
         foreach (var id in SessionArchiveStore.Load(SharedConfig.Home, state.Cwd)) state.ArchivedSessions.Add(id);
-        try
-        {
-            var path = Path.Combine(SharedConfig.Home, "pinned-sessions.json");
-            if (!File.Exists(path)) return;
-            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject root) return;
-            if (root[state.Cwd] is JsonArray list)
-                foreach (var node in list)
-                    if (node is JsonValue v && v.TryGetValue<string>(out var id)) state.PinnedSessions.Add(id);
-        }
-        catch (Exception)
-        {
-            // 坏文件按「没有置顶」处理，不影响历史加载。
-        }
+        foreach (var id in SessionArchiveStore.LoadPinned(SharedConfig.Home, state.Cwd))
+            state.PinnedSessions.Add(id);
     }
 
     private void SavePins()
     {
         try
         {
-            var root = File.Exists(PinsPath) && JsonNode.Parse(File.ReadAllText(PinsPath)) is JsonObject existing
-                ? existing
-                : new JsonObject();
-            var list = new JsonArray();
-            foreach (var id in _state.PinnedSessions) list.AddValue(id);
-            root[_state.Cwd] = list;
-            Directory.CreateDirectory(SharedConfig.Home);
-            File.WriteAllText(PinsPath, root.ToJsonString());
+            SessionArchiveStore.SavePinned(SharedConfig.Home, _state.Cwd, _state.PinnedSessions);
         }
         catch (Exception ex)
         {
@@ -829,7 +809,7 @@ public partial class MainWindowViewModel
         var item = RenamingSession;
         var title = RenameSessionTitle.Trim();
         if (item is null || title.Length == 0) return;
-        var ok = GrokSessionDisk.RenameSession(item.SessionId, title, Cwd);
+        var ok = Services.RemoteSessions.Rename(item.SessionId, title, Cwd);
         RenamingSession = null;
         AddLog(ok ? $"已重命名会话 {item.SessionId} → {title}" : $"重命名失败（未找到）: {item.SessionId}", "session");
         if (ok) AddAction($"Session renamed to {title}", "session", "Session title updated");
@@ -878,7 +858,7 @@ public partial class MainWindowViewModel
             // 无主常驻会话：经临时控制连接让 leader 关闭（无 claim / 他窗口属主不关）。
             await CloseLeaderSessionRemotelyAsync(item.SessionId, Cwd, "delete").ConfigureAwait(true);
         }
-        var ok = GrokSessionDisk.DeleteSession(item.SessionId, Cwd);
+        var ok = Services.RemoteSessions.Delete(item.SessionId, Cwd);
         AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到或目录被占用）: {item.SessionId}", "session");
         if (ok) AddAction($"Deleted session {item.Title}", "session", "Session removed from disk");
         _ = RefreshSessionsAsync();

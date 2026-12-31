@@ -366,8 +366,31 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     }
 
     /// <summary>按相对路径包含匹配文件；扫描全部目录，命中数设上限。</summary>
+    private static List<(string Path, string Rel)> SearchFilesRemote(string root, string query)
+    {
+        const int maxHits = 300;
+        var hits = new List<(string Path, string Rel, int Score)>();
+        foreach (var rel in RemoteFs.WalkFilesCached(root, 60000))
+        {
+            var name = Path.GetFileName(rel);
+            if (IgnoreFiles.Contains(name)) continue;
+            var score = FuzzyMatcher.Score(rel, query);
+            if (score <= 0) continue;
+            hits.Add((Path.Combine(root, rel.Replace('/', '\\')), rel, score));
+            if (hits.Count >= maxHits * 8) break;
+        }
+        hits.Sort((a, b) =>
+        {
+            var byScore = b.Score.CompareTo(a.Score);
+            return byScore != 0 ? byScore : string.Compare(a.Rel, b.Rel, StringComparison.OrdinalIgnoreCase);
+        });
+        if (hits.Count > maxHits) hits.RemoveRange(maxHits, hits.Count - maxHits);
+        return hits.Select(h => (h.Path, h.Rel)).ToList();
+    }
+
     private static List<(string Path, string Rel)> SearchFiles(string root, string query)
     {
+        if (RemoteFs.IsRemote) return SearchFilesRemote(root, query);
         // 广度优先：根 / 浅层目录先扫，深目录不抢扫描预算（docs、TestSpace 这类大目录会在浅层命中之后）。
         const int maxScan = 60000;
         const int maxHits = 300;
@@ -453,7 +476,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     public void LoadRoots()
     {
         Rows.Clear();
-        if (!Directory.Exists(_root))
+        if (!RemoteFs.DirectoryExists(_root))
         {
             StatusLine = "Workspace folder does not exist";
             return;
@@ -579,12 +602,24 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     {
         var dirs = new List<string>();
         var files = new List<string>();
-        foreach (var dir in Directory.EnumerateDirectories(path)) dirs.Add(dir);
-        foreach (var info in new DirectoryInfo(path).EnumerateFiles())
+        if (RemoteFs.ListDirectory(path) is { } remoteEntries)
         {
-            if (IgnoreFiles.Contains(info.Name)) continue;
-            if ((info.Attributes & FileAttributes.Hidden) != 0) continue;
-            files.Add(info.FullName);
+            foreach (var entry in remoteEntries)
+            {
+                var full = Path.Combine(path, entry.Name);
+                if (entry.IsDir) dirs.Add(full);
+                else if (!entry.Hidden && !IgnoreFiles.Contains(entry.Name)) files.Add(full);
+            }
+        }
+        else
+        {
+            foreach (var dir in Directory.EnumerateDirectories(path)) dirs.Add(dir);
+            foreach (var info in new DirectoryInfo(path).EnumerateFiles())
+            {
+                if (IgnoreFiles.Contains(info.Name)) continue;
+                if ((info.Attributes & FileAttributes.Hidden) != 0) continue;
+                files.Add(info.FullName);
+            }
         }
 
         dirs.Sort(StringComparer.OrdinalIgnoreCase);
@@ -825,9 +860,10 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
             if (node.IsPlaceholder)
             {
                 var path = Path.Combine(parent.FullPath, name);
-                if (Directory.Exists(path) || File.Exists(path)) { StatusLine = "A file or folder with that name already exists"; return; }
-                if (node.IsDir) Directory.CreateDirectory(path);
-                else { using var _ = File.Create(path); }
+                if (RemoteFs.Exists(path)) { StatusLine = "A file or folder with that name already exists"; return; }
+                if (node.IsDir) RemoteFs.CreateDirectory(path);
+                else RemoteFs.CreateFile(path);
+                RemoteFs.InvalidateWalk();
                 node.CommitName(path, name);
                 node.IsEditing = false;
                 if (node.IsDir)
@@ -846,9 +882,9 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 var dir = Path.GetDirectoryName(node.FullPath) ?? _root;
                 var dst = Path.Combine(dir, name);
                 if (string.Equals(dst, node.FullPath, StringComparison.OrdinalIgnoreCase)) { node.IsEditing = false; return; }
-                if (Directory.Exists(dst) || File.Exists(dst)) { StatusLine = "A file or folder with that name already exists"; return; }
-                if (node.IsDir) Directory.Move(node.FullPath, dst);
-                else File.Move(node.FullPath, dst);
+                if (RemoteFs.Exists(dst)) { StatusLine = "A file or folder with that name already exists"; return; }
+                RemoteFs.Move(node.FullPath, dst);
+                RemoteFs.InvalidateWalk();
                 node.CommitName(dst, name);
                 node.IsEditing = false;
             }
@@ -897,7 +933,9 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         var parent = node.Parent ?? Rows.FirstOrDefault(r => r.IsRoot);
         try
         {
-            RecycleBin.DeleteToRecycleBin(node.FullPath, node.IsDir);
+            if (RemoteFs.IsRemote) RemoteFs.Delete(node.FullPath);
+            else RecycleBin.DeleteToRecycleBin(node.FullPath, node.IsDir);
+            RemoteFs.InvalidateWalk();
             if (node.IsEditing) CancelEdit(node);
         }
         catch (Exception ex)
@@ -925,7 +963,7 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
     }
     public void RevealInExplorerOf(FileTreeNode? node)
     {
-        if (node is null || !Directory.Exists(node.FullPath) && !File.Exists(node.FullPath)) return;
+        if (node is null || RemoteFs.IsRemote || !Directory.Exists(node.FullPath) && !File.Exists(node.FullPath)) return;
         Process.Start(new ProcessStartInfo("explorer.exe", "/select, \"" + node.FullPath + "\"") { UseShellExecute = true });
     }
 

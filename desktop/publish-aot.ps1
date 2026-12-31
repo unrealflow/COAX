@@ -30,6 +30,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
+# 优先使用用户级 .NET SDK（%LOCALAPPDATA%\Microsoft\dotnet）：系统级 dotnet 在 PATH 里永远排在前面。
+. (Join-Path $repo 'scripts\build\dotnet-env.ps1')
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'

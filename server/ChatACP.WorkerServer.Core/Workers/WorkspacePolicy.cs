@@ -26,7 +26,7 @@ public static class WorkspacePolicy
     {
         full = "";
         error = null;
-        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        if (string.IsNullOrWhiteSpace(root) || !HostIo.DirectoryExists(root))
         {
             error = "工作区目录不存在";
             return false;
@@ -76,7 +76,7 @@ public static class WorkspacePolicy
             error = "路径越出工作区";
             return false;
         }
-        if (requireExists && !Directory.Exists(candidate))
+        if (requireExists && !HostIo.DirectoryExists(candidate))
         {
             error = "路径不存在";
             return false;
@@ -105,7 +105,7 @@ public static class WorkspacePolicy
     {
         try
         {
-            if (!Directory.Exists(workspaceRoot)) return null;
+            if (!HostIo.DirectoryExists(workspaceRoot)) return null;
             return ResolveReal(Path.GetFullPath(workspaceRoot));
         }
         catch (Exception)
@@ -153,6 +153,8 @@ public static class WorkspacePolicy
     /// <summary>逐段解析路径上的符号链接（目录链接也会展开），返回最终真实路径；解析失败返回 null（fail-closed）。</summary>
     private static string? ResolveReal(string path)
     {
+        // 远端路径的链接解析在远端主机上完成，桌面侧只做词法校验（位置一致）。
+        if (HostIo.IsRemote) return Path.GetFullPath(path);
         try
         {
             var full = Path.GetFullPath(path);

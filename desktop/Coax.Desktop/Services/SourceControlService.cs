@@ -93,7 +93,7 @@ public static class SourceControlService
     private const long MaxTextBytes = 2 * 1024 * 1024;
 
     public static bool IsRepo(string root) =>
-        Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git"));
+        RemoteFs.Exists(Path.Combine(root, ".git"));
 
     /// <summary>仓库扫描时跳过的目录名（构建产物 / 依赖缓存 / 隐藏目录），避免在大工作区里白走。</summary>
     private static readonly string[] RepoScanSkipDirs =
@@ -112,6 +112,11 @@ public static class SourceControlService
     {
         var found = new List<string>();
         if (string.IsNullOrWhiteSpace(root)) return found;
+        if (RemoteFs.IsRemote)
+        {
+            if (IsRepo(root)) found.Add(root);
+            return found;
+        }
         var queue = new Queue<(string Path, int Depth)>();
         queue.Enqueue((root, 0));
         var visited = 0;
@@ -346,16 +351,16 @@ public static class SourceControlService
                 if (after.Contains('\0'))
                     return new ScmDiff(null, "Binary file: no text diff generated");
             }
-            else if (!File.Exists(full))
+            else if (!RemoteFs.FileExists(full))
             {
                 after = "";
             }
             else
             {
-                var info = new FileInfo(full);
-                if (info.Length > MaxTextBytes)
+                var stat = RemoteFs.Stat(full);
+                if (stat.Length > MaxTextBytes)
                     return new ScmDiff(null, "File exceeds 2 MB: no text diff generated");
-                var bytes = File.ReadAllBytes(full);
+                var bytes = RemoteFs.ReadAllBytesOrNull(full) ?? [];
                 if (Array.IndexOf(bytes, (byte)0) >= 0)
                     return new ScmDiff(null, "Binary file: no text diff generated");
                 after = Encoding.UTF8.GetString(bytes);
@@ -518,6 +523,25 @@ public static class SourceControlService
     /// </summary>
     public static GitResult RunResult(string root, string[] args, int timeoutMs)
     {
+        if (Coax.Acp.Remote.SshRemote.Current is { IsConnected: true } remote)
+        {
+            var env = new Dictionary<string, string>
+            {
+                ["GIT_TERMINAL_PROMPT"] = "0",
+                ["GCM_INTERACTIVE"] = "never",
+                ["GIT_OPTIONAL_LOCKS"] = "0",
+            };
+            try
+            {
+                var result = remote.RunProcess("git", args, root, env, timeoutMs);
+                return new GitResult(result.ExitCode, Encoding.UTF8.GetString(result.Stdout),
+                    Encoding.UTF8.GetString(result.Stderr));
+            }
+            catch (Exception ex)
+            {
+                return new GitResult(-1, "", "Unable to start git: " + ex.Message);
+            }
+        }
         try
         {
             var psi = new ProcessStartInfo

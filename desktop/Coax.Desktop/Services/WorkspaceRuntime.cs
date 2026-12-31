@@ -46,6 +46,7 @@ public sealed class WorkspaceRuntimeOptions
     public string? LeaderPipe { get; init; }
     public string? LeaderSocket { get; init; }
     public Coax.Acp.Leader.GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
+    public Coax.Acp.Remote.SshRemote? Remote { get; init; }
     public bool AllowWorkerSpawn { get; init; }
     public string InjectMcpToWorkers { get; init; } = "readonly";
     public bool InjectMcpToPrimary { get; init; } = true;
@@ -205,6 +206,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             LeaderPipe = options.LeaderPipe,
             LeaderSocket = options.LeaderSocket,
             LeaderSupervisor = options.LeaderSupervisor,
+            Remote = options.Remote,
             MaxWorkers = options.MaxWorkers,
             Enabled = options.WorkersEnabled,
             AllowWorkerSpawn = options.AllowWorkerSpawn,

@@ -1108,7 +1108,7 @@ public sealed class ChangeTracker
                     Conflict(entry, "The file changed again after verification; it was not deleted");
                     return;
                 }
-                File.Delete(entry.Path);
+                WorkspaceStore.Delete(entry.Path);
             }
             else
             {
@@ -1334,7 +1334,7 @@ public sealed class ChangeTracker
     {
         try
         {
-            if (!File.Exists(path)) return new DiskState(false, "", null);
+            if (!WorkspaceStore.FileExists(path)) return new DiskState(false, "", null);
             var text = DiskText.ReadOrNull(path);
             return text is null
                 ? new DiskState(false, "", "Cannot decode the file content")

@@ -673,7 +673,7 @@ public sealed class OrchestratorService
         catch (Exception ex) { _ports.Log?.Invoke("编排修复回合注入失败：" + ex.Message, "orchestrator"); }
     }
 
-    private string PlanDir(RunRuntime run) => Path.Combine(SharedConfig.Home, "orchestrator", run.PlanId);
+    private string PlanDir(RunRuntime run) => Path.Combine(_cwd, ".wci", "orchestrator", run.PlanId);
 
     /// <summary>
     /// 计划快照保留（<c>workers.orchestrator.keepPlans</c>，ChatACP 默认 20）：
@@ -686,18 +686,19 @@ public sealed class OrchestratorService
         try { keep = _ports.KeepPlans?.Invoke() ?? OrchestratorPolicy.DefaultKeepPlans; }
         catch (Exception ex) { _ports.Log?.Invoke("编排读取 keepPlans 失败：" + ex.Message, "orchestrator"); return; }
         if (keep <= 0) return;
-        var root = Path.Combine(SharedConfig.Home, "orchestrator");
+        var root = Path.Combine(_cwd, ".wci", "orchestrator");
         try
         {
-            if (!Directory.Exists(root)) return;
-            var old = new DirectoryInfo(root).GetDirectories("op-*")
-                .Where(d => !string.Equals(d.Name, currentPlanId, StringComparison.Ordinal))
-                .OrderByDescending(d => d.LastWriteTimeUtc)
+            if (!WorkspaceStore.DirectoryExists(root)) return;
+            var old = WorkspaceStore.ListEntries(root)
+                .Where(entry => entry.IsDir && entry.Name.StartsWith("op-", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(entry.Name, currentPlanId, StringComparison.Ordinal))
+                .OrderByDescending(entry => entry.LastWriteUtcTicks)
                 .ToList();
             // 当前计划占一份：旧计划只留 keep-1 份。
             var surplus = old.Count - Math.Max(0, keep - 1);
             if (surplus <= 0) return;
-            foreach (var dir in old.Skip(Math.Max(0, keep - 1))) dir.Delete(recursive: true);
+            foreach (var dir in old.Skip(Math.Max(0, keep - 1))) WorkspaceStore.Delete(dir.FullPath);
             _ports.Log?.Invoke($"编排计划保留 {keep} 份（含本轮），已清理 {surplus} 份旧计划", "orchestrator");
         }
         catch (Exception ex)
@@ -711,7 +712,7 @@ public sealed class OrchestratorService
         try
         {
             var dir = PlanDir(run);
-            Directory.CreateDirectory(dir);
+            WorkspaceStore.CreateDirectory(dir);
             var planJson = new JsonObject
             {
                 ["planId"] = run.PlanId,
@@ -728,7 +729,7 @@ public sealed class OrchestratorService
                 ["waves"] = new JsonArray([.. run.Plan.Waves.Select(w =>
                     (JsonNode?)new JsonArray([.. w.Select(id => (JsonNode?)JsonValue.Create(id))]))]),
             };
-            AtomicFile.WriteAllText(Path.Combine(dir, "plan.json"),
+            WorkspaceStore.WriteAllText(Path.Combine(dir, "plan.json"),
                 planJson.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception ex)
@@ -756,10 +757,10 @@ public sealed class OrchestratorService
         OrchestratorWorkflowOutcome workflow)
     {
         var dir = PlanDir(run);
-        Directory.CreateDirectory(dir);
+        WorkspaceStore.CreateDirectory(dir);
         var primaryPath = Path.Combine(dir, "primary-result.md");
         var primaryText = primary.Text ?? "";
-        AtomicFile.WriteAllText(primaryPath, primaryText);
+        WorkspaceStore.WriteAllText(primaryPath, primaryText);
 
         var sb = new StringBuilder();
         sb.AppendLine("# 复核材料 · " + run.PlanId).AppendLine();
@@ -813,14 +814,14 @@ public sealed class OrchestratorService
         sb.AppendLine("4. 最后只输出一个 JSON 对象（字段：verdict / summary / requirementCheck / p0 / p1 / p2）。");
 
         var path = Path.Combine(dir, "review-input.md");
-        AtomicFile.WriteAllText(path, sb.ToString());
+        WorkspaceStore.WriteAllText(path, sb.ToString());
         return path;
     }
 
     private string WriteAdvice(RunRuntime run, ReviewVerdict verdict)
     {
         var dir = PlanDir(run);
-        Directory.CreateDirectory(dir);
+        WorkspaceStore.CreateDirectory(dir);
         var sb = new StringBuilder();
         sb.AppendLine("# 复核意见 · " + run.PlanId).AppendLine();
         sb.AppendLine("- verdict: " + verdict.Verdict);
@@ -844,7 +845,7 @@ public sealed class OrchestratorService
         AppendList(sb, "P2", verdict.P2);
         sb.AppendLine("## reviewer 原文").AppendLine().AppendLine(verdict.Raw);
         var path = Path.Combine(dir, "review-advice.md");
-        AtomicFile.WriteAllText(path, sb.ToString());
+        WorkspaceStore.WriteAllText(path, sb.ToString());
         return path;
     }
 

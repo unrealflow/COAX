@@ -139,7 +139,10 @@ public static class GrokLeaderDiscovery
         };
         if (!string.IsNullOrWhiteSpace(cwd)) psi.WorkingDirectory = cwd;
         foreach (var arg in LeaderSpawnArgs(env)) psi.ArgumentList.Add(arg);
-        foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
+        var spawnEnv = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var kv in env) spawnEnv[kv.Key] = kv.Value;
+        ChatACP.WorkerServer.Core.Acp.EnvSanitize.ApplyMachineSystemProxy(spawnEnv);
+        foreach (var kv in spawnEnv) psi.Environment[kv.Key] = kv.Value;
 
         var process = Process.Start(psi)
                       ?? throw new InvalidOperationException("leader spawn returned null");

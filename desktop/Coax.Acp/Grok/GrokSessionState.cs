@@ -359,8 +359,10 @@ internal sealed class GrokSessionState
 
         // Grok 只认 summary.json 里记下的 cwd 形态：正斜杠 / 未规范化路径会 FS_NOT_FOUND。
         // 查找会扫磁盘（首个会话时可能上千条 summary），放到线程池，避免卡住 UI 线程。
-        var loadCwd = await Task.Run(() => GrokSessionDisk.ResolveLoadCwd(sessionId, _owner.Options.Cwd), ct)
-            .ConfigureAwait(false);
+        var loadCwd = _owner.Options.Remote is not null
+            ? _owner.Options.Cwd
+            : await Task.Run(() => GrokSessionDisk.ResolveLoadCwd(sessionId, _owner.Options.Cwd), ct)
+                .ConfigureAwait(false);
         var servers = new JsonArray();
         if (mcpServers is not null)
         {

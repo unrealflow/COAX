@@ -161,10 +161,10 @@ public sealed record SessionListItem(string SessionId, string Title, string Upda
     /// <summary>是否为当前已载入的会话（nx `.history-row.active` 的判定）。</summary>
     public bool IsActive { get; set; }
 
-    /// <summary>是否置顶（R2：<c>~/.chatacp/pinned-sessions.json</c>，按 cwd 分桶）。</summary>
+    /// <summary>是否置顶（R2：<c>&lt;workspace&gt;/.wci/session-flags.json</c>）。</summary>
     public bool IsPinned { get; set; }
 
-    /// <summary>是否已归档（<c>~/.chatacp/archived-sessions.json</c>，按 cwd 分桶）。</summary>
+    /// <summary>是否已归档（<c>&lt;workspace&gt;/.wci/session-flags.json</c>）。</summary>
     public bool IsArchived { get; set; }
 
     public string PinGlyph => IsPinned ? "★" : "☆";

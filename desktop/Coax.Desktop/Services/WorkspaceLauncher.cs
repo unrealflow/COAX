@@ -47,7 +47,22 @@ public static class WorkspaceLauncher
         PropertyNameCaseInsensitive = true,
     };
 
-    public static string StorePath => Path.Combine(ThemePackService.ChatAcpHome, "coax-workspaces.json");
+    /// <summary>工作区列表落盘路径：每个执行环境独立一份（本机 <c>coax-workspaces.json</c>，SSH 目标按目标哈希分区）。</summary>
+    public static string StorePath
+    {
+        get
+        {
+            var name = "coax-workspaces.json";
+            if (Coax.Acp.Remote.SshRemote.Current is { IsConnected: true } remote)
+            {
+                var key = WorkspaceStore.ShortHash(remote.Options.Target,
+                    remote.Options.Port?.ToString() ?? "",
+                    remote.Options.IdentityFile ?? "");
+                name = $"coax-workspaces.ssh-{key}.json";
+            }
+            return Path.Combine(ThemePackService.ChatAcpHome, name);
+        }
+    }
 
     /// <summary>
     /// 工作区列表：按显示名字母序（同名字回退到路径）。行序只由名字决定，
@@ -169,7 +184,8 @@ public static class WorkspaceLauncher
     public static string? Normalize(string? directory)
     {
         var full = TryFullPath(directory);
-        return full is not null && Directory.Exists(full) ? full : null;
+        if (full is null) return null;
+        return RemoteFs.IsRemote ? (RemoteFs.DirectoryExists(full) ? full : null) : (Directory.Exists(full) ? full : null);
     }
 
     private static string? TryFullPath(string? path)

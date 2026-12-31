@@ -68,6 +68,27 @@ public static class SessionDiscovery
     {
         if (filesPerBatch <= 0) throw new ArgumentOutOfRangeException(nameof(filesPerBatch));
 
+        // SSH 远端模式：远端主机没有可直读的本地 ~/.grok/sessions，列表经远端 PowerShell 扫描拉回。
+        if (RemoteFs.IsRemote)
+        {
+            var remoteSessions = RemoteSessions.List(cwd);
+            var totalRemote = remoteSessions.Count;
+            var firstRemote = Math.Clamp(startFile, 0, totalRemote);
+            if (firstRemote >= totalRemote)
+            {
+                yield return new SessionBatch([], totalRemote, totalRemote, true, totalRemote);
+                yield break;
+            }
+            for (var start = firstRemote; start < totalRemote; start += filesPerBatch)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var end = Math.Min(start + filesPerBatch, totalRemote);
+                var chunk = remoteSessions.GetRange(start, end - start);
+                yield return new SessionBatch(chunk, end, totalRemote, end >= totalRemote, start);
+            }
+            yield break;
+        }
+
         var entries = new List<GrokSessionDisk.SummaryFileEntry>();
         if (!string.IsNullOrEmpty(cwd))
         {

@@ -77,7 +77,7 @@ public sealed record LeaderRegistration(
 /// </summary>
 public sealed class GrokLeaderClient : IAsyncDisposable
 {
-    private readonly NamedPipeClientStream _pipe;
+    private readonly Stream _pipe;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly CancellationTokenSource _lifecycle = new();
     private readonly LeaderFrameDecoder _decoder = new();
@@ -89,7 +89,7 @@ public sealed class GrokLeaderClient : IAsyncDisposable
     /// <summary>诊断日志（审计 D-10：发送 / 心跳失败不能静默消失）。</summary>
     private Action<string>? _log;
 
-    private GrokLeaderClient(NamedPipeClientStream pipe, string address)
+    private GrokLeaderClient(Stream pipe, string address)
     {
         _pipe = pipe;
         Address = address;
@@ -126,8 +126,6 @@ public sealed class GrokLeaderClient : IAsyncDisposable
         var (server, name) = SplitPipePath(pipePath);
         var pipe = new NamedPipeClientStream(server, name, PipeDirection.InOut,
             PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Impersonation);
-        var client = new GrokLeaderClient(pipe, pipePath);
-        client._log = log;
         try
         {
             using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -135,7 +133,41 @@ public sealed class GrokLeaderClient : IAsyncDisposable
                 connectCts.CancelAfter(connectTimeoutMs);
                 await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
             }
-            log?.Invoke($"[leader] connected {pipePath}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw new LeaderException("LEADER_UNAVAILABLE", $"无法连接 leader（{pipePath}）：{ex.Message}", ex);
+        }
+        return await HandshakeAsync(pipe, pipePath, capabilities, clientType, registerTimeoutMs, readyTimeoutMs, log, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 在一条已建立的双向字节流上完成 leader 握手（SSH 端口转发 / 远端中继等非命名管道传输）。
+    /// </summary>
+    public static Task<GrokLeaderClient> ConnectStreamAsync(
+        Stream stream, string address, LeaderCapabilities capabilities, string clientType = "coax",
+        int registerTimeoutMs = GrokLeaderEndpoint.RegistrationResponseTimeoutMs,
+        int readyTimeoutMs = GrokLeaderEndpoint.DefaultReadyTimeoutMs,
+        Action<string>? log = null, CancellationToken ct = default) =>
+        HandshakeAsync(stream, address, capabilities, clientType, registerTimeoutMs, readyTimeoutMs, log, ct);
+
+    private static async Task<GrokLeaderClient> HandshakeAsync(Stream pipe, string address,
+        LeaderCapabilities capabilities, string clientType,
+        int registerTimeoutMs, int readyTimeoutMs,
+        Action<string>? log, CancellationToken ct)
+    {
+        var client = new GrokLeaderClient(pipe, address);
+        client._log = log;
+        try
+        {
+            log?.Invoke($"[leader] connected {address}");
             client._readLoop = Task.Run(() => client.ReadLoopAsync(log), CancellationToken.None);
             await client.SendRegisterAsync(capabilities, clientType).ConfigureAwait(false);
 
@@ -145,7 +177,7 @@ public sealed class GrokLeaderClient : IAsyncDisposable
                 .ConfigureAwait(false);
             if (completed != client._ready.Task)
                 throw new LeaderException("LEADER_REGISTER_TIMEOUT",
-                    $"leader 未在 {registerTimeoutMs + readyTimeoutMs}ms 内完成握手（{pipePath}）");
+                    $"leader 未在 {registerTimeoutMs + readyTimeoutMs}ms 内完成握手（{address}）");
             client.Registration = await client._ready.Task.ConfigureAwait(false);
             if (client.Registration.ProtocolVersionAssumed)
                 log?.Invoke("[leader] registered 未带 leader_protocol_version，按 1 处理");
@@ -166,7 +198,7 @@ public sealed class GrokLeaderClient : IAsyncDisposable
         catch (Exception ex)
         {
             await client.DisposeAsync().ConfigureAwait(false);
-            throw new LeaderException("LEADER_UNAVAILABLE", $"无法连接 leader（{pipePath}）：{ex.Message}", ex);
+            throw new LeaderException("LEADER_UNAVAILABLE", $"无法连接 leader（{address}）：{ex.Message}", ex);
         }
     }
 

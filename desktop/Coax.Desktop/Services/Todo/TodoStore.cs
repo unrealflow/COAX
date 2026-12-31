@@ -98,8 +98,8 @@ public sealed class TodoStore
         string? text = null;
         try
         {
-            if (File.Exists(QueuePath))
-                text = File.ReadAllText(QueuePath, new UTF8Encoding(false));
+            if (WorkspaceStore.FileExists(QueuePath))
+                text = WorkspaceStore.ReadAllText(QueuePath);
         }
         catch (Exception ex)
         {
@@ -140,7 +140,7 @@ public sealed class TodoStore
         var result = new List<TodoEventRecord>();
         try
         {
-            if (!File.Exists(EventsPath)) return result;
+            if (!WorkspaceStore.FileExists(EventsPath)) return result;
             var lines = ReadTailLines(EventsPath, Math.Max(1, limit));
             foreach (var line in lines)
             {
@@ -182,7 +182,7 @@ public sealed class TodoStore
         }
         try
         {
-            using var lease = AtomicFile.Acquire(QueuePath, LockTimeout);
+            using var lease = WorkspaceStore.Acquire(QueuePath, LockTimeout);
             var current = Load();
             if (current.LoadError is not null)
             {
@@ -606,12 +606,10 @@ public sealed class TodoStore
         }.ToJsonString();
         try
         {
-            Directory.CreateDirectory(RootDir);
-            using var guard = AtomicFile.Acquire(EventsPath, LockTimeout);
+            WorkspaceStore.CreateDirectory(RootDir);
+            using var guard = WorkspaceStore.Acquire(EventsPath, LockTimeout);
             RotateEventsIfNeeded();
-            using var stream = new FileStream(EventsPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            writer.WriteLine(line);
+            WorkspaceStore.AppendText(EventsPath, line + "\n");
         }
         catch (Exception ex)
         {
@@ -623,14 +621,14 @@ public sealed class TodoStore
     {
         try
         {
-            if (!File.Exists(EventsPath)) return;
-            if (new FileInfo(EventsPath).Length < EventRotateBytes) return;
+            if (!WorkspaceStore.FileExists(EventsPath)) return;
+            if (WorkspaceStore.Stat(EventsPath).Length < EventRotateBytes) return;
             for (var i = EventKeepFiles - 1; i >= 1; i--)
             {
                 var from = i == 1 ? EventsPath : Path.Combine(RootDir, $"events.{i - 1}.jsonl");
                 var to = Path.Combine(RootDir, $"events.{i}.jsonl");
-                if (File.Exists(to)) File.Delete(to);
-                if (File.Exists(from)) File.Move(from, to);
+                if (WorkspaceStore.FileExists(to)) WorkspaceStore.Delete(to);
+                if (WorkspaceStore.FileExists(from)) WorkspaceStore.Move(from, to);
             }
             _log?.Invoke("[todo] 事件文件已轮转");
         }
@@ -643,6 +641,17 @@ public sealed class TodoStore
     private static IReadOnlyList<string> ReadTailLines(string path, int limit)
     {
         var lines = new List<string>();
+        if (WorkspaceStore.IsRemote)
+        {
+            var text = WorkspaceStore.ReadAllText(path) ?? "";
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                lines.Add(line);
+                if (lines.Count > limit) lines.RemoveAt(0);
+            }
+            return lines;
+        }
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = new StreamReader(stream, new UTF8Encoding(false));
         while (reader.ReadLine() is { } line)
@@ -680,8 +689,9 @@ public sealed class TodoStore
     {
         try
         {
-            if (!File.Exists(LeasePath)) return null;
-            if (JsonNode.Parse(File.ReadAllText(LeasePath)) is not JsonObject obj) return null;
+            if (!WorkspaceStore.FileExists(LeasePath)) return null;
+            var leaseText = WorkspaceStore.ReadAllText(LeasePath);
+            if (string.IsNullOrEmpty(leaseText) || JsonNode.Parse(leaseText) is not JsonObject obj) return null;
             return new LeaseInfo(
                 Json.StrOf(obj, "instanceId") ?? "",
                 Json.IntOf(obj, "pid") ?? 0,
@@ -702,7 +712,7 @@ public sealed class TodoStore
         error = null;
         try
         {
-            using var guard = AtomicFile.Acquire(LeasePath, LockTimeout);
+            using var guard = WorkspaceStore.Acquire(LeasePath, LockTimeout);
             var existing = ReadLease();
             if (existing is not null && !string.Equals(existing.InstanceId, instanceId, StringComparison.Ordinal)
                 && _now() - existing.HeartbeatAt < staleAfter)
@@ -731,7 +741,7 @@ public sealed class TodoStore
     {
         try
         {
-            using var guard = AtomicFile.Acquire(LeasePath, LockTimeout);
+            using var guard = WorkspaceStore.Acquire(LeasePath, LockTimeout);
             var existing = ReadLease();
             if (existing is null || !string.Equals(existing.InstanceId, instanceId, StringComparison.Ordinal))
             {
@@ -751,10 +761,10 @@ public sealed class TodoStore
     {
         try
         {
-            using var guard = AtomicFile.Acquire(LeasePath, LockTimeout);
+            using var guard = WorkspaceStore.Acquire(LeasePath, LockTimeout);
             var existing = ReadLease();
             if (existing is null || !string.Equals(existing.InstanceId, instanceId, StringComparison.Ordinal)) return;
-            File.Delete(LeasePath);
+            WorkspaceStore.Delete(LeasePath);
         }
         catch (Exception)
         {
@@ -764,7 +774,7 @@ public sealed class TodoStore
 
     private void WriteLease(LeaseInfo lease)
     {
-        AtomicFile.WriteAllText(LeasePath, new JsonObject
+        WorkspaceStore.WriteAllText(LeasePath, new JsonObject
         {
             ["instanceId"] = lease.InstanceId,
             ["pid"] = lease.Pid,
@@ -780,8 +790,9 @@ public sealed class TodoStore
     {
         try
         {
-            if (!File.Exists(SessionsPath)) return new Dictionary<string, string>();
-            if (JsonNode.Parse(File.ReadAllText(SessionsPath)) is not JsonObject obj)
+            if (!WorkspaceStore.FileExists(SessionsPath)) return new Dictionary<string, string>();
+            var sessionsText = WorkspaceStore.ReadAllText(SessionsPath);
+            if (string.IsNullOrEmpty(sessionsText) || JsonNode.Parse(sessionsText) is not JsonObject obj)
                 return new Dictionary<string, string>();
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (key, value) in obj)
@@ -800,13 +811,13 @@ public sealed class TodoStore
     {
         try
         {
-            using var guard = AtomicFile.Acquire(SessionsPath, LockTimeout);
+            using var guard = WorkspaceStore.Acquire(SessionsPath, LockTimeout);
             var map = ReadSessions().ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
             map[todoId] = grokSessionId;
             var root = new JsonObject();
             foreach (var (key, value) in map.OrderBy(kv => kv.Key, StringComparer.Ordinal))
                 root[key] = value;
-            AtomicFile.WriteAllText(SessionsPath, root.ToJsonString());
+            WorkspaceStore.WriteAllText(SessionsPath, root.ToJsonString());
         }
         catch (Exception ex)
         {
@@ -825,7 +836,7 @@ public sealed class TodoStore
             ["stats"] = StatsJson(items),
             ["items"] = new JsonArray([.. items.Select(i => (JsonNode?)ToJson(i))]),
         };
-        AtomicFile.WriteAllText(QueuePath, root.ToJsonString());
+        WorkspaceStore.WriteAllText(QueuePath, root.ToJsonString());
     }
 
     private void TrimArchive(List<TodoItem> items)
@@ -837,10 +848,9 @@ public sealed class TodoStore
         var overflow = done.Take(done.Count - max).ToList();
         try
         {
-            Directory.CreateDirectory(RootDir);
-            using var stream = new FileStream(ArchivePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            foreach (var item in overflow) writer.WriteLine(ToJson(item).ToJsonString());
+            WorkspaceStore.CreateDirectory(RootDir);
+            WorkspaceStore.AppendText(ArchivePath,
+                string.Join("\n", overflow.Select(item => ToJson(item).ToJsonString())) + "\n");
         }
         catch (Exception ex)
         {
@@ -855,7 +865,7 @@ public sealed class TodoStore
         lock (_gate)
         {
             if (_loadError is not null) return new TodoQueueSnapshot(SchemaVersion, _now(), [], _loadError);
-            var target = AtomicFile.TryQuarantine(QueuePath);
+            var target = WorkspaceStore.TryQuarantine(QueuePath);
             _loadError = target is null ? error : $"{error} (quarantined to {Path.GetFileName(target)})";
             _log?.Invoke("[todo] " + _loadError);
             AppendEvent("store.quarantined", null, "system", _loadError);

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Avalonia;
 using ChatACP.WorkerServer.Core.Local;
+using Coax.Acp.Remote;
 using Coax.Desktop.Services;
 
 namespace Coax.Desktop;
@@ -33,6 +34,15 @@ internal static class Program
 
     /// <summary><c>--mock</c>：改用 Coax.MockAgent（零额度，供 UI 开发与回归）。</summary>
     public static bool UseMockAgent { get; private set; }
+
+    /// <summary><c>--ssh &lt;[user@]host&gt;</c>：SSH 远端开发模式（目标或 ssh config 的 Host 别名）。</summary>
+    public static string? SshTarget { get; private set; }
+
+    /// <summary><c>--ssh-port &lt;n&gt;</c>：SSH 端口（未给时按 ssh config）。</summary>
+    public static int SshPort { get; private set; }
+
+    /// <summary><c>--ssh-identity &lt;path&gt;</c>：SSH 私钥路径（未给时按 ssh config / agent）。</summary>
+    public static string? SshIdentity { get; private set; }
 
     /// <summary><c>--attach &lt;path&gt;</c>：取证钩子，按「附件按钮选中了该文件」走同一条插入路径。</summary>
     public static string? AttachPath { get; private set; }
@@ -210,6 +220,29 @@ internal static class Program
             catch (Exception) { /* 取证辅助：写不了日志不拦启动 */ }
         }
         ParseArgs(args);
+        // SSH 远端开发模式：启动即连接远端主机守护进程，默认工作区 = 远端用户主目录。
+        if (!string.IsNullOrWhiteSpace(SshTarget))
+        {
+            try
+            {
+                var remote = SshRemote.Connect(new SshConnectionOptions
+                {
+                    Target = SshTarget!,
+                    Port = SshPort > 0 ? SshPort : null,
+                    IdentityFile = string.IsNullOrWhiteSpace(SshIdentity) ? null : SshIdentity,
+                }, message => System.Diagnostics.Trace.WriteLine(message));
+                if (string.IsNullOrWhiteSpace(StartupCwd)) StartupCwd = remote.Profile.Home;
+            }
+            catch (Exception ex)
+            {
+                var message = "SSH-CONNECT-FAILED " + ex.Message;
+                Console.Error.WriteLine(message);
+                System.Diagnostics.Trace.WriteLine(message);
+                if (ShotDirectory is null) ShowSshConnectFailed(message);
+                Environment.ExitCode = 2;
+                return;
+            }
+        }
         // RenderDoc 应用内捕获触发器：仅在 COAX_RENDERDOC_DIR 设置时生效。
         RenderDocCapture.Initialize();
 
@@ -249,6 +282,9 @@ internal static class Program
         // 单实例按配置组隔离：同一个 CHATACP_HOME（或同一个 --shot 目录）共享一个窗口，
         // 不同组各自独立。取证运行可并行，而同一配置根下再启动仍走「转发 + 退出」。
         var groupRoot = ShotDirectory ?? SharedConfig.Home;
+        // SSH 实例单独分组：与常规 COAX 并存，互相不占单实例互斥体 / 转发管道。
+        if (!string.IsNullOrWhiteSpace(SshTarget))
+            groupRoot += "|ssh:" + SshTarget + "|" + SshPort + "|" + SshIdentity;
         var groupKey = Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(groupRoot).ToLowerInvariant())))[..12];
         _pipeName = "coax-desktop-" + Environment.UserName.Replace('\\', '_') + "-" + groupKey;
@@ -305,11 +341,22 @@ internal static class Program
         catch (Exception) { /* 组合根尚未建立 */ }
         Coax.Acp.AcpHostTransport.Shutdown();
         StopPrivateLeaderQuietly();
+        try { SshRemote.Shutdown(); } catch (Exception) { /* 退出期竞态 */ }
         QuickOpenService.Shutdown();
         WaitForToolOutputReleases();
     }
 
     /// <summary>进程级兜底：终止 COAX 私有 leader（JobObject 已能在强杀时兜底，这里重复置幂等）。</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+    /// <summary>SSH 连接失败提示：图形启动没有控制台，弹一次系统对话框；无人值守取证运行（--shot）只写 stderr / Trace。</summary>
+    private static void ShowSshConnectFailed(string message)
+    {
+        try { MessageBoxW(IntPtr.Zero, message, "COAX SSH 模式", 0x10); }
+        catch (Exception) { /* 无桌面会话时退回 stderr */ }
+    }
+
     private static void StopPrivateLeaderQuietly()
     {
         try { Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown(); }
@@ -336,6 +383,9 @@ internal static class Program
         new("--agent-path", true, v => AgentPath = v),
         new("--agent", true, v => AgentId = v),
         new("--mock", false, _ => UseMockAgent = true),
+        new("--ssh", true, v => SshTarget = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
+        new("--ssh-port", true, v => SshPort = int.TryParse(v, out var sshPort) ? sshPort : 0),
+        new("--ssh-identity", true, v => SshIdentity = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
         new("--attach", true, v => AttachPath = v),
         new("--load-session", true, v => LoadSessionId = v),
         new("--grok-home", true, v => GrokHome = v),
@@ -475,6 +525,9 @@ internal static class Program
         AgentPath = null;
         AgentId = null;
         UseMockAgent = false;
+        SshTarget = null;
+        SshPort = 0;
+        SshIdentity = null;
         AttachPath = null;
         AutoElicitSeconds = 0;
         ExitAfterSeconds = 0;

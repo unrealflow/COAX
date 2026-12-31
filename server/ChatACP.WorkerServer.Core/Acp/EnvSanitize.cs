@@ -103,6 +103,20 @@ public static class EnvSanitize
         return list;
     }
 
+    /// <summary>
+    /// 拉起 Grok 时强制使用所在机器的系统代理：检测到系统代理启用就把 HTTP(S)_PROXY/NO_PROXY 写入环境；
+    /// 系统代理未启用时保留调用方已有 env（不主动清掉显式代理）。本地与远端启动路径共用同一口径。
+    /// </summary>
+    public static void ApplyMachineSystemProxy(IDictionary<string, string> env)
+    {
+        var detected = DetectSystemProxyEnvCached();
+        if (detected.Count == 0) return;
+        foreach (var (k, v) in detected)
+        {
+            if (!string.IsNullOrEmpty(v)) env[k] = v;
+        }
+    }
+
     // ─────────────────────── system proxy detection ───────────────────────
 
     private const int CacheTtlMs = 30_000;
@@ -194,7 +208,7 @@ public static class EnvSanitize
             using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "reg",
-                Arguments = "query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+                Arguments = "query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\"",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

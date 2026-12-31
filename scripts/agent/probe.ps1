@@ -22,6 +22,9 @@ param(
     [switch]$Live,
     [switch]$Full,
     [string]$GrokHome,
+    [string]$Ssh,
+    [int]$SshPort = 0,
+    [string]$SshIdentity,
     [switch]$NoBuild,
     [switch]$Force,
     [switch]$Json,
@@ -30,6 +33,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# 按 global.json 检索可用 .NET SDK（见 scripts\build\dotnet-env.ps1）。
+. (Join-Path $repo 'scripts\build\dotnet-env.ps1')
 $shadowDir = Join-Path $repo 'artifacts\probe\bin'
 if (-not $Dir) { $Dir = Join-Path $repo 'artifacts\probe\last' }
 $Dir = [IO.Path]::GetFullPath($Dir)
@@ -173,6 +178,9 @@ switch ($Command) {
                 if ($Full) { $childArgs += '-Full' }
                 if ($Live) { $childArgs += '-Live' }
                 if ($GrokHome) { $childArgs += @('-GrokHome', $GrokHome) }
+                if ($Ssh) { $childArgs += @('-Ssh', $Ssh) }
+                if ($SshPort -gt 0) { $childArgs += @('-SshPort', "$SshPort") }
+                if ($SshIdentity) { $childArgs += @('-SshIdentity', $SshIdentity) }
                 # 同进程 `& $PSCommandPath @childArgs` 会把 '-Dir' 当位置参数（PS 7 解析差异），
                 # 起独立 pwsh 才能按名字绑定。
                 & pwsh -NoProfile -File $PSCommandPath @childArgs
@@ -284,6 +292,9 @@ switch ($Command) {
         if ($Autorun) { $runArgs.AutoRun = $Autorun }
         if ($Live) { $runArgs.Live = $true }
         if ($GrokHome) { $runArgs.GrokHome = $GrokHome }
+        if ($Ssh) { $runArgs.Ssh = $Ssh }
+        if ($SshPort -gt 0) { $runArgs.SshPort = $SshPort }
+        if ($SshIdentity) { $runArgs.SshIdentity = $SshIdentity }
 
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & (Join-Path $repo 'run.ps1') @runArgs

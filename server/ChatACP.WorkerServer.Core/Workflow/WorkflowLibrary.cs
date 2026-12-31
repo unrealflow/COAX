@@ -6,7 +6,10 @@
 // Each .rhai file = one workflow. Security: all read/write ops check the
 // resolved path stays inside a known root.
 
+using System.Text;
 using System.Text.RegularExpressions;
+using ChatACP.WorkerServer.Core.Text;
+using ChatACP.WorkerServer.Core.Workers;
 
 namespace ChatACP.WorkerServer.Core.Workflow;
 
@@ -103,15 +106,15 @@ public static partial class WorkflowLibrary
     public static string RefOf(string storage, string stem) => $"{storage}:{stem}";
 
     public static bool Exists(string dir, string stem) =>
-        Directory.Exists(dir) && File.Exists(Path.Combine(dir, $"{stem}.rhai"));
+        HostIo.DirectoryExists(dir) && HostIo.FileExists(Path.Combine(dir, $"{stem}.rhai"));
 
     /// <summary>uniqueStem 移植：base 冲突时追加 -2、-3 …（目录不存在时原样返回）。</summary>
     public static string UniqueStem(string dir, string baseStem)
     {
-        if (!Directory.Exists(dir)) return baseStem;
-        if (!File.Exists(Path.Combine(dir, $"{baseStem}.rhai"))) return baseStem;
+        if (!HostIo.DirectoryExists(dir)) return baseStem;
+        if (!HostIo.FileExists(Path.Combine(dir, $"{baseStem}.rhai"))) return baseStem;
         int i = 2;
-        while (File.Exists(Path.Combine(dir, $"{baseStem}-{i}.rhai"))) i++;
+        while (HostIo.FileExists(Path.Combine(dir, $"{baseStem}-{i}.rhai"))) i++;
         return $"{baseStem}-{i}";
     }
 
@@ -125,11 +128,14 @@ public static partial class WorkflowLibrary
                  })
         {
             if (dir is null) continue;
-            string[] entries;
+            HostFileEntry[] entries;
             try
             {
-                entries = Directory.Exists(dir)
-                    ? Directory.GetFiles(dir).Where(f => f.EndsWith(".rhai", StringComparison.OrdinalIgnoreCase)).ToArray()
+                entries = HostIo.DirectoryExists(dir)
+                    ? HostIo.ListFiles(dir)
+                        .Where(f => f.Path.EndsWith(".rhai", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+                        .ToArray()
                     : [];
             }
             catch
@@ -140,21 +146,21 @@ public static partial class WorkflowLibrary
             {
                 entries = entries[..MaxFilesPerRoot];
             }
-            foreach (var filePath in entries)
+            foreach (var entry in entries)
             {
                 try
                 {
-                    var fi = new FileInfo(filePath);
-                    if (!fi.Exists) continue;
-                    var script = File.ReadAllText(filePath);
-                    var stem = Path.GetFileNameWithoutExtension(filePath);
+                    var bytes = HostIo.ReadBytes(entry.Path);
+                    if (bytes is null) continue;
+                    var script = TextCodec.Decode(bytes).Text;
+                    var stem = Path.GetFileNameWithoutExtension(entry.Path);
                     files.Add(new LibraryFile
                     {
                         Stem = stem,
                         Storage = storage,
-                        FilePath = filePath,
+                        FilePath = entry.Path,
                         Script = script,
-                        MtimeMs = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
+                        MtimeMs = entry.LastWriteUtcTicksMs,
                     });
                 }
                 catch
@@ -185,14 +191,15 @@ public static partial class WorkflowLibrary
     public static string ReadLibraryFile(string abs, LibraryRoots roots)
     {
         AssertInRoots(abs, roots);
-        return File.ReadAllText(abs);
+        var bytes = HostIo.ReadBytes(abs) ?? throw new FileNotFoundException("workflow script not found", abs);
+        return TextCodec.Decode(bytes).Text;
     }
 
     public static void WriteLibraryFile(string abs, string script, LibraryRoots roots)
     {
         AssertInRoots(abs, roots);
-        Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
-        File.WriteAllText(abs, script);
+        HostIo.CreateDirectory(Path.GetDirectoryName(abs)!);
+        HostIo.WriteBytes(abs, new UTF8Encoding(false).GetBytes(script));
     }
 
     public static void RemoveLibraryFile(string abs, LibraryRoots roots)
@@ -200,7 +207,7 @@ public static partial class WorkflowLibrary
         AssertInRoots(abs, roots);
         try
         {
-            File.Delete(abs);
+            HostIo.DeleteFile(abs);
         }
         catch
         {
@@ -212,16 +219,17 @@ public static partial class WorkflowLibrary
     {
         AssertInRoots(from, roots);
         AssertInRoots(to, roots);
-        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+        HostIo.CreateDirectory(Path.GetDirectoryName(to)!);
         try
         {
-            File.Move(from, to);
+            HostIo.Move(from, to);
         }
         catch (IOException)
         {
             // EXDEV 兜底（跨盘 / 跨设备）：copy + unlink
-            File.Copy(from, to, overwrite: true);
-            try { File.Delete(from); } catch { }
+            var bytes = HostIo.ReadBytes(from) ?? throw new FileNotFoundException("workflow script not found", from);
+            HostIo.WriteBytes(to, bytes);
+            try { HostIo.DeleteFile(from); } catch { }
         }
     }
 }

@@ -655,7 +655,8 @@ public sealed partial class ComposerViewModel : ObservableObject
         try
         {
             var path = await FilePicker().ConfigureAwait(true);
-            if (!string.IsNullOrWhiteSpace(path)) InsertMention(path!);
+            if (!string.IsNullOrWhiteSpace(path))
+                InsertMention(await RemoteStaging.StageLocalFileAsync(path!).ConfigureAwait(true));
         }
         catch (Exception ex)
         {
@@ -709,13 +710,12 @@ public sealed partial class ComposerViewModel : ObservableObject
         {
             var mime = ImageMimeOf(path);
             if (mime is null) { _host.AddLog($"Unsupported image type: {path}", "attach"); return; }
-            var info = new FileInfo(path);
-            if (!info.Exists) { _host.AddLog($"Image not found: {path}", "attach"); return; }
-            if (info.Length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return; }
+            if (!RemoteFs.TryFileInfo(path, out var length, out _, out _)) { _host.AddLog($"Image not found: {path}", "attach"); return; }
+            if (length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return; }
             if (target.Count >= MaxImages) { _host.AddLog($"Up to {MaxImages} images", "attach"); return; }
             var (bytes, base64, scaledWidth, scaledHeight, scaled) = await Task.Run(() =>
             {
-                var raw = File.ReadAllBytes(path);
+                var raw = ReadAttachmentBytes(path);
                 var base64 = Convert.ToBase64String(raw);
                 // 发送前整形（尺寸 / 字节双阈值）：磁盘原文件不动，只有进 prompt 的这份缩过。
                 var width = 0;
@@ -761,10 +761,9 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         var mime = ImageMimeOf(path);
         if (mime is null) { _host.AddLog($"Unsupported image type: {path}", "attach"); return null; }
-        var info = new FileInfo(path);
-        if (!info.Exists) { _host.AddLog($"Image not found: {path}", "attach"); return null; }
-        if (info.Length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return null; }
-        var raw = File.ReadAllBytes(path);
+        if (!RemoteFs.TryFileInfo(path, out var length, out _, out _)) { _host.AddLog($"Image not found: {path}", "attach"); return null; }
+        if (length > MaxImageBytes) { _host.AddLog($"Image exceeds 10 MB and was not attached: {path}", "attach"); return null; }
+        var raw = ReadAttachmentBytes(path);
         var base64 = Convert.ToBase64String(raw);
         var width = 0;
         var height = 0;
@@ -782,6 +781,16 @@ public sealed partial class ComposerViewModel : ObservableObject
             Scaled = shaped.Scaled,
         };
     }
+    private static byte[] ReadAttachmentBytes(string path)
+    {
+        if (!RemoteFs.TryFileInfo(path, out var length, out _, out var isRemote))
+            throw new FileNotFoundException("Image not found", path);
+        if (isRemote)
+            return RemoteFs.TryReadBytes(path, MaxImageBytes, out _)
+                   ?? throw new IOException("Failed to read remote image: " + path);
+        return File.ReadAllBytes(path);
+    }
+
     private static string? ImageMimeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png",
@@ -895,8 +904,8 @@ public sealed partial class ComposerViewModel : ObservableObject
             var raw = token.Replace('/', Path.DirectorySeparatorChar);
             var full = Path.GetFullPath(Path.IsPathRooted(raw) ? raw : Path.Combine(_host.Cwd, raw));
             if (ImageMimeOf(full) is null) return null;
-            var info = new FileInfo(full);
-            if (!info.Exists || info.Length > SessionMemoryBudget.ImageFileBytes) return null;
+            if (!RemoteFs.TryFileInfo(full, out var length, out _, out _) || length > SessionMemoryBudget.ImageFileBytes)
+                return null;
             return full;
         }
         catch (Exception)
@@ -909,9 +918,9 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         var mime = ImageMimeOf(full);
         if (mime is null) return null;
-        var info = new FileInfo(full);
-        if (!info.Exists || info.Length > SessionMemoryBudget.ImageFileBytes) return null;
-        var preview = new ImageAttachment(full, mime, "", info.Length);
+        if (!RemoteFs.TryFileInfo(full, out var length, out _, out _) || length > SessionMemoryBudget.ImageFileBytes)
+            return null;
+        var preview = new ImageAttachment(full, mime, "", length);
         preview.BeginLoadThumb();
         return preview;
     }

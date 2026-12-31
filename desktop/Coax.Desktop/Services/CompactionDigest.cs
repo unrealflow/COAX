@@ -7,7 +7,7 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// 压缩日志 → 持久记忆文档的「合并」通道（对齐 ChatACP <c>compactionDigest.ts</c>）。
 /// <para>
-/// <c>.vscode/.wci/memory/compactions.md</c> 超过 <see cref="TriggerEntries"/> 条时，把日志与既有
+/// <c>.wci/memory/compactions.md</c> 超过 <see cref="TriggerEntries"/> 条时，把日志与既有
 /// <c>store.md</c> 一起交给 <c>wci.llm</c>，模型返回一份完整的记忆文档替换 <c>store.md</c>，
 /// 然后按「已消费的字节数」截断日志（是截断不是重写：模型跑的时候新追加的条目要留下）。
 /// </para>
@@ -200,8 +200,9 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
         if (!_options.Enabled) return CompactionDigestResult.Skip("disabled");
         if (!_options.LlmConfigured) return CompactionDigestResult.Skip("llm_unconfigured");
 
-        var dir = Path.Combine(workspaceRoot, ".vscode", ".wci", "memory");
-        var logPath = Path.Combine(dir, "compactions.md");
+        WorkspaceMemory.EnsureMigrated(workspaceRoot);
+        var dir = WorkspaceMemory.Dir(workspaceRoot);
+        var logPath = WorkspaceMemory.CompactionsPath(workspaceRoot);
         var storePath = Path.Combine(dir, CompactionDigest.StoreFileName);
         if (InBackoff(workspaceRoot)) return CompactionDigestResult.Skip("backoff");
 
@@ -215,7 +216,7 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
         IDisposable scope;
         try
         {
-            scope = AtomicFile.Acquire(storePath, TimeSpan.FromMilliseconds(CompactionDigest.LockWaitMs));
+            scope = WorkspaceStore.Acquire(storePath, TimeSpan.FromMilliseconds(CompactionDigest.LockWaitMs));
         }
         catch (TimeoutException)
         {
@@ -284,8 +285,8 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
                     new CompactionDigestResult(false, "too_large", entries.Count, calls, current.Length));
             }
 
-            Directory.CreateDirectory(dir);
-            AtomicFile.WriteAllText(storePath, current.EndsWith('\n') ? current : current + "\n");
+            WorkspaceStore.CreateDirectory(dir);
+            WorkspaceStore.WriteAllText(storePath, current.EndsWith('\n') ? current : current + "\n");
             TruncateConsumed(logPath, consumedBytes);
             Log($"[compaction] 已把 {entries.Count} 条压缩记忆合并进 store.md" +
                 $"（{current.Length} 字符，{calls} 次 LLM 调用）");
@@ -319,7 +320,7 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
     /// <summary>只读文本：不存在返回 null（不抛）。</summary>
     private static string? ReadText(string path)
     {
-        try { return File.Exists(path) ? File.ReadAllText(path) : null; }
+        try { return WorkspaceStore.FileExists(path) ? WorkspaceStore.ReadAllText(path) : null; }
         catch (Exception) { return null; }
     }
 
@@ -334,22 +335,22 @@ public sealed class CompactionDigestRunner(CompactionDigestOptions options, Acti
     {
         try
         {
-            using var gate = AtomicFile.Acquire(logPath, TimeSpan.FromMilliseconds(CompactionDigest.LockWaitMs));
-            byte[] bytes = File.ReadAllBytes(logPath);
+            using var gate = WorkspaceStore.Acquire(logPath, TimeSpan.FromMilliseconds(CompactionDigest.LockWaitMs));
+            byte[] bytes = WorkspaceStore.ReadAllBytes(logPath) ?? [];
             if (bytes.Length <= consumedBytes)
             {
                 // B1-4-7：清空走原子替换，避免中途崩溃留下半截日志。
-                AtomicFile.WriteAllText(logPath, "");
+                WorkspaceStore.WriteAllText(logPath, "");
                 return;
             }
             var tail = Encoding.UTF8.GetString(bytes, consumedBytes, bytes.Length - consumedBytes)
                 .TrimStart('\n');
             if (tail.Trim().Length == 0)
             {
-                AtomicFile.WriteAllText(logPath, "");
+                WorkspaceStore.WriteAllText(logPath, "");
                 return;
             }
-            AtomicFile.WriteAllText(logPath, tail);
+            WorkspaceStore.WriteAllText(logPath, tail);
         }
         catch (TimeoutException)
         {

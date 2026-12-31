@@ -53,6 +53,8 @@ public static class AppServices
             {
                 Coax.Acp.AcpHostTransport.Shutdown();
                 Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown();
+                // SSH 远端模式：停远端 leader 与端口转发隧道（远端主机守护进程留给其它实例复用）。
+                Coax.Acp.Remote.SshRemote.Shutdown();
                 // Agent 独立进程：与 ACP 宿主同一收尾时机（父进程守望也会兜底）。
                 Coax.Desktop.Services.Agent.AgentHostProcess.Shutdown();
                 // 邮箱服务：停派发消费循环并关子进程（服务自带的父进程守望会兜底）。

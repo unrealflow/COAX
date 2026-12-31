@@ -63,27 +63,24 @@ public static class AgentContentPolicy
             reason = "路径无法规范化";
             return false;
         }
-        if (!File.Exists(full))
+        if (!RemoteFs.TryFileInfo(full, out var length, out _, out var isRemote))
         {
             reason = "文件不存在";
             return false;
         }
-        try
+        if (length > MaxImageBytes)
         {
-            var length = new FileInfo(full).Length;
-            if (length > MaxImageBytes)
-            {
-                reason = $"超过 {MaxImageBytes / 1024 / 1024} MB";
-                return false;
-            }
-        }
-        catch (Exception)
-        {
-            reason = "读不到文件长度";
+            reason = $"超过 {MaxImageBytes / 1024 / 1024} MB";
             return false;
         }
-        if (!IsUnder(full, workspaceRoot) && !IsUnder(full, Path.GetTempPath())
-            && !IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)))
+        var allowed = IsUnder(full, workspaceRoot) || IsUnder(full, Path.GetTempPath())
+            || IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (!allowed && isRemote && RemoteFs.Remote is { } remote)
+        {
+            allowed = IsUnder(full, remote.Profile.Home)
+                || IsUnder(full, Path.Combine(remote.Profile.LocalAppData, "Temp"));
+        }
+        if (!allowed)
         {
             reason = "在工作区 / 临时目录 / 用户目录之外";
             return false;
@@ -100,8 +97,9 @@ public static class AgentContentPolicy
         reason = "";
         try
         {
-            using var stream = File.OpenRead(path);
-            return AllowPixelSize(stream, out reason);
+            var head = RemoteFs.TryReadHead(path, 64 * 1024);
+            if (head is null) return true;
+            return AllowPixelSize(new ReadOnlySpan<byte>(head), out reason);
         }
         catch (Exception)
         {
@@ -449,9 +447,12 @@ public static class ImageDecoder
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
-            return new CacheKey(info.FullName, width, info.Length, info.LastWriteTimeUtc);
+            if (!RemoteFs.TryFileInfo(path, out var length, out var writeTimeUtc, out _)) return null;
+            if (length > AgentContentPolicy.MaxImageBytes) return null;
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch (Exception) { full = path; }
+            return new CacheKey(full, width, length, writeTimeUtc);
         }
         catch (Exception)
         {
@@ -474,8 +475,8 @@ public static class ImageDecoder
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > AgentContentPolicy.MaxImageBytes) return null;
+            if (!RemoteFs.TryFileInfo(path, out var length, out _, out _)) return null;
+            if (length > AgentContentPolicy.MaxImageBytes) return null;
             return await DecodeOwnedAsync(path, width, ct).ConfigureAwait(false);
         }
         catch (Exception)
@@ -490,6 +491,32 @@ public static class ImageDecoder
         try
         {
             if (DecodeDelayMs > 0) await Task.Delay(DecodeDelayMs, ct).ConfigureAwait(false);
+            var remoteBytes = RemoteFs.IsRemote
+                && RemoteFs.TryFileInfo(path, out _, out _, out var isRemoteFile) && isRemoteFile
+                ? RemoteFs.TryReadBytes(path, AgentContentPolicy.MaxImageBytes, out _)
+                : null;
+            if (remoteBytes is not null)
+            {
+                var headLen = Math.Min(remoteBytes.Length, 64 * 1024);
+                if (!AgentContentPolicy.AllowPixelSize(new ReadOnlySpan<byte>(remoteBytes, 0, headLen), out _))
+                    return null;
+                await Gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    return await Task.Run(() =>
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        using var stream = new MemoryStream(remoteBytes, writable: false);
+                        var bitmap = (Bitmap)Bitmap.DecodeToWidth(stream, width);
+                        Interlocked.Increment(ref _decodes);
+                        return bitmap;
+                    }, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Gate.Release();
+                }
+            }
             if (!AgentContentPolicy.AllowImagePixels(path, out _)) return null;
             await Gate.WaitAsync(ct).ConfigureAwait(false);
             try

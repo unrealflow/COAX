@@ -48,6 +48,7 @@ public partial class MainWindowViewModel
     {
         // 私有 leader 尚未启动时不去探测共享 leader：直接按「没有会话」返回。
         if (!Program.UseMockAgent && Program.UseLeader
+            && !Coax.Acp.Remote.SshRemote.IsActive
             && string.IsNullOrWhiteSpace(Program.LeaderPipe) && string.IsNullOrWhiteSpace(Program.LeaderSocket)
             && !GrokPrivateLeaderSupervisor.Shared.IsReady)
         {

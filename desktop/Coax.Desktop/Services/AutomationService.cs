@@ -176,12 +176,30 @@ public sealed class AutomationService : IAsyncDisposable
                 return ReferenceEquals(target, this);
             });
             Host.Owners.Add(new WeakReference<AutomationService>(this));
+            Host.KnownWorkspaces.Add(Normalize(cwd));
             EnsureCronLoadedLocked();
         }
     }
 
-    /// <summary>共享 cron 文件（各工作区同一份）。</summary>
+    /// <summary>共享 cron 文件：只保留全局 / 特殊目标作业；具体工作区作业在各自工作区。</summary>
     public static string CronPath => Path.Combine(SharedConfig.Home, "cron.json");
+
+    /// <summary>工作区级任务定义：<c>&lt;workspace&gt;/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。</summary>
+    public static string WorkspaceJobsPath(string workspace) =>
+        Path.Combine(workspace, ".wci", "automation", "jobs.json");
+
+    private static bool IsWorkspaceScoped(CronJob job) =>
+        !string.IsNullOrWhiteSpace(job.Workspace)
+        && !IsSuperTarget(job.Workspace)
+        && !IsAllWorkspacesTarget(job.Workspace)
+        && !IsControlTarget(job.Workspace);
+
+    private static bool SafeWorkspaceDirExists(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try { return WorkspaceStore.DirectoryExists(path); }
+        catch (Exception) { return false; }
+    }
 
     /// <summary>本实例负责的工作区根（邮箱等外部事件按路径找实例时用）。</summary>
     public string Cwd => _cwd;
@@ -314,6 +332,7 @@ public sealed class AutomationService : IAsyncDisposable
             var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), Normalize(_cwd), StringComparison.OrdinalIgnoreCase));
             var last = index >= 0 ? Host.Jobs[index].LastRun : null;
+            Host.KnownWorkspaces.Add(Normalize(_cwd));
             job = new CronJob(id, cron, prompt, enabled, enabled ? NextOrNull(cron, _log) : null, last, Normalize(_cwd));
             if (index >= 0) Host.Jobs[index] = job;
             else Host.Jobs.Add(job);
@@ -371,6 +390,7 @@ public sealed class AutomationService : IAsyncDisposable
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
+            if (target.Length > 0) Host.KnownWorkspaces.Add(target);
             var index = Host.Jobs.FindIndex(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase));
             var last = index >= 0 ? Host.Jobs[index].LastRun : null;
@@ -404,6 +424,7 @@ public sealed class AutomationService : IAsyncDisposable
         {
             EnsureCronLoadedLocked();
             var target = Normalize(workspace);
+            if (target.Length > 0) Host.KnownWorkspaces.Add(target);
             removed = Host.Jobs.RemoveAll(j => j.Id == id
                 && string.Equals(Normalize(j.Workspace), target, StringComparison.OrdinalIgnoreCase)) > 0;
             if (removed)
@@ -1414,6 +1435,14 @@ public sealed class AutomationService : IAsyncDisposable
         Host.Rev = ReadDiskRevLocked();
         Host.Jobs.Clear();
         Host.Jobs.AddRange(jobs);
+        if (!Host.WorkspaceMigrationTried)
+        {
+            Host.WorkspaceMigrationTried = true;
+            // 旧版把工作区任务混在全局 cron.json：首次加载时迁到各工作区的 .wci/automation/jobs.json。
+            var legacy = jobs.Where(j => IsWorkspaceScoped(j)
+                && SafeWorkspaceDirExists(j.Workspace)).ToList();
+            if (legacy.Count > 0) PersistLocked();
+        }
     }
 
     /// <summary>
@@ -1433,14 +1462,93 @@ public sealed class AutomationService : IAsyncDisposable
         NotifyShared();
     }
 
-    /// <summary>读共享文件；解析失败返回空集（隔离由 <see cref="EnsureCronLoadedLocked"/> 负责）。</summary>
+    /// <summary>读全部持久化作业：全局 <c>~/.chatacp/cron.json</c> + 各已登记工作区 <c>&lt;ws&gt;/.wci/automation/jobs.json</c>。</summary>
     private static List<CronJob> ReadDiskJobsLocked()
     {
-        var list = new List<CronJob>();
-        if (!File.Exists(CronPath)) return list;
+        var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
+        var global = ReadJobsFileLocked(CronPath, "cron.json", null, quarantineOnError: true);
+        foreach (var job in global)
+        {
+            if (IsWorkspaceScoped(job)) Host.KnownWorkspaces.Add(Normalize(job.Workspace));
+            byKey[CronKey(job)] = job;
+        }
+        foreach (var ws in CollectWorkspaceCandidatesLocked(global))
+        {
+            var path = WorkspaceJobsPath(ws);
+            try
+            {
+                if (!WorkspaceStore.FileExists(path)) continue;
+                var text = WorkspaceStore.ReadAllText(path);
+                if (text is null) continue;
+                foreach (var job in ParseJobsLocked(text, "automation/jobs.json", ws, path))
+                {
+                    var scoped = string.IsNullOrWhiteSpace(job.Workspace) ? job with { Workspace = ws } : job;
+                    byKey[CronKey(scoped)] = scoped;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogOwners($"[automation] 读取工作区任务失败 {ws}：{ex.GetType().Name}");
+            }
+        }
+        return byKey.Values.ToList();
+    }
+
+    private static HashSet<string> CollectWorkspaceCandidatesLocked(IEnumerable<CronJob> diskGlobal)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var normalized = Normalize(path);
+            if (normalized.Length > 0) set.Add(normalized);
+        }
+        foreach (var weak in Host.Owners)
+            if (weak.TryGetTarget(out var owner)) Add(owner._cwd);
+        foreach (var known in Host.KnownWorkspaces) Add(known);
         try
         {
-            if (JsonNode.Parse(File.ReadAllText(CronPath)) is not JsonObject root) return list;
+            foreach (var entry in WorkspaceLauncher.List()) Add(entry.Path);
+        }
+        catch (Exception)
+        {
+            // 工作区列表损坏不影响任务加载。
+        }
+        foreach (var job in diskGlobal)
+            if (IsWorkspaceScoped(job)) Add(job.Workspace);
+        foreach (var job in Host.Jobs)
+            if (IsWorkspaceScoped(job)) Add(job.Workspace);
+        return set;
+    }
+
+    /// <summary>读单个作业文件（本机路径）；解析失败按 quarantineOnError 隔离后返回空集。</summary>
+    private static List<CronJob> ReadJobsFileLocked(string path, string label, string? defaultWorkspace,
+        bool quarantineOnError)
+    {
+        try
+        {
+            if (!File.Exists(path)) return [];
+            return ParseJobsLocked(File.ReadAllText(path), label, defaultWorkspace,
+                quarantineOnError ? path : null);
+        }
+        catch (Exception ex)
+        {
+            if (quarantineOnError)
+            {
+                var quarantined = AtomicFile.TryQuarantine(path);
+                LogOwners($"[automation] {label} 损坏（{ex.GetType().Name}），已隔离：{quarantined ?? "未隔离"}");
+            }
+            return [];
+        }
+    }
+
+    private static List<CronJob> ParseJobsLocked(string text, string label, string? defaultWorkspace,
+        string? quarantinePath)
+    {
+        var list = new List<CronJob>();
+        try
+        {
+            if (JsonNode.Parse(text) is not JsonObject root) return list;
             if (root["jobs"] is not JsonArray array) return list;
             foreach (var item in array)
             {
@@ -1448,7 +1556,7 @@ public sealed class AutomationService : IAsyncDisposable
                 var id = Str(o, "id");
                 if (id is null)
                 {
-                    LogOwners("[automation] cron.json 跳过一条无 id 的作业");
+                    LogOwners($"[automation] {label} 跳过一条无 id 的作业");
                     continue;
                 }
                 // 触发方式先读：turn 作业合法地没有 cron 表达式，写盘形状是 "cron":""（键缺失同为空）。
@@ -1461,13 +1569,15 @@ public sealed class AutomationService : IAsyncDisposable
                 // turn 作业空串合法；cron 作业缺表达式才算损坏，跳过但留下可追的日志。
                 if (cronText is null && trigger != "turn")
                 {
-                    LogOwners($"[automation] cron.json 跳过作业 {id}：trigger=cron 但缺少 cron 表达式");
+                    LogOwners($"[automation] {label} 跳过作业 {id}：trigger=cron 但缺少 cron 表达式");
                     continue;
                 }
                 var cron = cronText ?? "";
-                var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : true;
+                var enabled = o["enabled"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
                 var input = Str(o, "input") ?? "";
                 if (input is not ("none" or "primaryOutput")) input = "";
+                var workspace = Str(o, "workspace");
+                if (string.IsNullOrWhiteSpace(workspace)) workspace = defaultWorkspace ?? "";
                 list.Add(new CronJob(
                     id,
                     cron,
@@ -1475,7 +1585,7 @@ public sealed class AutomationService : IAsyncDisposable
                     enabled,
                     enabled && trigger == "cron" ? NextOrNull(cron) : null,
                     ParseTime(o["lastRun"]),
-                    Str(o, "workspace") ?? "",
+                    workspace,
                     Str(o, "name") ?? "",
                     Str(o, "precheck"),
                     o["reuseSession"] is JsonValue rv && rv.TryGetValue<bool>(out var reuse) && reuse,
@@ -1496,18 +1606,135 @@ public sealed class AutomationService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            var quarantined = AtomicFile.TryQuarantine(CronPath);
-            LogOwners($"[automation] cron.json 损坏（{ex.GetType().Name}），已隔离：{quarantined ?? "未隔离"}");
+            if (quarantinePath is not null)
+            {
+                var quarantined = WorkspaceStore.TryQuarantine(quarantinePath);
+                LogOwners($"[automation] {label} 损坏（{ex.GetType().Name}），已隔离：{quarantined ?? "未隔离"}");
+            }
             return list;
         }
     }
 
+    private static JsonObject JobToJson(CronJob job) => new()
+    {
+        ["id"] = job.Id,
+        // 形状与 ParseJobsLocked 成对：turn 作业写空串，读取侧允许空串。
+        ["cron"] = job.Cron,
+        ["prompt"] = job.Prompt,
+        ["name"] = job.Name,
+        ["enabled"] = job.Enabled,
+        ["lastRun"] = job.LastRun?.ToString("o"),
+        ["workspace"] = job.Workspace,
+        ["precheck"] = job.Precheck,
+        ["reuseSession"] = job.ReuseSession,
+        ["missedRunGraceMinutes"] = job.MissedRunGraceMinutes,
+        ["trigger"] = job.Trigger,
+        ["task"] = job.Task,
+        ["script"] = job.Script,
+        ["input"] = job.Input,
+        ["channels"] = job.Channels is null
+            ? null
+            : new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))]),
+        // agent 段（54a7c14）：只在非默认时才落盘，旧文件的键形状保持不变。
+        ["runAgent"] = job.RunAgent ? true : null,
+        ["agentPrompt"] = job.AgentPrompt,
+        ["agentTimeoutMs"] = job.AgentTimeoutMs,
+        ["action"] = job.Action?.ToJson(),
+    };
+
+    private static JsonArray JobsToJsonArray(IEnumerable<CronJob> jobs)
+    {
+        var array = new JsonArray();
+        foreach (var job in jobs)
+            array.AddNode((JsonNode)JobToJson(job));
+        return array;
+    }
+
+    private static JsonSerializerOptions PrettyJson => new() { WriteIndented = true };
+
     /// <summary>
-    /// 整表写回：先合并磁盘上的其他作业（含其他进程写入的），再原子替换。
-    /// «读盘 → 合并 → 原子替换» 整段持跨进程写锁，两个桌面实例同时改作业时不会互相覆盖；
-    /// 文件里的 <c>rev</c> 每次写入 +1，读到的版次比本地见过的更新说明有并发写入，按合并处理并记录。
+    /// 整表写回：全局文件只保留全局/特殊目标作业；具体工作区作业写回各自的
+    /// <c>&lt;workspace&gt;/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。
+    /// 两个文件都按「读盘 → 合并 → 原子替换」做，删除墓碑在全部写成功后清空。
     /// </summary>
     private static void PersistLocked()
+    {
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var workspaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var job in Host.Jobs)
+            if (IsWorkspaceScoped(job)) workspaces.Add(Normalize(job.Workspace));
+        foreach (var key in Host.DeletedKeys)
+        {
+            var bar = key.IndexOf('|');
+            if (bar > 0)
+            {
+                var ws = key[..bar];
+                if (ws.Length > 0 && SafeWorkspaceDirExists(ws)) workspaces.Add(ws);
+            }
+        }
+        foreach (var known in Host.KnownWorkspaces)
+        {
+            if (!string.IsNullOrEmpty(known) && SafeWorkspaceDirExists(known)) workspaces.Add(known);
+        }
+        foreach (var ws in workspaces)
+        {
+            if (!PersistWorkspaceFileLocked(ws)) failed.Add(ws);
+        }
+        var globalOk = PersistGlobalLocked(failed);
+        if (globalOk && failed.Count == 0) Host.DeletedKeys.Clear();
+    }
+
+    private static bool PersistWorkspaceFileLocked(string workspace)
+    {
+        var path = WorkspaceJobsPath(workspace);
+        var hostJobs = Host.Jobs
+            .Where(j => IsWorkspaceScoped(j)
+                && string.Equals(Normalize(j.Workspace), workspace, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var deletedHere = Host.DeletedKeys.Any(k =>
+            k.StartsWith(workspace + "|", StringComparison.OrdinalIgnoreCase));
+        if (hostJobs.Count == 0 && !deletedHere && !WorkspaceStore.FileExists(path)) return true;
+        try
+        {
+            using var gate = WorkspaceStore.Acquire(path, TimeSpan.FromSeconds(2));
+            var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
+            if (WorkspaceStore.FileExists(path))
+            {
+                try
+                {
+                    var text = WorkspaceStore.ReadAllText(path);
+                    if (text is not null)
+                    {
+                        foreach (var disk in ParseJobsLocked(text, "automation/jobs.json", workspace, path))
+                        {
+                            var scoped = string.IsNullOrWhiteSpace(disk.Workspace)
+                                ? disk with { Workspace = workspace }
+                                : disk;
+                            if (Host.DeletedKeys.Contains(CronKey(scoped))) continue;
+                            byKey[CronKey(scoped)] = scoped;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogOwners($"[automation] 读取工作区任务失败 {workspace}：{ex.GetType().Name}");
+                }
+            }
+            foreach (var job in hostJobs) byKey[CronKey(job)] = job;
+            var rev = ReadWorkspaceRev(path) + 1;
+            var array = JobsToJsonArray(byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase));
+            var payload = new JsonObject { ["version"] = 1, ["rev"] = rev, ["jobs"] = array };
+            WorkspaceStore.WriteAllText(path, payload.ToJsonString(PrettyJson));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LogOwners($"[automation] 工作区任务持久化失败 {workspace}：{ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private static bool PersistGlobalLocked(HashSet<string> failedWorkspaces)
     {
         try
         {
@@ -1516,65 +1743,37 @@ public sealed class AutomationService : IAsyncDisposable
             for (var attempt = 1; ; attempt++)
             {
                 var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
-                foreach (var job in ReadDiskJobsLocked())
+                foreach (var job in ReadJobsFileLocked(CronPath, "cron.json", null, quarantineOnError: true))
                 {
                     var key = CronKey(job);
                     if (Host.DeletedKeys.Contains(key)) continue;
+                    // 已迁到工作区文件的作业从全局文件移除；写失败的工作区保留旧条目兜底。
+                    if (IsWorkspaceScoped(job) && !failedWorkspaces.Contains(Normalize(job.Workspace))) continue;
                     byKey[key] = job;
                 }
-                foreach (var job in Host.Jobs) byKey[CronKey(job)] = job;
-
-                var diskRev = ReadDiskRevLocked();
-                if (diskRev != Host.Rev) LogOwners($"[automation] cron.json 被其他进程写过（diskRev={diskRev} seen={Host.Rev}），已合并");
-                var rev = Math.Max(diskRev, Host.Rev) + 1;
-
-                var array = new JsonArray();
-                foreach (var job in byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase))
+                foreach (var job in Host.Jobs)
                 {
-                    array.AddNode((JsonNode)new JsonObject
-                    {
-                        ["id"] = job.Id,
-                        // 形状与 ReadDiskJobsLocked 成对：turn 作业写空串，读取侧允许空串。
-                        ["cron"] = job.Cron,
-                        ["prompt"] = job.Prompt,
-                        ["name"] = job.Name,
-                        ["enabled"] = job.Enabled,
-                        ["lastRun"] = job.LastRun?.ToString("o"),
-                        ["workspace"] = job.Workspace,
-                        ["precheck"] = job.Precheck,
-                        ["reuseSession"] = job.ReuseSession,
-                        ["missedRunGraceMinutes"] = job.MissedRunGraceMinutes,
-                        ["trigger"] = job.Trigger,
-                        ["task"] = job.Task,
-                        ["script"] = job.Script,
-                        ["input"] = job.Input,
-                        ["channels"] = job.Channels is null
-                            ? null
-                            : new JsonArray([.. job.Channels.Select(c => (JsonNode?)JsonValue.Create(c))]),
-                        // agent 段（54a7c14）：只在非默认时才落盘，旧文件的键形状保持不变。
-                        ["runAgent"] = job.RunAgent ? true : null,
-                        ["agentPrompt"] = job.AgentPrompt,
-                        ["agentTimeoutMs"] = job.AgentTimeoutMs,
-                        ["action"] = job.Action?.ToJson(),
-                    });
+                    if (IsWorkspaceScoped(job)) continue;
+                    byKey[CronKey(job)] = job;
                 }
 
+                var diskRev = ReadDiskRevLocked();
+                if (diskRev != Host.Rev)
+                    LogOwners($"[automation] cron.json 被其他进程写过（diskRev={diskRev} seen={Host.Rev}），已合并");
+                var rev = Math.Max(diskRev, Host.Rev) + 1;
+
+                var array = JobsToJsonArray(byKey.Values.OrderBy(j => j.Id, StringComparer.OrdinalIgnoreCase));
                 var payload = new JsonObject { ["version"] = 1, ["rev"] = rev, ["jobs"] = array };
-                AtomicFile.WriteAllText(CronPath, payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                AtomicFile.WriteAllText(CronPath, payload.ToJsonString(PrettyJson));
                 Host.Rev = rev;
 
                 // 换名后再读版次：无 rev 的覆盖、文件被删、读取失败都算冲突，重新合并。
                 var after = ReadDiskRevLocked();
-                if (after == rev)
-                {
-                    Host.DeletedKeys.Clear();
-                    return;
-                }
+                if (after == rev) return true;
                 if (attempt >= maxAttempts)
                 {
-                    Host.DeletedKeys.Clear();
                     LogOwners($"[automation] cron.json 写入后版次不一致（diskRev={after} expected={rev}），保留本次内容");
-                    return;
+                    return true;
                 }
                 LogOwners($"[automation] cron.json 写入后被覆盖（diskRev={after} expected={rev}），重新合并");
             }
@@ -1582,10 +1781,27 @@ public sealed class AutomationService : IAsyncDisposable
         catch (TimeoutException)
         {
             LogOwners("[automation] cron.json 写锁等待超时，本次未写入（避免无锁覆盖）");
+            return false;
         }
         catch (Exception ex)
         {
             LogOwners($"[automation] cron 持久化失败：{ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private static long ReadWorkspaceRev(string path)
+    {
+        try
+        {
+            var text = WorkspaceStore.ReadAllText(path);
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            if (JsonNode.Parse(text) is not JsonObject root) return 0;
+            return root["rev"] is JsonValue value && value.TryGetValue<long>(out var rev) ? rev : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
         }
     }
 

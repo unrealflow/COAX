@@ -4315,16 +4315,9 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     {
         try
         {
-            var head = new byte[32 * 1024];
-            using var stream = File.OpenRead(path);
-            var read = 0;
-            while (read < head.Length)
-            {
-                var n = stream.Read(head, read, head.Length - read);
-                if (n <= 0) break;
-                read += n;
-            }
-            return AgentContentPolicy.TryReadPixelSize(new ReadOnlySpan<byte>(head, 0, read), out var w, out var h)
+            var head = RemoteFs.TryReadHead(path, 32 * 1024);
+            if (head is null) return (0, 0);
+            return AgentContentPolicy.TryReadPixelSize(new ReadOnlySpan<byte>(head), out var w, out var h)
                 ? (w, h) : (0, 0);
         }
         catch (Exception)

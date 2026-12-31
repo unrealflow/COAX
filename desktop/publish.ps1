@@ -30,6 +30,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
+# Windows PowerShell 5.1 缺 .NET Core API：改用 pwsh 7 重新执行本脚本（退出码透传）。
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    . (Join-Path $repo 'scripts\build\pwsh7-guard.ps1') -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters -UnboundArguments $args
+    exit $LASTEXITCODE
+}
+# 优先使用用户级 .NET SDK（%LOCALAPPDATA%\Microsoft\dotnet）：系统级 dotnet 在 PATH 里永远排在前面。
+. (Join-Path $repo 'scripts\build\dotnet-env.ps1')
 . (Join-Path $repo 'scripts\build\package-integrity.ps1')
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'

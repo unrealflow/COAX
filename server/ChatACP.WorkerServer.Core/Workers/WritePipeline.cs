@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using ChatACP.WorkerServer.Core.Fs;
+using ChatACP.WorkerServer.Core.Text;
 
 namespace ChatACP.WorkerServer.Core.Workers;
 
@@ -124,7 +126,7 @@ public static class WritePipeline
         try
         {
             var dir = Path.GetDirectoryName(abs);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir)) HostIo.CreateDirectory(dir);
         }
         catch (Exception ex)
         {
@@ -134,13 +136,14 @@ public static class WritePipeline
 
         // 6) 写盘。按磁盘原编码写回（GBK 文件仍写 GBK；无法表示新字符时退回 UTF-8），
         //    否则 agent 全量重写会把整个文件的编码换掉。大文件只采样头尾判定编码（B1-4 / P-03）。
-        var sample = File.Exists(abs)
+        var sample = HostIo.FileExists(abs)
             ? Text.TextCodec.ReadSample(abs)
             : new Text.TextCodec.FileSample([], [], false);
         var bytes = Text.TextCodec.EncodeLike(toWrite, sample, out _);
         try
         {
-            Fs.AtomicFile.WriteAllBytes(abs, bytes);
+            if (HostIo.WriteBytesHook is not null) HostIo.WriteBytes(abs, bytes);
+            else AtomicFile.WriteAllBytes(abs, bytes);
         }
         catch (Exception err)
         {
@@ -151,12 +154,13 @@ public static class WritePipeline
         // 7) 回读校验 — the agent never sees success when the file did not change.
         //    大文件（> 8 MiB）用长度 + 流式 SHA-256，避免两次全量读入内存。
         const int HashVerifyThresholdBytes = 8 * 1024 * 1024;
-        if (bytes.Length <= HashVerifyThresholdBytes)
+        if (HostIo.ReadBytesHook is not null || bytes.Length <= HashVerifyThresholdBytes)
         {
-            byte[] got;
+            byte[]? got;
             try
             {
-                got = File.ReadAllBytes(abs);
+                got = HostIo.ReadBytes(abs);
+                if (got is null) throw new IOException("file not readable afterward");
             }
             catch (Exception err)
             {

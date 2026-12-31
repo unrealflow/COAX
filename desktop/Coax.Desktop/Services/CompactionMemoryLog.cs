@@ -4,14 +4,14 @@ using System.Text;
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// 上下文压缩的追加式记忆日志 <c>.vscode/.wci/memory/compactions.md</c>（对齐 ChatACP
+/// 上下文压缩的追加式记忆日志 <c>.wci/memory/compactions.md</c>（对齐 ChatACP
 /// <c>appendCompactionMemory</c>）：每次压缩一节，按 checkpoint id 去重，供人和后续回合直接阅读。
 /// 与顶部条 <see cref="ViewModels.SessionRuntime.CompactionSummary"/>（行预算裁掉的历史摘要）无关。
 /// </summary>
 public static class CompactionMemoryLog
 {
     /// <summary>相对工作区根的日志路径（卡片底部按这个显示）。</summary>
-    public const string RelativePath = ".vscode/.wci/memory/compactions.md";
+    public const string RelativePath = WorkspaceMemory.CompactionsRel;
 
     /// <summary>去重扫描窗口：只看文件尾部，避免几 MB 的日志整读。</summary>
     private const int TailBytes = 1024 * 1024;
@@ -43,26 +43,23 @@ public static class CompactionMemoryLog
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot) || string.IsNullOrWhiteSpace(summary)) return null;
-        var dir = Path.Combine(workspaceRoot, ".vscode", ".wci", "memory");
-        var file = Path.Combine(dir, "compactions.md");
+        WorkspaceMemory.EnsureMigrated(workspaceRoot);
+        var dir = WorkspaceMemory.Dir(workspaceRoot);
+        var file = WorkspaceMemory.CompactionsPath(workspaceRoot);
         var marker = Marker(checkpoint);
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            Directory.CreateDirectory(dir);
+            WorkspaceStore.CreateDirectory(dir);
             long size = 0;
-            try { size = new FileInfo(file).Length; }
-            catch (FileNotFoundException) { /* 首次写入 */ }
+            try { size = WorkspaceStore.Stat(file).Length; }
+            catch (Exception) { /* 首次写入 */ }
             if (size > 0 && marker is not null && TailContains(file, marker))
                 return RelativePath;
 
             var text = (size > 0 ? "\n" : Header) +
                        Render(checkpoint, summary, sessionId, agentName, tokensBefore, tokensAfter, elapsedMs);
-            var bytes = Encoding.UTF8.GetBytes(text);
-            await using var stream = new FileStream(file, FileMode.Append, FileAccess.Write,
-                FileShare.ReadWrite | FileShare.Delete, 4096, useAsync: true);
-            await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            WorkspaceStore.AppendText(file, text);
             return RelativePath;
         }
         catch (OperationCanceledException)
@@ -94,21 +91,10 @@ public static class CompactionMemoryLog
 
     private static bool TailContains(string file, string marker)
     {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        var start = Math.Max(0, stream.Length - TailBytes);
-        var length = (int)(stream.Length - start);
-        if (length <= 0) return false;
-        var buffer = new byte[length];
-        stream.Seek(start, SeekOrigin.Begin);
-        var read = 0;
-        while (read < length)
-        {
-            var n = stream.Read(buffer, read, length - read);
-            if (n <= 0) break;
-            read += n;
-        }
-        var text = Encoding.UTF8.GetString(buffer, 0, read);
+        var all = WorkspaceStore.ReadAllBytes(file);
+        if (all is null || all.Length == 0) return false;
+        var length = Math.Min(all.Length, TailBytes);
+        var text = Encoding.UTF8.GetString(all, all.Length - length, length);
         return text.Contains(marker, StringComparison.Ordinal);
     }
 

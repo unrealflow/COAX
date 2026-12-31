@@ -42,6 +42,9 @@ public sealed class WorkerPoolOptions
     /// <summary>COAX 私有 leader supervisor（非空时 worker 只连私有 leader，不探测共享 leader）。</summary>
     public Coax.Acp.Leader.GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
 
+    /// <summary>SSH 远端模式：worker 会话与反向桥全部作用在远端主机。</summary>
+    public Coax.Acp.Remote.SshRemote? Remote { get; init; }
+
     /// <summary>
     /// 是否给 worker agent 传 <c>--always-approve</c>（B1-A：缺省 <c>false</c>）。
     /// worker 的自动批准由 <c>WorkerPool</c> 注入的 PermissionSelector 承担，不依赖该 flag。
@@ -534,6 +537,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
             && !string.Equals(agent.Id, "grok", StringComparison.Ordinal);
         var executable = _options.ExecutablePath;
         if (!verbatim && executable is null) executable = agent?.Command;
+        if (executable is null && _options.Remote is { } remote) executable = remote.Profile.GrokExecutable;
 
         try
         {
@@ -551,7 +555,8 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 LeaderEnabled = !verbatim && _options.LeaderEnabled,
                 LeaderPipe = _options.LeaderPipe,
                 LeaderSocket = _options.LeaderSocket,
-                LeaderSupervisor = verbatim ? null : _options.LeaderSupervisor,
+                LeaderSupervisor = verbatim || _options.Remote is not null ? null : _options.LeaderSupervisor,
+                Remote = _options.Remote,
                 // worker 的写身份：duty 门闩在 Core WritePipeline 内执行（designer/reviewer 只读）。
                 FsRole = "worker",
                 FsDuty = slot.Duty,
@@ -560,7 +565,7 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
                 TerminalWorkspaceId = _options.WorkspaceId,
                 TerminalWorkspaceName = _options.WorkspaceName,
                 // Worker 也走同一个 host：agent 进程不再挂在本进程下，崩溃隔离同样适用。
-                HostTransport = AcpHostTransport.Available,
+                HostTransport = _options.Remote is null && AcpHostTransport.Available,
                 Log = message => _log?.Invoke($"[{slot.Id}] {message}"),
                 ExtraEnv = BuildWorkerEnv(slot, verbatim ? agent!.Env : null),
                 // worker 标签页共享一条连接：按报文 sessionId 收进各自会话，切焦点不丢后台会话的流。

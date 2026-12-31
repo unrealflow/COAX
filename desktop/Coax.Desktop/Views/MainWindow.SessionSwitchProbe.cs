@@ -52,7 +52,6 @@ public partial class MainWindow
             }
         }
         OrchestratorPanelProbeWire();
-        AgentProbeWire();
         MainPanelProbeWire();
         TodoBoundProbeWire();
         AutomationSuperProbeWire();

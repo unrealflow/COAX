@@ -52,6 +52,8 @@ function Remove-TrailingDirectorySeparator([string]$Value) {
 }
 $desktop = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $desktop
+# 优先使用用户级 .NET SDK（%LOCALAPPDATA%\Microsoft\dotnet）：系统级 dotnet 在 PATH 里永远排在前面。
+. (Join-Path $repo 'scripts\build\dotnet-env.ps1')
 # 全路径归一化后再做实例归属比较：-OutputDir 可能传相对路径，原样比较会漏掉本目录的实例。
 $out = if ($OutputDir) { $OutputDir } else { Join-Path $repo "artifacts\$Runtime-aot" }
 $out = Remove-TrailingDirectorySeparator ([IO.Path]::GetFullPath($out))

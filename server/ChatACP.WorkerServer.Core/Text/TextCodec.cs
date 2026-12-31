@@ -1,5 +1,7 @@
 using System.Text;
 
+using ChatACP.WorkerServer.Core.Workers;
+
 namespace ChatACP.WorkerServer.Core.Text;
 
 /// <summary>
@@ -81,7 +83,9 @@ public static class TextCodec
     {
         try
         {
-            return File.Exists(absPath) ? Decode(File.ReadAllBytes(absPath)).Text : null;
+            if (!HostIo.FileExists(absPath)) return null;
+            var bytes = HostIo.ReadBytes(absPath);
+            return bytes is null ? null : Decode(bytes).Text;
         }
         catch
         {
@@ -96,8 +100,10 @@ public static class TextCodec
         isBinary = false;
         try
         {
-            if (!File.Exists(absPath)) return null;
-            var decoded = Decode(File.ReadAllBytes(absPath));
+            if (!HostIo.FileExists(absPath)) return null;
+            var bytes = HostIo.ReadBytes(absPath);
+            if (bytes is null) return null;
+            var decoded = Decode(bytes);
             encodingName = decoded.EncodingName;
             isBinary = decoded.IsBinary;
             return decoded.Text;
@@ -128,6 +134,7 @@ public static class TextCodec
 
     public static FileSample ReadSample(string absPath)
     {
+        if (HostIo.ReadBytesHook is not null) return ReadRemoteSample(absPath);
         try
         {
             using var stream = new FileStream(absPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -145,6 +152,33 @@ public static class TextCodec
             stream.ReadExactly(tail);
             var validUtf8 = ValidateUtf8Stream(stream);
             return new FileSample(head, tail, true, validUtf8);
+        }
+        catch
+        {
+            return new FileSample([], [], false);
+        }
+    }
+
+    private static FileSample ReadRemoteSample(string absPath)
+    {
+        try
+        {
+            var all = HostIo.ReadBytes(absPath);
+            if (all is null) return new FileSample([], [], false);
+            if (all.Length <= EncodeSampleBytes * 2) return new FileSample(all, [], false);
+            var head = all.AsSpan(0, EncodeSampleBytes).ToArray();
+            var tail = all.AsSpan(all.Length - EncodeSampleBytes, EncodeSampleBytes).ToArray();
+            bool valid;
+            try
+            {
+                Utf8Strict.GetCharCount(all, 0, all.Length);
+                valid = true;
+            }
+            catch (DecoderFallbackException)
+            {
+                valid = false;
+            }
+            return new FileSample(head, tail, true, valid);
         }
         catch
         {

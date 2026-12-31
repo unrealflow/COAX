@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Workers;
 using Coax.Acp.Leader;
+using Coax.Acp.Remote;
 
 namespace Coax.Acp;
 
@@ -149,6 +150,12 @@ public sealed class GrokSessionOptions
     public GrokPrivateLeaderSupervisor? LeaderSupervisor { get; init; }
 
     /// <summary>
+    /// SSH 远端模式：非空时会话的 leader / stdio / 反向桥全部作用在远端主机（见 <see cref="SshRemote"/>）。
+    /// null = 本机会话。
+    /// </summary>
+    public SshRemote? Remote { get; init; }
+
+    /// <summary>
     /// 一条连接上同时承载多个需要收流的会话（worker 标签页）：session/update 按 sessionId
     /// 落到各自会话，不因不是当前焦点会话而丢弃。主会话保持 false：只收当前 / 正在加载的
     /// 会话，子代理等外部会话的流不会混进主会话。
@@ -214,6 +221,7 @@ public sealed class GrokSessionOptions
         LeaderDiscoveryHome = LeaderDiscoveryHome,
         LeaderDiscoveryIncludeBoundPipes = LeaderDiscoveryIncludeBoundPipes,
         LeaderSupervisor = LeaderSupervisor,
+        Remote = Remote,
         MultiSession = MultiSession,
         Log = log,
         Transcript = Transcript,

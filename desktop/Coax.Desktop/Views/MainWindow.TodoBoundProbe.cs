@@ -333,7 +333,16 @@ public partial class MainWindow
             try { WorkspaceLauncher.Forget(probeWs); } catch (Exception) { /* 注册表不可写 */ }
             try { _vm?.RefreshWorkspacesCommand.Execute(null); } catch (Exception) { /* 退出前的刷新 */ }
             try { await vm.ProbeReleaseWorkspaceAsync(probeWs); } catch (Exception) { /* 已停止 */ }
-            var deleted = AgentProbeTryDelete(probeWs);
+            string deleted;
+            try
+            {
+                if (Directory.Exists(probeWs)) Directory.Delete(probeWs, true);
+                deleted = Directory.Exists(probeWs) ? "failed" : "deleted";
+            }
+            catch (Exception)
+            {
+                deleted = Directory.Exists(probeWs) ? "failed" : "absent";
+            }
             Add($"[CLEANUP] workspace={probeWs} delete={deleted}");
             Check("TB10/restore",
                 !string.Equals(_vm?.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&

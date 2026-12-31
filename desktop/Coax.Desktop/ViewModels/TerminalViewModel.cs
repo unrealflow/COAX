@@ -893,6 +893,15 @@ public partial class TerminalViewModel : ObservableObject
     /// </summary>
     internal TerminalStartOptions BuildStartOptions(string? shellOverride)
     {
+        // SSH 远端模式：终端直接托管一台 ssh 交互会话（登录后在远端工作区里开 PowerShell）。
+        if (shellOverride is null && Coax.Acp.Remote.SshRemote.Current is { IsConnected: true } remote)
+        {
+            TrustNotice = null;
+            var (remoteCols, remoteRows) = ControlGridHint ?? (_host.Columns, _host.RowsCount);
+            if (remoteCols <= 0) remoteCols = 120;
+            if (remoteRows <= 0) remoteRows = 30;
+            return BuildRemoteStartOptions(remote, remoteCols, remoteRows);
+        }
         // R5 门禁：未信任工作区里，引用工作区脚本/程序的 profile 不执行，退回默认 shell 并说明原因。
         var (effectiveProfile, trustNotice) = TerminalTrustGate.Apply(_profile, _cwd);
         TrustNotice = trustNotice;
@@ -919,6 +928,41 @@ public partial class TerminalViewModel : ObservableObject
             options = options with { Env = env };
         }
         return options;
+    }
+
+    private TerminalStartOptions BuildRemoteStartOptions(Coax.Acp.Remote.SshRemote remote, int cols, int rows)
+    {
+        var shell = remote.Profile.ShellExe;
+        var targetScript = string.IsNullOrWhiteSpace(_cwd)
+            ? ""
+            : "Set-Location -LiteralPath '" + _cwd.Replace("'", "''") + "'";
+        string remoteCommand;
+        if (targetScript.Length > 0)
+        {
+            var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(targetScript));
+            remoteCommand = "\"" + shell + "\" -NoLogo -NoProfile -NoExit -EncodedCommand " + enc;
+        }
+        else
+        {
+            remoteCommand = "\"" + shell + "\" -NoLogo -NoProfile -NoExit";
+        }
+        var sb = new StringBuilder();
+        sb.Append("-tt -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new");
+        sb.Append(" -o ServerAliveInterval=30 -o ServerAliveCountMax=3");
+        if (remote.Options.Port is int port) sb.Append(" -p ").Append(port);
+        if (!string.IsNullOrWhiteSpace(remote.Options.IdentityFile))
+            sb.Append(" -i \"").Append(remote.Options.IdentityFile!.Replace("\"", "\\\"")).Append('"');
+        sb.Append(" \"").Append(remote.Options.Target.Replace("\"", "\\\"")).Append("\" ").Append(remoteCommand);
+        return new TerminalStartOptions
+        {
+            Cwd = Path.GetTempPath(),
+            ShellPath = remote.SshExecutable,
+            ShellArgs = sb.ToString(),
+            Columns = cols,
+            Rows = rows,
+            ProfileId = "ssh-remote",
+            PreserveShellProfile = true,
+        };
     }
 
     /// <summary>受限模式拒绝执行 profile 的原因（null = 未触发）；启动后显示在终端首行。</summary>

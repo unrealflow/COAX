@@ -108,10 +108,8 @@ public static class McpAuditLog
         try
         {
             var path = PathFor(cwd);
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            writer.WriteLine(line);
+            WorkspaceStore.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            WorkspaceStore.AppendText(path, line + "\n");
         }
         catch (Exception)
         {

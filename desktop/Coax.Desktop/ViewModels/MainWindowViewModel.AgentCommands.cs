@@ -104,7 +104,7 @@ public partial class MainWindowViewModel : IAgentCommandHost
         if (path is null) return AgentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         var clean = title.Trim();
         if (clean.Length == 0) return AgentOutcome.Fail("TITLE_REQUIRED", "标题不能为空");
-        if (!GrokSessionDisk.RenameSession(sessionId, clean, path))
+        if (!RemoteSessions.Rename(sessionId, clean, path))
             return AgentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话");
         AddLog($"已重命名会话 {sessionId} → {clean}", "session");
         AddAction($"Renamed session: {clean}", "session", "Session title updated");
@@ -154,7 +154,7 @@ public partial class MainWindowViewModel : IAgentCommandHost
                 "会话正被另一个窗口使用：" + sessionId);
         // 无主常驻会话：先让 leader 关闭，再删磁盘目录（无 claim / 他窗口属主不关）。
         await CloseLeaderSessionRemotelyAsync(sessionId, path, "delete").ConfigureAwait(true);
-        if (!GrokSessionDisk.DeleteSession(sessionId, path))
+        if (!RemoteSessions.Delete(sessionId, path))
             return AgentOutcome.Fail("SESSION_NOT_FOUND", "未找到该会话（或目录被占用无法删除）");
         AddLog($"已删除会话 {sessionId}", "session");
         AddAction($"Deleted session {sessionId}", "session", "Session removed from disk");

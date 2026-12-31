@@ -447,7 +447,7 @@ public sealed class WorkspaceState
     public readonly HashSet<string> PinnedSessions = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// 本工作区已归档的会话 id（<c>~/.chatacp/archived-sessions.json</c> 的 Cwd 分桶）。
+    /// 本工作区已归档的会话 id（<c>&lt;workspace&gt;/.wci/session-flags.json</c>）。
     /// 归档只影响历史列表可见性，不删磁盘会话、不动 ACP。
     /// </summary>
     public readonly HashSet<string> ArchivedSessions = new(StringComparer.Ordinal);

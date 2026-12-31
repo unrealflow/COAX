@@ -16,7 +16,6 @@ public sealed class QuickOpenService
     private static readonly Dictionary<string, WorkspaceIndex> Indexes = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>已建成文件索引的工作区（最近使用在前）；超过 <see cref="MaxBuiltIndexes"/> 时丢最旧的表。</summary>
     private static readonly List<WorkspaceIndex> BuiltOrder = [];
-    private static readonly JsonObject Persisted;
     private static bool _persistDirty;
     private static bool _shutdown;
     private static Timer PersistTimer = new(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
@@ -54,17 +53,20 @@ public sealed class QuickOpenService
     /// <summary>索引里的相对路径（正斜杠归一）。启动扫描完成前为 null。</summary>
     private sealed class WorkspaceIndex
     {
+        /// <summary>规范化的工作区键（索引字典键）。</summary>
         public required string Root { get; init; }
+        /// <summary>写回 <c>&lt;workspace&gt;/.wci/quick-open.json</c> 时用的原始工作区路径。</summary>
+        public required string SourceRoot { get; init; }
         public volatile string[]? Files;
         public volatile bool Building;
         public long BuiltAtTicks;
+        public bool PersistDirty;
         public readonly List<string> Recent = [];
         public readonly HashSet<string> RecentSet = new(StringComparer.OrdinalIgnoreCase);
     }
 
     static QuickOpenService()
     {
-        Persisted = LoadPersisted();
         PersistTimer.Change(Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -182,7 +184,7 @@ public sealed class QuickOpenService
                 var absolute = Path.IsPathRooted(reference)
                     ? Path.GetFullPath(reference)
                     : Path.GetFullPath(Path.Combine(root, reference));
-                if (File.Exists(absolute)) return absolute;
+                if (RemoteFs.FileExists(absolute)) return absolute;
             }
             catch (Exception)
             {
@@ -201,6 +203,12 @@ public sealed class QuickOpenService
                 : null;
             if (best is not null) return ToAbsolute(root, best);
 
+            if (RemoteFs.IsRemote)
+            {
+                var remoteFiles = RemoteFs.WalkFilesCached(root, MaxFiles);
+                var remoteBest = BestMatch(remoteFiles, normalized, baseline);
+                return remoteBest is null ? null : ToAbsolute(root, remoteBest);
+            }
             // 索引没建好：只按文件名做一次限时扫描（跳过 SkipDirs），最多 1 秒。
             return ScanForReference(root, normalized, baseline, TimeSpan.FromMilliseconds(1000));
         });
@@ -480,6 +488,13 @@ public sealed class QuickOpenService
 
     private static string[] Scan(string root)
     {
+        if (RemoteFs.IsRemote)
+        {
+            var remoteFiles = RemoteFs.WalkFilesCached(root, MaxFiles);
+            var sorted = (string[])remoteFiles.Clone();
+            Array.Sort(sorted, StringComparer.OrdinalIgnoreCase);
+            return sorted;
+        }
         var files = new List<string>(4096);
         var stack = new Stack<string>();
         stack.Push(root);
@@ -523,22 +538,39 @@ public sealed class QuickOpenService
         lock (Gate)
         {
             if (Indexes.TryGetValue(key, out var index)) return index;
-            index = new WorkspaceIndex { Root = key };
-            var saved = (Persisted["workspaces"] as JsonObject)?[key] as JsonArray;
-            if (saved is not null)
+            index = new WorkspaceIndex { Root = key, SourceRoot = root };
+            try
             {
-                foreach (var node in saved)
+                // 最近文件跟着工作区走：<workspace>/.wci/quick-open.json（SSH 模式经远端读写）。
+                var text = WorkspaceStore.ReadAllText(QuickOpenStorePath(root));
+                JsonArray? saved = null;
+                if (!string.IsNullOrWhiteSpace(text))
                 {
-                    if (node is not JsonValue value || !value.TryGetValue<string>(out var rel)) continue;
-                    if (string.IsNullOrWhiteSpace(rel) || !index.RecentSet.Add(rel)) continue;
-                    index.Recent.Add(rel);
-                    if (index.Recent.Count >= MaxRecentPerWorkspace) break;
+                    var node = JsonNode.Parse(text);
+                    saved = node as JsonArray ?? (node as JsonObject)?["recent"] as JsonArray;
                 }
+                if (saved is not null)
+                {
+                    foreach (var node in saved)
+                    {
+                        if (node is not JsonValue value || !value.TryGetValue<string>(out var rel)) continue;
+                        if (string.IsNullOrWhiteSpace(rel) || !index.RecentSet.Add(rel)) continue;
+                        index.Recent.Add(rel);
+                        if (index.Recent.Count >= MaxRecentPerWorkspace) break;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // 损坏 / 不可读按空最近列表处理。
             }
             Indexes[key] = index;
             return index;
         }
     }
+
+    private static string QuickOpenStorePath(string root) =>
+        Path.Combine(root, ".wci", "quick-open.json");
 
     private static string Normalize(string root)
     {
@@ -558,35 +590,12 @@ public sealed class QuickOpenService
         catch { return ""; }
     }
 
-    private static JsonObject LoadPersisted()
-    {
-        try
-        {
-            var path = Path.Combine(SharedConfig.Home, "quick-open.json");
-            if (!File.Exists(path)) return new JsonObject { ["version"] = 1, ["workspaces"] = new JsonObject() };
-            return JsonNode.Parse(File.ReadAllText(path)) as JsonObject
-                   ?? new JsonObject { ["version"] = 1, ["workspaces"] = new JsonObject() };
-        }
-        catch (Exception)
-        {
-            return new JsonObject { ["version"] = 1, ["workspaces"] = new JsonObject() };
-        }
-    }
-
     private static void SavePersisted(string root, WorkspaceIndex index)
     {
         lock (Gate)
         {
             if (_shutdown) return;
-            var workspaces = Persisted["workspaces"] as JsonObject ?? new JsonObject();
-            Persisted["workspaces"] = workspaces;
-            var array = new JsonArray();
-            lock (index.Recent)
-            {
-                // 显式转 JsonNode? 走非泛型重载：泛型 Add<T> 在 AOT / trim 下会告警。
-                foreach (var rel in index.Recent) array.Add((JsonNode?)JsonValue.Create(rel));
-            }
-            workspaces[Normalize(root)] = array;
+            index.PersistDirty = true;
             _persistDirty = true;
             PersistTimer.Change(1500, Timeout.Infinite);
         }
@@ -594,15 +603,28 @@ public sealed class QuickOpenService
 
     private static void FlushPersist()
     {
+        List<WorkspaceIndex> pending;
         lock (Gate)
         {
             if (!_persistDirty) return;
             _persistDirty = false;
-            FlushCountForTest++;
+            pending = Indexes.Values.Where(index => index.PersistDirty).ToList();
+            foreach (var index in pending) index.PersistDirty = false;
+        }
+        if (pending.Count == 0) return;
+        FlushCountForTest++;
+        foreach (var index in pending)
+        {
             try
             {
-                var path = Path.Combine(SharedConfig.Home, "quick-open.json");
-                AtomicFile.WriteAllText(path, Persisted.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                var array = new JsonArray();
+                lock (index.Recent)
+                {
+                    foreach (var rel in index.Recent) array.Add((JsonNode?)JsonValue.Create(rel));
+                }
+                var payload = new JsonObject { ["version"] = 1, ["recent"] = array };
+                WorkspaceStore.WriteAllText(QuickOpenStorePath(index.SourceRoot),
+                    payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             }
             catch (Exception ex)
             {
@@ -626,10 +648,9 @@ public sealed class QuickOpenService
         }
     }
 
-    /// <summary>B4-2：组合根启动时显式初始化索引与持久化（触发静态构造加载 quick-open.json，幂等）。</summary>
+    /// <summary>B4-2：组合根启动时显式初始化索引与持久化（幂等；最近列表改为按工作区懒加载）。</summary>
     public static void EnsureInitialized()
     {
-        lock (Gate) { _ = Persisted; }
     }
 
     /// <summary>测试缝：恢复未收尾状态并重建持久化计时器（仅测试用，避免静态状态串扰）。</summary>

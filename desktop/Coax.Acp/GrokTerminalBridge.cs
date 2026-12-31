@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Coax.Acp.Remote;
 
 namespace Coax.Acp;
 
@@ -13,7 +14,7 @@ namespace Coax.Acp;
 /// </summary>
 public sealed class GrokTerminalBridge : IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<string, Terminal> _terminals = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ITerminal> _terminals = new(StringComparer.Ordinal);
     /// <summary>
     /// release 之后的收敛快照（ChatACP <c>F-TRM-2</c>）：agent 迟到的 output / wait_for_exit
     /// 拿到最后一帧而不是「unknown terminal」。按 TTL 与条数上限回收。
@@ -182,7 +183,9 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             }
         }
         EnsureSweep();
-        var term = new Terminal(id, command, args, cwd, env, useShell, limit, Log, MaxWaitMs);
+        ITerminal term = SshRemote.Current is { IsConnected: true } remote
+            ? new RemoteTerminal(id, command, args, cwd, env, useShell, limit, Log, MaxWaitMs, remote)
+            : new Terminal(id, command, args, cwd, env, useShell, limit, Log, MaxWaitMs);
         _terminals[id] = term;
         // 注册表先于进程启动拿到条目：首块输出不会漏进 UI；启动失败要收尾成 Failed，
         // 否则条带里会留下永久「运行中」。
@@ -223,7 +226,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
     private static string BuildDisplayCommand(string command, IReadOnlyList<string> args) =>
         args.Count == 0 ? command : command + " " + string.Join(' ', args);
 
-    private JsonObject Output(Terminal term)
+    private JsonObject Output(ITerminal term)
     {
         var (text, truncated, exited) = term.Snapshot();
         var o = new JsonObject
@@ -237,7 +240,7 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
     }
 
     /// <summary>release 后保留最后一帧（输出 / 退出码），迟到轮询仍能收敛（F-TRM-2）。</summary>
-    private void RememberReleased(Terminal term)
+    private void RememberReleased(ITerminal term)
     {
         try
         {
@@ -341,7 +344,20 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
         await Task.CompletedTask;
     }
 
-    private sealed class Terminal : IDisposable
+    private interface ITerminal : IDisposable
+    {
+        string Id { get; }
+        long FinishedAtTick { get; }
+        bool HasExited { get; }
+        void AttachHandle(IAgentTerminalHandle handle);
+        void Start();
+        (string Text, bool Truncated, bool Exited) Snapshot();
+        JsonObject ExitStatusJson();
+        Task WaitAsync(int timeoutMs, CancellationToken ct);
+        bool Kill();
+    }
+
+    private sealed class Terminal : ITerminal
     {
         private readonly Process _process;
         private readonly StringBuilder _buffer = new();
@@ -636,6 +652,218 @@ public sealed class GrokTerminalBridge : IAsyncDisposable
             try { _job?.Dispose(); } catch (Exception) { /* 已释放 */ }
             _job = null;
             try { _process.Dispose(); } catch { /* 已释放 */ }
+        }
+    }
+
+    /// <summary>
+    /// SSH 远端终端：命令由远端主机拉起，输出按轮询拉回本地，其余语义（输出上限 / 截断 / 退出码 /
+    /// 作业树终止 / 注册表句柄）与本地 <see cref="Terminal"/> 保持一致。
+    /// </summary>
+    private sealed class RemoteTerminal : ITerminal
+    {
+        private readonly SshRemote _remote;
+        private readonly string _exe;
+        private readonly IReadOnlyList<string> _args;
+        private string _remoteId = "";
+        private readonly Dictionary<string, string> _env;
+        private readonly string _cwd;
+        private readonly StringBuilder _buffer = new();
+        private readonly object _gate = new();
+        private readonly int _limit;
+        private readonly int _maxWaitMs;
+        private readonly TaskCompletionSource<int?> _exited =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Action<string>? _log;
+        private readonly CancellationTokenSource _pollCancel = new();
+        private bool _truncated;
+        private volatile bool _killed;
+        private int? _exitCode;
+        private int _settled;
+        private bool _disposed;
+        private int _offset;
+        private IAgentTerminalHandle? _handle;
+
+        public RemoteTerminal(string id, string command, IReadOnlyList<string> args, string cwd,
+            Dictionary<string, string> env, bool useShell, int limit, Action<string>? log, int maxWaitMs,
+            SshRemote remote)
+        {
+            Id = id;
+            _remote = remote;
+            _limit = Math.Max(1024, limit);
+            _maxWaitMs = Math.Max(1000, maxWaitMs);
+            _log = log;
+            _env = env;
+            _cwd = cwd;
+            if (useShell)
+            {
+                var line = BuildCommandLine(command, args);
+                var shell = remote.Profile.ShellExe;
+                if (shell.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    _exe = shell;
+                    _args = ["/d", "/s", "/c", line];
+                }
+                else
+                {
+                    _exe = shell;
+                    _args = ["-NoProfile", "-NonInteractive", "-Command",
+                        line + "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"];
+                }
+            }
+            else
+            {
+                _exe = command;
+                _args = args;
+            }
+        }
+
+        public string Id { get; }
+
+        public long FinishedAtTick { get; private set; }
+
+        public bool HasExited => _exited.Task.IsCompleted;
+
+        public void AttachHandle(IAgentTerminalHandle handle) => _handle = handle;
+
+        public void Start()
+        {
+            _remoteId = _remote.TermStart(_exe, _args, _cwd, _env);
+            _ = Task.Run(PollLoop);
+        }
+
+        private static string BuildCommandLine(string command, IReadOnlyList<string> args)
+        {
+            var sb = new StringBuilder();
+            if (command.Length > 0) sb.Append(command);
+            foreach (var a in args)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(Quote(a));
+            }
+            return sb.ToString();
+
+            static string Quote(string s) =>
+                s.Length > 0 && !s.Any(char.IsWhiteSpace) && !s.Contains('"') ? s : "\"" + s.Replace("\"", "\\\"") + "\"";
+        }
+
+        private async Task PollLoop()
+        {
+            try
+            {
+                while (!_pollCancel.IsCancellationRequested)
+                {
+                    SshTermReadResult r;
+                    try
+                    {
+                        r = _remote.TermRead(_remoteId, _offset);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Invoke($"[terminal] remote read {Id} failed: {ex.Message}");
+                        await Task.Delay(120, _pollCancel.Token).ConfigureAwait(false);
+                        continue;
+                    }
+                    _offset = r.Offset;
+                    if (r.Chunk.Length > 0) AppendChunk(r.Chunk);
+                    if (r.Truncated)
+                    {
+                        lock (_gate) _truncated = true;
+                    }
+                    if (r.Exited)
+                    {
+                        Settle(r.ExitCode);
+                        return;
+                    }
+                    await Task.Delay(35, _pollCancel.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 主动释放 / 取消轮询
+            }
+        }
+
+        private void AppendChunk(string chunk)
+        {
+            _handle?.Append(chunk);
+            lock (_gate)
+            {
+                if (_buffer.Length >= _limit)
+                {
+                    _truncated = true;
+                    return;
+                }
+                _buffer.Append(chunk);
+                if (_buffer.Length > _limit)
+                {
+                    _buffer.Length = _limit;
+                    _truncated = true;
+                }
+            }
+        }
+
+        private void Settle(int? code)
+        {
+            if (Interlocked.Exchange(ref _settled, 1) != 0) return;
+            _exitCode = code;
+            _handle?.Complete(_exitCode, _killed ? AgentTerminalOutcome.Killed : AgentTerminalOutcome.Exited);
+            FinishedAtTick = Environment.TickCount64;
+            _exited.TrySetResult(_exitCode);
+        }
+
+        public (string Text, bool Truncated, bool Exited) Snapshot()
+        {
+            lock (_gate) return (_buffer.ToString(), _truncated, _exited.Task.IsCompleted);
+        }
+
+        public JsonObject ExitStatusJson()
+        {
+            var o = new JsonObject
+            {
+                ["exitCode"] = _exitCode,
+                ["signal"] = null,
+            };
+            if (_killed && _exited.Task.IsCompleted) o["killed"] = true;
+            return o;
+        }
+
+        public async Task WaitAsync(int timeoutMs, CancellationToken ct)
+        {
+            var budget = timeoutMs <= 0 ? _maxWaitMs : Math.Min(timeoutMs, _maxWaitMs);
+            var finished = await Task.WhenAny(_exited.Task, Task.Delay(budget, ct)).ConfigureAwait(false);
+            if (finished == _exited.Task) return;
+            ct.ThrowIfCancellationRequested();
+            // 超时返回；若远端刚退出但轮询尚未拉到，下一轮 wait_for_exit 会拿到退出码。
+        }
+
+        public bool Kill()
+        {
+            if (_disposed || _exited.Task.IsCompleted) return false;
+            _killed = true;
+            try
+            {
+                _remote.TermKill(_remoteId);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _killed = false;
+                _log?.Invoke($"[terminal] remote kill {Id} failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _pollCancel.Cancel(); } catch { /* 已释放 */ }
+            if (!_exited.Task.IsCompleted)
+            {
+                try { _remote.TermKill(_remoteId); } catch { /* 已退出 */ }
+            }
+            _remote.TermFree(_remoteId);
+            try { _pollCancel.Dispose(); } catch { /* 已释放 */ }
         }
     }
 }

@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
 using ChatACP.WorkerServer.Core.Workers;
 using Coax.Acp.Leader;
+using Coax.Acp.Remote;
 
 namespace Coax.Acp;
 
@@ -150,7 +151,7 @@ internal sealed class GrokConnection
         LaunchProfile = GrokLaunchProfile.Create(new GrokLaunchOptions
         {
             Cwd = _owner.Options.Cwd,
-            ExecutablePath = _owner.Options.ExecutablePath,
+            ExecutablePath = ResolveLaunchExecutable(),
             Model = _owner.Options.Model,
             ReasoningEffort = _owner.Options.ReasoningEffort,
             AlwaysApprove = _owner.Options.AlwaysApprove,
@@ -163,6 +164,19 @@ internal sealed class GrokConnection
         });
 
         Emit($"spawn {LaunchProfile.Command} {LaunchProfile.ArgsForLog()} (cwd={_owner.Options.Cwd})");
+
+        // SSH 远端模式：agent 进程由远端主机拉起，stdio 经 SSH 端口转发回到本机。
+        if (_owner.Options.Remote is { } remote)
+        {
+            Emit($"remote spawn {LaunchProfile.Command} {LaunchProfile.ArgsForLog()} (cwd={_owner.Options.Cwd})");
+            var remoteDuplex = SshAgentDuplex.Open(remote, LaunchProfile.Command, LaunchProfile.Args,
+                _owner.Options.Cwd, LaunchProfile.Env);
+            _client.AttachDuplex(remoteDuplex);
+            _hostTransportActive = true;
+            _hostLost = false;
+            await InitializeAsync(ct).ConfigureAwait(false);
+            return;
+        }
 
         // §4-7：agent 进程交给 Coax.AcpHost，本进程只持有命名管道。
         // 宿主缺失 / 启动失败时继续走同进程 stdio，保持旧行为。
@@ -234,6 +248,8 @@ internal sealed class GrokConnection
 
     private async Task<bool> TryAttachLeaderAsync(CancellationToken ct)
     {
+        if (_owner.Options.Remote is { } remote)
+            return await TryAttachRemoteLeaderAsync(remote, ct).ConfigureAwait(false);
         try
         {
             // 私有 leader 模式：只走本进程 supervisor 拉起的私有端点，不探测 / 接入共享 leader。
@@ -275,6 +291,70 @@ internal sealed class GrokConnection
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             Emit($"[leader] 接入失败，回退 stdio: {ex.Message}");
+            _leaderDuplex = null;
+            _leaderAddress = null;
+            _leaderAttached = false;
+            return false;
+        }
+    }
+
+    private string? ResolveLaunchExecutable()
+    {
+        if (_owner.Options.Remote is { } remote) return RemoteLeaderExecutable(remote);
+        return _owner.Options.ExecutablePath;
+    }
+
+    private string RemoteLeaderExecutable(SshRemote remote)
+    {
+        if (!string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)) return _owner.Options.ExecutablePath!;
+        if (!string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable)) return remote.Profile.GrokExecutable;
+        throw new SshRemoteException("远端未找到 grok 可执行文件（~/.grok/bin/grok.exe 与 PATH 均不存在）");
+    }
+
+    private Dictionary<string, string> BuildRemoteLeaderEnv()
+    {
+        var env = GrokLaunchProfile.BuildAgentEnv(_owner.Options.MaxMcpOutputBytes, _owner.Options.ExtraEnv);
+        foreach (var key in new[] { "GROK_WS_URL", "GROK_WS_ORIGIN", "GROK_SANDBOX" })
+        {
+            var value = Environment.GetEnvironmentVariable(key);
+            if (!string.IsNullOrEmpty(value)) env[key] = value;
+        }
+        return env;
+    }
+
+    private async Task<bool> TryAttachRemoteLeaderAsync(SshRemote remote, CancellationToken ct)
+    {
+        if (_owner.Options.CommandOverride is not null)
+        {
+            Emit("[leader] 逐字命令行预设不使用远端 leader，回退远端 stdio");
+            return false;
+        }
+        var env = BuildRemoteLeaderEnv();
+        if (GrokLeaderDiscovery.RequestedSandboxProfile(env) is not null)
+        {
+            Emit("[leader] 沙箱 profile 请求下不启用远端 leader，回退远端 stdio");
+            return false;
+        }
+        try
+        {
+            var exe = RemoteLeaderExecutable(remote);
+            await Task.Run(() => SshRemoteLeader.EnsureStarted(remote, exe, env, _owner.Options.Cwd, _owner.Options.Log),
+                ct).ConfigureAwait(false);
+            var leaderClient = await SshRemoteLeader.ConnectAsync(remote, BuildLeaderCapabilities(),
+                _owner.Options.ClientName, _owner.Options.Log, ct).ConfigureAwait(false);
+            var duplex = new LeaderDuplex(leaderClient);
+            _leaderDuplex = duplex;
+            _leaderAddress = "ssh:" + SshRemoteLeader.PipeName(remote);
+            _leaderAttached = true;
+            _leaderLost = false;
+            _client.HoldOnDuplexClose = true;
+            _client.AttachDuplex(duplex);
+            Emit($"[leader] attached remote {_leaderAddress}");
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Emit($"[leader] 远端 leader 接入失败，回退远端 stdio: {ex.Message}");
             _leaderDuplex = null;
             _leaderAddress = null;
             _leaderAttached = false;
@@ -381,6 +461,8 @@ internal sealed class GrokConnection
         // leader 是机器级进程，但它同样读 GROK_MAX_MCP_OUTPUT_BYTES；拉起时补上与 stdio 同一份底板。
         foreach (var kv in GrokLaunchProfile.BuildAgentEnv(_owner.Options.MaxMcpOutputBytes, _owner.Options.ExtraEnv))
             env[kv.Key] = kv.Value;
+        // 拉起 Grok 始终使用本机系统代理（与远端主机侧的注入口径一致）。
+        ChatACP.WorkerServer.Core.Acp.EnvSanitize.ApplyMachineSystemProxy(env);
         return env;
     }
 
@@ -472,10 +554,13 @@ internal sealed class GrokConnection
                 try
                 {
                     if (string.IsNullOrEmpty(sessionId)) break;
-                    var duplex = GrokSession.HostConnectForTest is { } connectForTest
-                        ? await connectForTest(profile, cts.Token).ConfigureAwait(false)
-                        : await AcpHostTransport.ConnectAsync(profile.Command, profile.Args,
-                            _owner.Options.Cwd, profile.Env, cts.Token).ConfigureAwait(false);
+                    var duplex = _owner.Options.Remote is not null
+                        ? (IAcpDuplex)SshAgentDuplex.Open(_owner.Options.Remote, profile.Command, profile.Args,
+                            _owner.Options.Cwd, profile.Env)
+                        : GrokSession.HostConnectForTest is { } connectForTest
+                            ? await connectForTest(profile, cts.Token).ConfigureAwait(false)
+                            : await AcpHostTransport.ConnectAsync(profile.Command, profile.Args,
+                                _owner.Options.Cwd, profile.Env, cts.Token).ConfigureAwait(false);
 
                     client = new AcpClient();
                     WireClient(client);
@@ -565,22 +650,30 @@ internal sealed class GrokConnection
 
                 try
                 {
-                    var candidates = await DiscoverLeaderEndpointsAsync(cts.Token).ConfigureAwait(false);
-                    var hit = await TryConnectCandidatesAsync(candidates, sessionId, cts.Token)
-                        .ConfigureAwait(false);
-                    if (hit is null && !spawnTried && CanAutoStartLeader())
+                    ReconnectHit? hit;
+                    if (_owner.Options.Remote is { } remote)
                     {
-                        // 一个候选都接不上（含 leader 进程已消失、发现不到端点）：
-                        // autoStart 下只拉起一次，并按 250ms 轮询同一组候选。
-                        // ChatACP 的重连复用 attachLeaderTransport，autoStart 缺口会在这里暴露。
-                        spawnTried = true;
-                        Emit("[leader] reconnect: 没有可连接端点，按 autoStart 拉起并轮询");
-                        var spawnBudget = TimeSpan.FromMilliseconds(Math.Max(1,
-                            Math.Min(_owner.Options.LeaderStartTimeoutMs, deadline - Environment.TickCount64)));
-                        hit = await GrokLeaderDiscovery.SpawnAndProbeAsync(
-                            LeaderExecutable, BuildLeaderEnv(), _owner.Options.Cwd,
-                            token => TryConnectCandidatesAsync(candidates, sessionId, token),
-                            spawnBudget, _owner.Options.Log, ct: cts.Token).ConfigureAwait(false);
+                        hit = await TryReconnectRemoteLeaderAsync(remote, sessionId, cts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var candidates = await DiscoverLeaderEndpointsAsync(cts.Token).ConfigureAwait(false);
+                        hit = await TryConnectCandidatesAsync(candidates, sessionId, cts.Token)
+                            .ConfigureAwait(false);
+                        if (hit is null && !spawnTried && CanAutoStartLeader())
+                        {
+                            // 一个候选都接不上（含 leader 进程已消失、发现不到端点）：
+                            // autoStart 下只拉起一次，并按 250ms 轮询同一组候选。
+                            // ChatACP 的重连复用 attachLeaderTransport，autoStart 缺口会在这里暴露。
+                            spawnTried = true;
+                            Emit("[leader] reconnect: 没有可连接端点，按 autoStart 拉起并轮询");
+                            var spawnBudget = TimeSpan.FromMilliseconds(Math.Max(1,
+                                Math.Min(_owner.Options.LeaderStartTimeoutMs, deadline - Environment.TickCount64)));
+                            hit = await GrokLeaderDiscovery.SpawnAndProbeAsync(
+                                LeaderExecutable, BuildLeaderEnv(), _owner.Options.Cwd,
+                                token => TryConnectCandidatesAsync(candidates, sessionId, token),
+                                spawnBudget, _owner.Options.Log, ct: cts.Token).ConfigureAwait(false);
+                        }
                     }
                     if (hit is null) throw new InvalidOperationException("no reachable leader endpoint");
 
@@ -651,6 +744,46 @@ internal sealed class GrokConnection
             if (hit is not null) return hit;
         }
         return null;
+    }
+
+    private async Task<ReconnectHit?> TryReconnectRemoteLeaderAsync(SshRemote remote, string? sessionId, CancellationToken ct)
+    {
+        AcpClient? client = null;
+        try
+        {
+            var exe = RemoteLeaderExecutable(remote);
+            var env = BuildRemoteLeaderEnv();
+            await Task.Run(() => SshRemoteLeader.EnsureStarted(remote, exe, env, _owner.Options.Cwd, _owner.Options.Log),
+                ct).ConfigureAwait(false);
+            var leaderClient = await SshRemoteLeader.ConnectAsync(remote, BuildLeaderCapabilities(),
+                _owner.Options.ClientName, _owner.Options.Log, ct).ConfigureAwait(false);
+            client = new AcpClient { HoldOnDuplexClose = true };
+            WireClient(client);
+            var duplex = new LeaderDuplex(leaderClient);
+            client.AttachDuplex(duplex);
+            await InitializeCoreAsync(client, ct).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(sessionId)) throw new InvalidOperationException("no session id to replay");
+            await _owner.State.LoadSessionCoreAsync(client, sessionId, null, allowFallback: false, ct).ConfigureAwait(false);
+            return new ReconnectHit(client, duplex,
+                new LeaderEndpointCandidate("ssh:" + SshRemoteLeader.PipeName(remote), "remoteLeader"));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Emit($"[leader] remote reconnect failed: {ex.Message}");
+            if (client is not null)
+            {
+                try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+            }
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            if (client is not null)
+            {
+                try { await client.DisposeAsync().ConfigureAwait(false); } catch { /* best effort */ }
+            }
+            throw;
+        }
     }
 
     private async Task<ReconnectHit?> TryConnectCandidateAsync(

@@ -241,9 +241,10 @@ public sealed class NotifyInbox : INotifyInbox, IDisposable
         try
         {
             var dir = Path.Combine(_persistDirForWorkspace(workspaceId), ".wci", "host");
-            Directory.CreateDirectory(dir);
+            HostIo.CreateDirectory(dir);
             var line = System.Text.Json.JsonSerializer.Serialize(notice, CoreJsonContext.Default.WorkerCompletionNotice);
-            System.IO.File.AppendAllText(Path.Combine(dir, "worker-notifications.jsonl"), line + "\n");
+            HostIo.AppendBytes(Path.Combine(dir, "worker-notifications.jsonl"),
+                System.Text.Encoding.UTF8.GetBytes(line + "\n"));
         }
         catch
         {

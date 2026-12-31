@@ -1666,6 +1666,10 @@ public partial class MainWindow : Window
                     .ToList();
                 if (worker && paths.Count > 0 && vm.AddWorkerImages(paths) == paths.Count)
                     return "";
+                // SSH 模式：本机剪贴板文件对远端 agent 不可见，先暂存到远端临时目录再引用；
+                // worker 面板的图片附件走 base64，路径不用上传。
+                if (!worker && RemoteStaging.IsRemote)
+                    paths = (await Task.WhenAll(paths.Select(RemoteStaging.StageLocalFileAsync)).ConfigureAwait(true)).ToList();
                 var mentions = paths
                     .Select(p => vm.MentionPath(p))
                     .Where(s => s.Length > 0)
@@ -1680,12 +1684,28 @@ public partial class MainWindow : Window
             var bitmap = await data.TryGetBitmapAsync();
             if (bitmap is not null)
             {
-                var path = Path.Combine(Path.GetTempPath(), $"coax-paste-{DateTime.Now:HHmmssfff}.png");
+                var path = Path.Combine(Path.GetTempPath(),
+                    $"coax-paste-{DateTime.Now:HHmmssfff}-{Guid.NewGuid().ToString("N")[..6]}.png");
                 bitmap.Save(path, PngBitmapEncoderOptions.Default);
                 if (worker)
                 {
                     vm.AddWorkerImage(path);
                     return "";
+                }
+                if (RemoteStaging.IsRemote)
+                {
+                    // SSH 模式：粘贴图片要落到远端临时目录，输入里的 @路径 才是远端 agent 可读的路径。
+                    try
+                    {
+                        var bytes = await Task.Run(() => File.ReadAllBytes(path)).ConfigureAwait(true);
+                        var remotePath = await RemoteStaging.StagePasteImageAsync(bytes).ConfigureAwait(true);
+                        try { File.Delete(path); } catch (Exception) { /* 本地临时副本清理失败不影响发送 */ }
+                        path = remotePath;
+                    }
+                    catch (Exception ex)
+                    {
+                        vm.NoteUi("粘贴图片上传远端失败：" + ex.Message);
+                    }
                 }
                 var mention = vm.MentionPath(path);
                 if (mention.Length > 0) InsertText(input, mention);

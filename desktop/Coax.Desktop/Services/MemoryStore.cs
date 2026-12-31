@@ -10,7 +10,7 @@ public sealed record MemoryEntry(string Id, string Summary, string At, string Se
 /// 会话记忆存储（`store.json`）。
 /// <para>
 /// 已退役（2026-12-08，对齐 ChatACP）：<c>host_context</c> 不再暴露记忆动作，<c>ChangeTracker</c> 不再写检查点；
-/// 记忆检索改走工具 <c>memory_search</c>（直接扫 <c>.vscode/.wci/memory</c>）。类型保留用于读取旧文件。
+/// 记忆检索改走工具 <c>memory_search</c>（直接扫 <c>.wci/memory</c>，旧 <c>.vscode/.wci/memory</c> 首次访问自动迁移）。类型保留用于读取旧文件。
 /// </para>
 /// <para>
 /// 共享文件的两条约束：读取按磁盘时间戳 / 长度判新鲜（其他写入者追加的条目立即可见）；
@@ -29,7 +29,8 @@ public sealed class MemoryStore
 
     public MemoryStore(string cwd)
     {
-        _path = Path.Combine(cwd, ".vscode", ".wci", "memory", "store.json");
+        WorkspaceMemory.EnsureMigrated(cwd);
+        _path = WorkspaceMemory.StorePath(cwd);
     }
 
     public string Path0 => _path;
@@ -91,43 +92,46 @@ public sealed class MemoryStore
     /// <summary>磁盘时间戳 / 长度变了就重读：其他进程（ChatACP 扩展）的追加不再不可见。</summary>
     private void EnsureFresh()
     {
-        var info = new FileInfo(_path);
+        var exists = WorkspaceStore.FileExists(_path);
+        var stat = exists ? WorkspaceStore.Stat(_path) : default;
+        var stampUtc = exists ? new DateTime(stat.LastWriteUtcTicks, DateTimeKind.Utc) : default;
         if (_cache is null)
         {
             _cache = ReadOrQuarantine();
-            Remember(info);
+            Remember(stampUtc, stat.Length, exists);
             return;
         }
-        if (!info.Exists)
+        if (!exists)
         {
             if (_cache.Count > 0) _cache = [];
             _length = -1;
+            _stampUtc = default;
             return;
         }
-        if (info.LastWriteTimeUtc == _stampUtc && info.Length == _length) return;
+        if (stampUtc == _stampUtc && stat.Length == _length) return;
         _cache = ReadOrQuarantine();
-        Remember(info);
+        Remember(stampUtc, stat.Length, exists);
     }
 
-    private void Remember(FileInfo info)
+    private void Remember(DateTime stampUtc, long length, bool exists)
     {
-        _stampUtc = info.Exists ? info.LastWriteTimeUtc : default;
-        _length = info.Exists ? info.Length : -1;
+        _stampUtc = stampUtc;
+        _length = exists ? length : -1;
     }
 
     private List<MemoryEntry> ReadOrQuarantine()
     {
-        if (!File.Exists(_path)) return [];
+        if (!WorkspaceStore.FileExists(_path)) return [];
         try
         {
-            var text = File.ReadAllText(_path);
+            var text = WorkspaceStore.ReadAllText(_path) ?? "";
             _rev = ReadRev(text);
             return ReadEntries(text);
         }
         catch (Exception ex)
         {
             // 保留损坏证据：原文件改名隔离，后续写入落到新文件，不覆盖原始字节。
-            QuarantinedPath = AtomicFile.TryQuarantine(_path) ?? QuarantinedPath;
+            QuarantinedPath = WorkspaceStore.TryQuarantine(_path) ?? QuarantinedPath;
             StartTrace.Mark($"memory.corrupt quarantine='{QuarantinedPath}' err={ex.GetType().Name}");
             return [];
         }
@@ -163,14 +167,14 @@ public sealed class MemoryStore
         const int maxAttempts = 3;
         for (var attempt = 1; ; attempt++)
         {
-            using var gate = AtomicFile.Acquire(_path, TimeSpan.FromSeconds(2));
+            using var gate = WorkspaceStore.Acquire(_path, TimeSpan.FromSeconds(2));
             var byId = new Dictionary<string, MemoryEntry>(StringComparer.Ordinal);
             long diskRev = 0;
             try
             {
-                if (File.Exists(_path))
+                if (WorkspaceStore.FileExists(_path))
                 {
-                    var text = File.ReadAllText(_path);
+                    var text = WorkspaceStore.ReadAllText(_path) ?? "";
                     foreach (var e in ReadEntries(text)) byId[e.Id] = e;
                     diskRev = ReadRev(text);
                 }
@@ -201,11 +205,12 @@ public sealed class MemoryStore
                 });
             }
             var rev = Math.Max(diskRev, _rev) + 1;
-            AtomicFile.WriteAllText(_path, new JsonObject { ["version"] = 1, ["rev"] = rev, ["entries"] = array }
+            WorkspaceStore.WriteAllText(_path, new JsonObject { ["version"] = 1, ["rev"] = rev, ["entries"] = array }
                 .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             _rev = rev;
             _cache = merged;
-            Remember(new FileInfo(_path));
+            var savedStat = WorkspaceStore.Stat(_path);
+            Remember(new DateTime(savedStat.LastWriteUtcTicks, DateTimeKind.Utc), savedStat.Length, true);
 
             // 换名完成后再读一次盘：非协作写入者覆盖成无 rev / 删除文件也算冲突，重新合并。
             var after = ReadDiskRevOrNull();
@@ -221,7 +226,7 @@ public sealed class MemoryStore
 
     private long? ReadDiskRevOrNull()
     {
-        try { return File.Exists(_path) ? ReadRev(File.ReadAllText(_path)) : null; }
+        try { return WorkspaceStore.FileExists(_path) ? ReadRev(WorkspaceStore.ReadAllText(_path) ?? "") : null; }
         catch (Exception) { return null; }
     }
 

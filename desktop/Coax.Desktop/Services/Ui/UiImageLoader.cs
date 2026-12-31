@@ -18,4 +18,18 @@ public static class UiImageLoader
             return null;
         }
     }
+
+    /// <summary>从内存字节解码（SSH 远端文件走这里）。</summary>
+    public static UiImage? LoadHighQualityBytes(byte[] data, int width)
+    {
+        try
+        {
+            using var stream = new MemoryStream(data, writable: false);
+            return UiImage.Wrap(Bitmap.DecodeToWidth(stream, width, BitmapInterpolationMode.HighQuality));
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

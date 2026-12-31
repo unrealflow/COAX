@@ -1832,7 +1832,8 @@ public sealed partial class ToolSection : ObservableObject
         if (Environment.GetEnvironmentVariable("COAX_AB_NO_TOOL_IMAGE") == "1") return;
         try
         {
-            if (path is { Length: > 0 } && File.Exists(path) && AgentContentPolicy.IsImageExtension(path))
+            if (path is { Length: > 0 } && RemoteFs.TryFileInfo(path, out _, out _, out _)
+                && AgentContentPolicy.IsImageExtension(path))
             {
                 if (!AgentContentPolicy.AllowImagePath(path, null, out var why))
                 {
@@ -3693,7 +3694,7 @@ public sealed partial class CompactionRow : TranscriptRow
     [ObservableProperty]
     private string _summary;
 
-    /// <summary>记忆日志的相对路径（<c>.vscode/.wci/memory/compactions.md</c>）。</summary>
+    /// <summary>记忆日志的相对路径（<c>.wci/memory/compactions.md</c>）。</summary>
     [ObservableProperty]
     private string? _memoryPath;
 

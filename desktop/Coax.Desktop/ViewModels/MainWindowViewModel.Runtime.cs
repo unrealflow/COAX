@@ -763,9 +763,12 @@ public partial class MainWindowViewModel
             LeaderEnabled = !Program.UseMockAgent && Program.UseLeader,
             LeaderPipe = Program.LeaderPipe,
             LeaderSocket = Program.LeaderSocket,
-            LeaderSupervisor = !Program.UseMockAgent && Program.UseLeader
-                ? Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared
-                : null,
+            Remote = Coax.Acp.Remote.SshRemote.Current is { IsConnected: true } remote ? remote : null,
+            LeaderSupervisor = Coax.Acp.Remote.SshRemote.IsActive
+                ? null
+                : !Program.UseMockAgent && Program.UseLeader
+                    ? Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared
+                    : null,
             MaxWorkers = _agentsConfig.GetInt("workers", "maxWorkers") ?? 0,
             WorkersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true,
             AllowWorkerSpawn = _agentsConfig.GetBool("workers", "allowWorkerSpawn") ?? false,

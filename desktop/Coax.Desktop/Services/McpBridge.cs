@@ -621,7 +621,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("needContent", "boolean", "为每条结果返回页面正文（默认 false）", false),
                 ("oriQuestion", "string", "用户原始问题（1–128 字符），帮助引擎理解意图", false),
                 ("localization", "string", "偏好本地化结果的 IP；留空 = 不指定", false))),
-            ("memory_search", "记忆目录 .vscode/.wci/memory 的字面子串检索：返回每次出现的 {file,line,column,text}；不是语义搜索，也不是正则。", Schema(
+            ("memory_search", "记忆目录 .wci/memory 的字面子串检索：返回每次出现的 {file,line,column,text}；不是语义搜索，也不是正则。", Schema(
                 ("query", "string", "要查找的字面文本（1–256，默认不区分大小写）", true),
                 ("caseSensitive", "boolean", "区分大小写（默认 false）", false),
                 ("limit", "number", "最多返回条数 1–200（默认 50）", false),

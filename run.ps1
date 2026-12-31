@@ -43,6 +43,9 @@ param(
     [string]$Attach,
     [string]$LoadSession,
     [string]$GrokHome,
+    [string]$Ssh,
+    [int]$SshPort = 0,
+    [string]$SshIdentity,
     [int]$AutoElicit = 0,
     [int]$ExitAfter = 0,
     [string]$Shot,
@@ -60,6 +63,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $repo 'desktop'
+# Windows PowerShell 5.1 缺 .NET Core API：改用 pwsh 7 重新执行本脚本（退出码透传）。
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    . (Join-Path $repo 'scripts\build\pwsh7-guard.ps1') -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters -UnboundArguments $args
+    exit $LASTEXITCODE
+}
+# 优先使用用户级 .NET SDK（%LOCALAPPDATA%\Microsoft\dotnet）：系统级 dotnet 在 PATH 里永远排在前面。
+. (Join-Path $repo 'scripts\build\dotnet-env.ps1')
 # 最终目录的解锁与 build.ps1 共用同一套判定（scripts\build\outputs-unlock.ps1）。
 . (Join-Path $repo 'scripts\build\outputs-unlock.ps1')
 # 发布物完整性校验（清单、编译 XAML 标记、源码指纹）与 build.ps1 / publish.ps1 共用。
@@ -319,17 +329,24 @@ function Quote-Arg([string]$Value) {
     return '"' + $escaped + '"'
 }
 
-$workDir = if ($Cwd) { $Cwd } else { $repo }
+# SSH 模式下 --cwd 是远端工作区路径：未显式给 -Cwd 时不传（应用默认取远端用户主目录），
+# 本地进程工作目录仍用仓库根，避免拿远端路径做 Start-Process 的 WorkingDirectory。
+$hasCwd = $PSBoundParameters.ContainsKey('Cwd') -and $Cwd
+$workDir = $repo
 $tokens = New-Object System.Collections.Generic.List[string]
 if ($useMock) { $tokens.Add('--mock') }
 if ($AgentPath) { $tokens.Add('--agent-path'); $tokens.Add((Quote-Arg $AgentPath)) }
 if ($Agent) { $tokens.Add('--agent'); $tokens.Add((Quote-Arg $Agent)) }
-$tokens.Add('--cwd'); $tokens.Add((Quote-Arg $workDir))
+if ($hasCwd) { $tokens.Add('--cwd'); $tokens.Add((Quote-Arg $Cwd)) }
+elseif (-not $Ssh) { $tokens.Add('--cwd'); $tokens.Add((Quote-Arg $repo)) }
 if ($AutoRun) { $tokens.Add('--autorun'); $tokens.Add((Quote-Arg $AutoRun)) }
 if ($Wire) { $tokens.Add('--wire'); $tokens.Add((Quote-Arg $Wire)) }
 if ($Attach) { $tokens.Add('--attach'); $tokens.Add((Quote-Arg $Attach)) }
 if ($LoadSession) { $tokens.Add('--load-session'); $tokens.Add((Quote-Arg $LoadSession)) }
 if ($GrokHome) { $tokens.Add('--grok-home'); $tokens.Add((Quote-Arg $GrokHome)) }
+if ($Ssh) { $tokens.Add('--ssh'); $tokens.Add((Quote-Arg $Ssh)) }
+if ($SshPort -gt 0) { $tokens.Add('--ssh-port'); $tokens.Add("$SshPort") }
+if ($SshIdentity) { $tokens.Add('--ssh-identity'); $tokens.Add((Quote-Arg $SshIdentity)) }
 if ($AutoElicit -gt 0) { $tokens.Add('--auto-elicit'); $tokens.Add("$AutoElicit") }
 if ($ExitAfter -gt 0) { $tokens.Add('--exit-after'); $tokens.Add("$ExitAfter") }
 if ($NoLeader) { $tokens.Add('--no-leader') }

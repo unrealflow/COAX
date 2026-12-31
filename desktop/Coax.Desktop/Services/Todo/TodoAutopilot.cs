@@ -1243,33 +1243,11 @@ public sealed class TodoAutopilot : IAsyncDisposable
     /// </summary>
     private string? FileFingerprint()
     {
-        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ".wci", ".git", "bin", "obj", "node_modules", ".vs", "artifacts",
-        };
         try
         {
-            var latest = DateTime.MinValue;
-            var pending = new Stack<string>();
-            pending.Push(_cwd);
-            var visited = 0;
-            while (pending.Count > 0)
-            {
-                var dir = pending.Pop();
-                IEnumerable<string> entries;
-                try { entries = System.IO.Directory.EnumerateFileSystemEntries(dir); }
-                catch (Exception) { continue; }
-                foreach (var entry in entries)
-                {
-                    if (++visited > 20_000) return null;
-                    var name = System.IO.Path.GetFileName(entry);
-                    if (skip.Contains(name)) continue;
-                    if (System.IO.Directory.Exists(entry)) { pending.Push(entry); continue; }
-                    var mtime = System.IO.File.GetLastWriteTimeUtc(entry);
-                    if (mtime > latest) latest = mtime;
-                }
-            }
-            return "nongit|" + latest.Ticks;
+            var (truncated, latestTicks) = WorkspaceStore.LatestWriteTicks(_cwd,
+                ".wci,.git,bin,obj,node_modules,.vs,artifacts", 20_000);
+            return truncated ? null : "nongit|" + latestTicks;
         }
         catch (Exception) { return null; }
     }
@@ -1296,8 +1274,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
             var full = System.IO.Path.IsPathRooted(path)
                 ? path
                 : System.IO.Path.GetFullPath(System.IO.Path.Combine(_cwd, path));
-            return System.IO.File.Exists(full)
-                   && System.IO.File.GetLastWriteTimeUtc(full) >= since.UtcDateTime;
+            return WorkspaceStore.FileExists(full)
+                   && WorkspaceStore.Stat(full).LastWriteUtcTicks >= since.UtcDateTime.Ticks;
         }
         catch (Exception) { return false; }
     }

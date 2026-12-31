@@ -56,12 +56,22 @@ public sealed class TaskRunner
     public IReadOnlyList<TaskDefinition> List()
     {
         var path = Path.Combine(_root, ".vscode", "tasks.json");
-        if (!File.Exists(path)) return [];
+        string? text;
+        try
+        {
+            text = WorkspaceStore.ReadAllText(path);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[tasks] tasks.json 读取失败：{ex.GetType().Name}");
+            return [];
+        }
+        if (string.IsNullOrEmpty(text)) return [];
 
         JsonObject? root;
         try
         {
-            root = JsonNode.Parse(StripJsonc(File.ReadAllText(path))) as JsonObject;
+            root = JsonNode.Parse(StripJsonc(text)) as JsonObject;
         }
         catch (Exception ex)
         {
@@ -342,11 +352,11 @@ public sealed class TaskRunner
         TaskRunResult AttachLog(TaskRunResult result)
         {
             if (string.IsNullOrWhiteSpace(options.LogLabel)) return result;
-            var dir = Path.Combine(_root, ".chatacp", "validation");
+            var dir = Path.Combine(_root, ".wci", "validation");
             var last = Path.Combine(dir, "last.log");
             try
             {
-                Directory.CreateDirectory(dir);
+                WorkspaceStore.CreateDirectory(dir);
                 var label = SanitizeLabel(options.LogLabel);
                 var stamp = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH-mm-ss-fff");
                 var archive = Path.Combine(dir, label + "-" + stamp + ".log");
@@ -360,11 +370,11 @@ public sealed class TaskRunner
                            "\n[chatacp] exitCode=" + (result.ExitCode?.ToString() ?? "null") + "\n" +
                            (result.Error is null ? "" : "[chatacp] error: " + result.Error + "\n") +
                            "[chatacp] durationMs=" + result.DurationMs + "\n";
-                AtomicFile.WriteAllText(archive, text);
+                WorkspaceStore.WriteAllText(archive, text);
                 lock (LastLogGate)
                 {
-                    using var _ = AtomicFile.Acquire(last, TimeSpan.FromSeconds(2));
-                    AtomicFile.WriteAllText(last, text);
+                    using var _ = WorkspaceStore.Acquire(last, TimeSpan.FromSeconds(2));
+                    WorkspaceStore.WriteAllText(last, text);
                 }
                 return result with { LogPath = last };
             }

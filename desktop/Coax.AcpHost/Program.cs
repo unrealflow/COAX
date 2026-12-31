@@ -134,6 +134,7 @@ public static class Program
 
                 var finalEnv = EnvSanitize.Sanitize(EnvSanitize.CollectProcessEnv());
                 foreach (var kv in env) finalEnv[kv.Key] = kv.Value;
+                EnvSanitize.ApplyMachineSystemProxy(finalEnv);
 
                 SpawnedAgent agent;
                 try

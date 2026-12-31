@@ -49,9 +49,9 @@ public sealed class HostFileService
     {
         var abs = WritePipeline.ResolveAbsolute(path, Cwd);
 
-        if (IsVisionImage(abs) && File.Exists(abs))
+        if (IsVisionImage(abs) && HostIo.FileExists(abs))
         {
-            var bytes = File.ReadAllBytes(abs);
+            var bytes = HostIo.ReadBytes(abs) ?? throw new AcpException($"cannot read {abs}: file does not exist");
             var mime = MimeFor(abs);
             var dataUrl = "data:" + mime + ";base64," + Convert.ToBase64String(bytes);
             Log?.Invoke($"[fs] read image {abs} ({bytes.Length} bytes, {mime})");

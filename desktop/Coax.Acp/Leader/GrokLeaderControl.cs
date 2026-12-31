@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Acp;
+using Coax.Acp.Remote;
 
 namespace Coax.Acp.Leader;
 
@@ -168,72 +169,80 @@ public static class GrokLeaderControl
         AcpClient? client = null;
         try
         {
-            var executable = string.IsNullOrWhiteSpace(options.ExecutablePath)
-                ? GrokLocation.ResolveExecutable()
-                : options.ExecutablePath!;
-            var env = BuildEnv(options.Env);
-            var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
-            IReadOnlyList<LeaderEndpointCandidate> candidates;
-            if (options.PrivateOnly)
+            if (SshRemote.Current is { IsConnected: true } remote)
             {
-                // 私有模式：控制连接只面向 COAX 自己的私有 leader（或显式 pipe / socket），
-                // 不探测 / 接入本机共享 leader（也不跑 grok leader list / 管道枚举）。
-                var selected = new List<LeaderEndpointCandidate>();
-                var explicitPipe = (options.LeaderPipe ?? "").Trim();
-                if (explicitPipe.Length > 0)
-                {
-                    // 显式管道：只这一个候选（不追加默认 socket / 枚举）。
-                    var candidatesExplicit = GrokLeaderEndpoint.LeaderEndpointCandidates(
-                        explicitPipe, null, options.HomeDir, includeBoundPipes: false);
-                    if (candidatesExplicit.Count > 0) selected.Add(candidatesExplicit[0]);
-                }
-                var explicitSocket = (options.LeaderSocket ?? "").Trim();
-                if (explicitSocket.Length > 0)
-                {
-                    var resolved = GrokLeaderEndpoint.ExpandHome(explicitSocket, options.HomeDir);
-                    var address = OperatingSystem.IsWindows()
-                        ? GrokLeaderEndpoint.LeaderPipePath(resolved)
-                        : resolved;
-                    if (!selected.Any(c => c.Address == address))
-                        selected.Add(new LeaderEndpointCandidate(address, "leaderSocket"));
-                }
-                if (options.PrivateEndpoint is { Length: > 0 } privateEndpoint)
-                {
-                    var address = OperatingSystem.IsWindows()
-                                  && !privateEndpoint.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
-                                  && !privateEndpoint.StartsWith("//./pipe/", StringComparison.OrdinalIgnoreCase)
-                        ? GrokLeaderEndpoint.LeaderPipePath(privateEndpoint)
-                        : privateEndpoint;
-                    if (!selected.Any(c => c.Address == address))
-                        selected.Add(new LeaderEndpointCandidate(address, "privateLeader"));
-                }
-                candidates = selected;
+                leader = await SshRemoteLeader.ConnectAsync(remote, BuildCapabilities(options),
+                    options.ClientName, log, ct).ConfigureAwait(false);
             }
             else
             {
-                candidates = await GrokLeaderDiscovery.DiscoverEndpointsAsync(
-                    executable, options.LeaderPipe, options.LeaderSocket, env,
-                    TimeSpan.FromMilliseconds(Math.Max(200, Math.Min(options.ConnectTimeoutMs, remaining))),
-                    ct, homeDir: options.HomeDir, includeBoundPipes: options.IncludeBoundPipes, log: log)
-                    .ConfigureAwait(false);
-            }
-            foreach (var candidate in candidates)
-            {
-                var left = (int)(deadline - Environment.TickCount64);
-                if (left <= 0) break;
-                try
+                var executable = string.IsNullOrWhiteSpace(options.ExecutablePath)
+                    ? GrokLocation.ResolveExecutable()
+                    : options.ExecutablePath!;
+                var env = BuildEnv(options.Env);
+                var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
+                IReadOnlyList<LeaderEndpointCandidate> candidates;
+                if (options.PrivateOnly)
                 {
-                    leader = await GrokLeaderClient.ConnectAsync(candidate.Address,
-                        BuildCapabilities(options), options.ClientName,
-                        connectTimeoutMs: Math.Max(1, Math.Min(options.ConnectTimeoutMs, left)),
-                        registerTimeoutMs: Math.Max(1, left), readyTimeoutMs: 0,
-                        log: log, ct: ct).ConfigureAwait(false);
-                    break;
+                    // 私有模式：控制连接只面向 COAX 自己的私有 leader（或显式 pipe / socket），
+                    // 不探测 / 接入本机共享 leader（也不跑 grok leader list / 管道枚举）。
+                    var selected = new List<LeaderEndpointCandidate>();
+                    var explicitPipe = (options.LeaderPipe ?? "").Trim();
+                    if (explicitPipe.Length > 0)
+                    {
+                        // 显式管道：只这一个候选（不追加默认 socket / 枚举）。
+                        var candidatesExplicit = GrokLeaderEndpoint.LeaderEndpointCandidates(
+                            explicitPipe, null, options.HomeDir, includeBoundPipes: false);
+                        if (candidatesExplicit.Count > 0) selected.Add(candidatesExplicit[0]);
+                    }
+                    var explicitSocket = (options.LeaderSocket ?? "").Trim();
+                    if (explicitSocket.Length > 0)
+                    {
+                        var resolved = GrokLeaderEndpoint.ExpandHome(explicitSocket, options.HomeDir);
+                        var address = OperatingSystem.IsWindows()
+                            ? GrokLeaderEndpoint.LeaderPipePath(resolved)
+                            : resolved;
+                        if (!selected.Any(c => c.Address == address))
+                            selected.Add(new LeaderEndpointCandidate(address, "leaderSocket"));
+                    }
+                    if (options.PrivateEndpoint is { Length: > 0 } privateEndpoint)
+                    {
+                        var address = OperatingSystem.IsWindows()
+                                      && !privateEndpoint.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
+                                      && !privateEndpoint.StartsWith("//./pipe/", StringComparison.OrdinalIgnoreCase)
+                            ? GrokLeaderEndpoint.LeaderPipePath(privateEndpoint)
+                            : privateEndpoint;
+                        if (!selected.Any(c => c.Address == address))
+                            selected.Add(new LeaderEndpointCandidate(address, "privateLeader"));
+                    }
+                    candidates = selected;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                else
                 {
-                    log?.Invoke($"[leader-control] connect {candidate.Address} failed: {ex.Message}");
-                    leader = null;
+                    candidates = await GrokLeaderDiscovery.DiscoverEndpointsAsync(
+                        executable, options.LeaderPipe, options.LeaderSocket, env,
+                        TimeSpan.FromMilliseconds(Math.Max(200, Math.Min(options.ConnectTimeoutMs, remaining))),
+                        ct, homeDir: options.HomeDir, includeBoundPipes: options.IncludeBoundPipes, log: log)
+                        .ConfigureAwait(false);
+                }
+                foreach (var candidate in candidates)
+                {
+                    var left = (int)(deadline - Environment.TickCount64);
+                    if (left <= 0) break;
+                    try
+                    {
+                        leader = await GrokLeaderClient.ConnectAsync(candidate.Address,
+                            BuildCapabilities(options), options.ClientName,
+                            connectTimeoutMs: Math.Max(1, Math.Min(options.ConnectTimeoutMs, left)),
+                            registerTimeoutMs: Math.Max(1, left), readyTimeoutMs: 0,
+                            log: log, ct: ct).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        log?.Invoke($"[leader-control] connect {candidate.Address} failed: {ex.Message}");
+                        leader = null;
+                    }
                 }
             }
             if (leader is null) return new ControlConnection { Status = "skipped" };

@@ -1841,6 +1841,8 @@ public partial class MainWindowViewModel
     public IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role,
         AgentPreset? agent = null)
     {
+        // SSH 远端模式的 agent 访问不到本机 127.0.0.1 的 MCP 端点：首版不下发本机 MCP 服务器。
+        if (Coax.Acp.Remote.SshRemote.IsActive) return [];
         agent ??= workspace.SelectedAgent;
         var services = workspace.Runtime ??= BuildRuntime(workspace);
         var servers = services.Surface.FilterServers(services.Mcp.BuildMcpServers(WantedMcpNames(workspace), role), role)
@@ -1902,6 +1904,7 @@ public partial class MainWindowViewModel
         // （零额度回归）；两者都沿用 grok 系的参数面。
         var executable = Program.AgentPath;
         if (executable is null && Program.UseMockAgent) executable = Program.ResolveMockAgent();
+        var remote = Coax.Acp.Remote.SshRemote.Current is { IsConnected: true } ssh ? ssh : null;
 
         // 页头选中的预设：grok 系走 grok 的参数面（含决策 §11-6 的 --no-leader 与模型/强度开关），
         // 其余按 agents.json 的原样命令行启动（`kimi acp`、`codex-acp`、`agy_acp_server.exe`）。
@@ -1911,6 +1914,7 @@ public partial class MainWindowViewModel
             && !string.Equals(preset.Id, LocalAgentId, StringComparison.Ordinal)
             && !string.Equals(preset.Id, "grok", StringComparison.Ordinal);
         if (!verbatim && executable is null) executable = preset?.Command;
+        if (executable is null && remote is not null) executable = remote.Profile.GrokExecutable;
 
         // 需求 2（2026-12-04）：Grok 系改用自带文件工具并由 tool_call_update 回报结果，
         // 默认不再声明 / 服务 ACP 反向 fs；agents.json 显式写 acpFsBridge 时仍按预设能力位（对照实验）。
@@ -1944,13 +1948,15 @@ public partial class MainWindowViewModel
             TerminalWorkspaceName = WorkspaceRuntime.WorkspaceLabel(workspace.Cwd),
             // 私有 leader 只对 grok 系生效；verbatim 预设（kimi/codex）不认这条通道。
             LeaderEnabled = !verbatim && !Program.UseMockAgent && Program.UseLeader,
-            LeaderPipe = Program.LeaderPipe,
-            LeaderSocket = Program.LeaderSocket,
-            LeaderSupervisor = !verbatim && !Program.UseMockAgent && Program.UseLeader
+            LeaderPipe = remote is null ? Program.LeaderPipe : null,
+            LeaderSocket = remote is null ? Program.LeaderSocket : null,
+            // SSH 远端模式：leader / stdio 都在远端主机，经 SshRemote 接入。
+            Remote = remote,
+            LeaderSupervisor = remote is null && !verbatim && !Program.UseMockAgent && Program.UseLeader
                 ? Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared
                 : null,
             // §4-7：agent 进程由 Coax.AcpHost 持有；宿主缺失时 GrokSession 自己回退 stdio。
-            HostTransport = AcpHostTransport.Available,
+            HostTransport = remote is null && AcpHostTransport.Available,
             Log = message => Post(() => AddLog(message, "agent")),
         };
     }

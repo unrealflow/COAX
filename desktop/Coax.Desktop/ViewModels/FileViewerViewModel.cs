@@ -406,6 +406,8 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     private void AttachWatcher(string fullPath)
     {
         DetachWatcher();
+        // SSH 远端文件无法用本机 FileSystemWatcher 监听；远端模式按打开时快照显示。
+        if (RemoteFs.IsRemote) return;
         try
         {
             var dir = Path.GetDirectoryName(fullPath);
@@ -571,12 +573,29 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         if (tab.CachedLines is null && tab.CachedMarkdown is null) return false;
         try
         {
-            var info = new FileInfo(tab.Path);
-            if (!info.Exists || info.Length != tab.CachedLength || info.LastWriteTimeUtc != tab.CachedWriteTime)
+            long cachedLength;
+            DateTime cachedWrite;
+            if (RemoteFs.IsRemote)
             {
-                _tabCacheChars -= tab.CachedChars;
-                tab.Invalidate();
-                return false;
+                var st = RemoteFs.Stat(tab.Path);
+                cachedLength = st.Exists ? st.Length : -1;
+                cachedWrite = st.Exists ? new DateTime(st.LastWriteUtcTicks, DateTimeKind.Utc) : default;
+                if (!st.Exists || cachedLength != tab.CachedLength || cachedWrite != tab.CachedWriteTime)
+                {
+                    _tabCacheChars -= tab.CachedChars;
+                    tab.Invalidate();
+                    return false;
+                }
+            }
+            else
+            {
+                var info = new FileInfo(tab.Path);
+                if (!info.Exists || info.Length != tab.CachedLength || info.LastWriteTimeUtc != tab.CachedWriteTime)
+                {
+                    _tabCacheChars -= tab.CachedChars;
+                    tab.Invalidate();
+                    return false;
+                }
             }
         }
         catch
@@ -717,7 +736,11 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         {
             try
             {
-                if (File.Exists(tab.Path)) text = File.ReadAllText(tab.Path);
+                if (RemoteFs.IsRemote)
+                {
+                    if (RemoteFs.FileExists(tab.Path)) text = RemoteFs.ReadAllText(tab.Path);
+                }
+                else if (File.Exists(tab.Path)) text = File.ReadAllText(tab.Path);
             }
             catch (Exception ex)
             {
@@ -736,7 +759,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
 
     public void RevealInExplorerOf(EditorTab? tab)
     {
-        if (tab is null || !File.Exists(tab.Path)) return;
+        if (tab is null || RemoteFs.IsRemote || !File.Exists(tab.Path)) return;
         Process.Start(new ProcessStartInfo("explorer.exe", "/select, \"" + tab.Path + "\"")
         {
             UseShellExecute = true,
@@ -766,7 +789,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         ErrorText = null;
         try
         {
-            if (!File.Exists(path))
+            if (!RemoteFs.FileExists(path))
             {
                 ErrorText = "File not found:\n" + path;
                 Kind = PreviewKind.Empty;
@@ -806,9 +829,20 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
                 }
                 return;
             }
-            var info = new FileInfo(full);
-            var length = info.Exists ? info.Length : 0;
-            var writeTime = info.Exists ? info.LastWriteTimeUtc : default;
+            long length;
+            DateTime writeTime;
+            if (RemoteFs.IsRemote)
+            {
+                var st = RemoteFs.Stat(full);
+                length = st.Exists ? st.Length : 0;
+                writeTime = st.Exists ? new DateTime(st.LastWriteUtcTicks, DateTimeKind.Utc) : default;
+            }
+            else
+            {
+                var info = new FileInfo(full);
+                length = info.Exists ? info.Length : 0;
+                writeTime = info.Exists ? info.LastWriteTimeUtc : default;
+            }
             var tab = TabFor(full);
 
             // 文本预览上限：整篇读盘 + Replace/Split 分词会在托管堆上留好几份文本；
@@ -919,7 +953,15 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     }
 
     /// <summary>按视口宽度降采样解码；失败返回 null，由调用方落到错误空态。</summary>
-    private UiImage? DecodeImage(string path) => UiImageLoader.LoadHighQuality(path, _imagePixelWidth);
+    private UiImage? DecodeImage(string path)
+    {
+        if (RemoteFs.IsRemote)
+        {
+            var bytes = RemoteFs.ReadAllBytesOrNull(path);
+            return bytes is null ? null : UiImageLoader.LoadHighQualityBytes(bytes, _imagePixelWidth);
+        }
+        return UiImageLoader.LoadHighQuality(path, _imagePixelWidth);
+    }
 
     /// <summary>超过此长度的文本转到后台分词，避免打开大文件时卡住 UI 线程。</summary>
     // UI 线程同步分词的阈值。256 KiB 时一屏打开仍会吃掉 30–60 ms；压到 32 KiB

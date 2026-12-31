@@ -47,9 +47,9 @@ public sealed class AgentReportWriter
         TranscriptMarkdown.Append(markdown, rows.Skip(start));
         var text = CapBytes(markdown.ToString(), MaxBytes);
 
-        Directory.CreateDirectory(directory);
+        WorkspaceStore.CreateDirectory(directory);
         Rotate(directory);
-        AtomicFile.WriteAllText(path, text);
+        WorkspaceStore.WriteAllText(path, text);
         return new AgentReport(Path.GetFullPath(path), turn.SessionId, turn.TurnSeq);
     }
 
@@ -65,15 +65,16 @@ public sealed class AgentReportWriter
     {
         try
         {
-            var files = Directory.EnumerateFiles(directory, "*.md")
-                .Select(path => new FileInfo(path))
-                .OrderBy(info => info.LastWriteTimeUtc)
+            var files = WorkspaceStore.ListEntries(directory)
+                .Where(entry => !entry.IsDir && entry.Name.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(entry => entry.LastWriteUtcTicks)
                 .ToList();
             while (files.Count >= MaxFiles)
             {
                 var oldest = files[0];
                 files.RemoveAt(0);
-                try { oldest.Delete(); } catch (Exception) { /* 被占用：本轮少删一份，下次再轮转 */ }
+                try { WorkspaceStore.Delete(oldest.FullPath); }
+                catch (Exception) { /* 被占用：本轮少删一份，下次再轮转 */ }
             }
         }
         catch (Exception)
