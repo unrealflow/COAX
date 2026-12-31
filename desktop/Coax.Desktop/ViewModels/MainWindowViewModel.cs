@@ -672,6 +672,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         StartTrace.Mark("vm.wiring.done");
         // 主题是进程级对象：它变化时要转成这个 VM 的绑定通知（XAML 绑的是 VM 上的转发属性）。
         Theme.PropertyChanged += OnThemePropertyChanged;
+        LoadThemePacks();
         ApplyThemeByName(_agentsConfig.GetString("theme", "uiTheme"));
         StartTrace.Mark($"vm.theme.done {ctorClock.Elapsed.TotalMilliseconds:0.0}");
         LoadFonts();
@@ -1786,6 +1787,16 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
 
     /// <summary>可选主题包（进程级对象上的集合，切工作区不重建）。</summary>
     public ObservableCollection<string> ThemePacks => Theme.ThemePacks;
+
+    /// <summary>主题包列表（带当前选中态，供菜单与设置页绑定）。</summary>
+    public ObservableCollection<ThemePackOption> ThemePackOptions => Theme.ThemePackOptions;
+
+    /// <summary>当前生效主题 id（内置 coax-dark / coax-light 或外部包 id）。</summary>
+    public string ThemeId => Theme.ThemeId;
+
+    public bool IsBuiltinDarkSelected => Theme.IsBuiltinDarkSelected;
+
+    public bool IsBuiltinLightSelected => Theme.IsBuiltinLightSelected;
 
     /// <summary>页头 AGENT 下拉的候选：`~/.chatacp/agents.json` 的 `agents` 段（+ 本地覆盖项）。</summary>
     public ObservableCollection<AgentPreset> AgentOptions { get; } = [];

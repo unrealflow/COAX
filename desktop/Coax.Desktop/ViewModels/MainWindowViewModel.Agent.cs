@@ -1841,10 +1841,19 @@ public partial class MainWindowViewModel
     public IReadOnlyList<JsonObject> BuildSessionMcpServers(WorkspaceState workspace, string role,
         AgentPreset? agent = null)
     {
-        // SSH 远端模式的 agent 访问不到本机 127.0.0.1 的 MCP 端点：首版不下发本机 MCP 服务器。
-        if (Coax.Acp.Remote.SshRemote.IsActive) return [];
         agent ??= workspace.SelectedAgent;
         var services = workspace.Runtime ??= BuildRuntime(workspace);
+        if (Coax.Acp.Remote.SshRemote.IsActive)
+        {
+            // SSH 远端会话访问不到本机 127.0.0.1：经 ssh -R 反向转发暴露 chatacp-todo（TODO 派发会话
+            // 必须能调 todo_complete），其余本机 MCP 端点仍不下发。
+            var remoteBase = services.EnsureRemoteMcpUrl();
+            if (remoteBase is null) return [];
+            return services.Surface.FilterServers(
+                    services.Mcp.BuildMcpServers(["chatacp-todo"], role, remoteBase), role)
+                .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
+                .ToList();
+        }
         var servers = services.Surface.FilterServers(services.Mcp.BuildMcpServers(WantedMcpNames(workspace), role), role)
             .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
             .ToList();

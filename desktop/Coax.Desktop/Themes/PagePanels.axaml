@@ -1,11 +1,15 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="using:Coax.Desktop.Controls">
   <!--
     顶层页面共用外壳：AutomationPageView / TodoPageView / NotificationChannelsPageView / MailPageView
-    通过各自 UserControl.Styles 里的 StyleInclude 引用同一份。形态对标 ZCode 3.10.1 的
-    「自动化 / 插件 / 设置」三页：24px 页标题 + 计数徽标、一行副标题、胶囊筛选、圆角列表容器与行、
-    低对比空态、卡片式编辑器。只在这里改一次，控件内不写硬编码色值。
+    通过各自 UserControl.Styles 里的 StyleInclude 引用同一份。
+    视觉语言（对标 ZCode 3.10.1 列表页的页头 / 胶囊筛选 / 圆角列表 + OpenBot 的卡片与状态徽章层次）：
+    页头（24px 标题 + 计数 + 副标题 + 主行动）、筛选工具行、一张玻璃内容面（壁纸 + 洗色 + 模糊 + chromeOpacity）、
+    圆角列表容器与行（hover / selected / focus-visible）、分组头、状态徽章、空/加载/错误态、卡片式编辑器。
+    所有颜色都取主题令牌，型号与间距走资源，不写死 hex。
   -->
+  <!-- ── 页头 ── -->
   <Style Selector="TextBlock.pageTitle">
     <Setter Property="FontSize" Value="24" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -20,7 +24,9 @@
   </Style>
   <!-- 页标题右侧的计数徽标（任务数 / 渠道数 / 账户数）。 -->
   <Style Selector="Border.pageCount">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="Padding" Value="8,1" />
     <Setter Property="VerticalAlignment" Value="Center" />
@@ -35,7 +41,12 @@
     <Setter Property="FontSize" Value="13" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="Margin" Value="0,24,0,10" />
+    <Setter Property="Margin" Value="0,20,0,8" />
+  </Style>
+  <Style Selector="TextBlock.sectionToggle">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
   <Style Selector="TextBlock.itemTitle">
     <Setter Property="FontSize" Value="13" />
@@ -55,10 +66,29 @@
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
 
+  <!-- ── 玻璃内容面：壁纸 + 洗色 + 模糊 + chromeOpacity 覆盖 ── -->
+  <Style Selector="ctl|BackdropGlass.glassLayer">
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
+  </Style>
+  <Style Selector="Border.glassBody">
+    <Setter Property="Padding" Value="14,12,10,12" />
+  </Style>
+  <Style Selector="ScrollViewer.glassScroll">
+    <Setter Property="Padding" Value="0,0,6,0" />
+  </Style>
+  <Style Selector="Border.glassTint">
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassTint}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+
   <!-- ── 列表容器与行（插件页 / 设置页形态）── -->
   <Style Selector="Border.listGroup">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassLine}" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="ClipToBounds" Value="True" />
     <Setter Property="VerticalAlignment" Value="Top" />
@@ -66,13 +96,16 @@
   <Style Selector="Border.listRow">
     <Setter Property="Padding" Value="16,11" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassLine}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
   </Style>
   <Style Selector="Border.listRow:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
   </Style>
-  <!-- 分隔线画在行底；末行紧贴容器圆角底缘，去掉以免底部多出一条线。 -->
+  <Style Selector="Border.listRow.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowSelected}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent40}" />
+  </Style>
   <!-- 分隔线画在行底；末行紧贴容器圆角底缘，去掉以免底部多出一条线。
        Avalonia 只认函数式 :nth-last-child(n)，:last-child 会被当成未知伪类静默失效。 -->
   <Style Selector="ContentPresenter:nth-last-child(1) Border.listRow">
@@ -82,24 +115,90 @@
     <Setter Property="Width" Value="36" />
     <Setter Property="Height" Value="36" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
-    <Setter Property="Background" Value="{DynamicResource CoaxBg}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
+  <!-- 整行可点的行按钮（邮箱消息列表等）：Button 只做命中区，外观由 listRow 决定。 -->
+  <Style Selector="Button.rowButton">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <Style Selector="Button.rowButton:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.rowButton:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.rowButton:focus-visible /template/ ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
 
-  <!-- 空态：低对比圆角框 + 单行说明 + 一个动作。 -->
+  <!-- 空态：玻璃上的低对比圆角框 + 图标 + 标题 + 单行说明 + 一个动作。 -->
   <Style Selector="Border.emptyBox">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg03}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassLine}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
     <Setter Property="MinHeight" Value="226" />
     <Setter Property="Padding" Value="24,20" />
   </Style>
+  <Style Selector="Border.emptyIcon">
+    <Setter Property="Width" Value="40" />
+    <Setter Property="Height" Value="40" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.emptyTitle">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.emptyHint">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="TextAlignment" Value="Center" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxWidth" Value="420" />
+  </Style>
+
+  <!-- 加载态与错误提示条。 -->
+  <Style Selector="Border.loadingBox">
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassLine}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
+    <Setter Property="Padding" Value="16,14" />
+  </Style>
+  <Style Selector="Border.skeletonBar">
+    <Setter Property="Height" Value="12" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
+  </Style>
+  <Style Selector="Border.errorBanner">
+    <Setter Property="Background" Value="{DynamicResource CoaxDanger16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxErrBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
 
   <!-- 编辑器卡片（列表行下方就地展开 / 页面内联表单）。 -->
   <Style Selector="Border.fieldCard">
-    <Setter Property="Background" Value="{DynamicResource CoaxCardBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardBorder}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassTint}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="14,12" />
@@ -114,12 +213,16 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
   </Style>
   <Style Selector="Button.tool:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
+  </Style>
+  <Style Selector="Button.tool:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
   </Style>
   <Style Selector="Button.tool.primary">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent}" />
@@ -130,6 +233,17 @@
   <Style Selector="Button.tool.primary:pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
+  <Style Selector="Button.tool.primary:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccentFg}" />
+  </Style>
+  <!-- 全局 TextBlock 样式会把按钮内文字拉回 CoaxFg，实心主键在浅色主题上就变成深字压蓝底；
+       图标另开一条（CoaxIcon 自带前景不随按钮继承）。 -->
+  <Style Selector="Button.tool.primary TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+  </Style>
+  <Style Selector="Button.tool.primary ctl|CoaxIcon">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxAccentFg}" />
+  </Style>
   <!-- 页头图标钮：无常驻描边，hover 才浮底（ZCode 的 outline icon button 在 COAX 里去掉描边以免过重）。 -->
   <Style Selector="Button.iconBtn">
     <Setter Property="Width" Value="28" />
@@ -137,28 +251,47 @@
     <Setter Property="Padding" Value="0" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMutedBody}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
   </Style>
   <Style Selector="Button.iconBtn:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
   </Style>
-  <!-- 行内图标钮（行尾 ⋯ / 组头折叠箭头）：24px，弱前景，hover 浮底。 -->
+  <Style Selector="Button.iconBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <!-- 行内图标钮（行尾 ⋯ / 组头折叠箭头）：24px，弱前景，hover 浮底；在行内默认隐藏，hover / 键盘焦点才浮出。 -->
   <Style Selector="Button.rowIconBtn">
     <Setter Property="Width" Value="24" />
     <Setter Property="Height" Value="24" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
   </Style>
   <Style Selector="Button.rowIconBtn:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
+  </Style>
+  <Style Selector="Button.rowIconBtn:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+  </Style>
+  <Style Selector="Border.listRow Button.rowIconBtn">
+    <Setter Property="Opacity" Value="0" />
+  </Style>
+  <Style Selector="Border.listRow:pointerover Button.rowIconBtn">
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+  <Style Selector="Border.listRow Button.rowIconBtn:focus-visible">
+    <Setter Property="Opacity" Value="1" />
   </Style>
   <!-- 行内文字动作（低权重的次级操作）：默认收敛成 muted，hover 才提亮。 -->
   <Style Selector="Button.rowAction">
@@ -167,60 +300,70 @@
     <Setter Property="FontSize" Value="11" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusXs}" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
   </Style>
   <Style Selector="Button.rowAction:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg10}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
     <Setter Property="TextElement.Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="Button.rowAction:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
   </Style>
 
   <!-- 可点的状态胶囊（自动化任务 / 渠道 / 账户：开启 / 暂停）。 -->
   <Style Selector="Button.statusPill">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="Padding" Value="8,1" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
   </Style>
   <Style Selector="Button.statusPill.on">
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg14}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassOk}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxOk}" />
   </Style>
   <Style Selector="Button.statusPill:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg14}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
   </Style>
   <Style Selector="Button.statusPill.on:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassOk}" />
+  </Style>
+  <Style Selector="Button.statusPill:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
   </Style>
 
   <!-- 只读状态 / 标签胶囊。 -->
   <Style Selector="Border.statusChip">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg07}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
     <Setter Property="Padding" Value="7,1" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.statusChip.running">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassAccent}" />
   </Style>
   <Style Selector="Border.statusChip.blocked">
-    <Setter Property="Background" Value="{DynamicResource CoaxDanger16}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassErr}" />
   </Style>
   <Style Selector="Border.statusChip.review">
-    <Setter Property="Background" Value="{DynamicResource CoaxAccent16}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassAccent}" />
   </Style>
   <Style Selector="Border.statusChip.done">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
   </Style>
   <Style Selector="Border.statusChip.ok">
-    <Setter Property="Background" Value="{DynamicResource CoaxOkBg14}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassOk}" />
   </Style>
   <Style Selector="Border.statusChip.err">
-    <Setter Property="Background" Value="{DynamicResource CoaxErrBg12}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassErr}" />
   </Style>
   <Style Selector="TextBlock.statusChipText">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
@@ -233,6 +376,18 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxErr}" />
   </Style>
 
+  <Style Selector="TextBox.searchField">
+    <Setter Property="Padding" Value="27,6,9,6" />
+  </Style>
+  <!-- Semi 的 CheckBox 文案默认取主题深浅变体（窗口是 Dark），浅色页面里会留下白字压浅底
+       的暗色残留；按页面令牌显式接回正文前景。占位符在 TextBox.field 上设 PlaceholderForeground
+       （模板子元素是 TemplateBinding 本地值，直接改模板子元素无效）。 -->
+  <Style Selector="CheckBox">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
   <Style Selector="TextBox.field">
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
@@ -240,13 +395,14 @@
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Padding" Value="9,6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="ComboBox.field">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="MinHeight" Value="30" />
   </Style>
 
-  <!-- 筛选：横向胶囊段控件（ZCode 列表页 tab），选中加 10% 底。 -->
+  <!-- 筛选：横向胶囊段控件（ZCode 列表页 tab），选中加 accent 14% 底。 -->
   <Style Selector="ListBox.filterBox">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
@@ -264,10 +420,14 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
   <Style Selector="ListBox.filterBox ListBoxItem:selected /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg12}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowSelected}" />
   </Style>
   <Style Selector="ListBox.filterBox ListBoxItem:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassRowHover}" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem:focus-visible /template/ ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFocusVisibleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
   </Style>
 
   <Style Selector="TextBlock.fieldLabel">
@@ -299,8 +459,8 @@
 
   <!-- 列表条目下方展开的编辑区（ctl:CollapsiblePanel 的内容外壳）：与列表同宽落在条目正下方。 -->
   <Style Selector="Border.inlineEditor">
-    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxGlassTint}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Padding" Value="14,12" />

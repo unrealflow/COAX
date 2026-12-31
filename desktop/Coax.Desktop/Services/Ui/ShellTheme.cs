@@ -31,15 +31,36 @@ public sealed partial class ShellTheme : ObservableObject
 
     public ObservableCollection<string> ThemePacks { get; } = [];
 
+    /// <summary>主题菜单 / 设置页的包列表（带当前选中态）。</summary>
+    public ObservableCollection<ThemePackOption> ThemePackOptions { get; } = [];
+
+    private string? _selectedPackName;
+
     /// <summary>主题应用版本：每次色板落定递增，供字体 / 高度缓存等旁路感知。</summary>
     [ObservableProperty]
     private int _applyVersion;
 
+    /// <summary>当前生效主题 id（内置 coax-dark / coax-light 或外部包 id）。</summary>
     [ObservableProperty]
-    private string _themeTitle = "Coax";
+    private string _themeId = CoaxPalette.DarkId;
+
+    public bool IsBuiltinDarkSelected =>
+        string.Equals(ThemeId, CoaxPalette.DarkId, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsBuiltinLightSelected =>
+        string.Equals(ThemeId, CoaxPalette.LightId, StringComparison.OrdinalIgnoreCase);
+
+    partial void OnThemeIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsBuiltinDarkSelected));
+        OnPropertyChanged(nameof(IsBuiltinLightSelected));
+    }
 
     [ObservableProperty]
-    private string _themeSubtitle = "Grok Build Desktop";
+    private string _themeTitle = "Coax Dark";
+
+    [ObservableProperty]
+    private string _themeSubtitle = "内置 Dark 主题";
 
     [ObservableProperty]
     private string? _wallpaperPath;
@@ -123,6 +144,7 @@ public sealed partial class ShellTheme : ObservableObject
     {
         public string Key = "";
         public IReadOnlyList<string> PackNames = Array.Empty<string>();
+        public string? SelectedPackName;
         public ThemePack? Pack;
         public ThemePack? WorkersPack;
         public CoaxPalette Palette = null!;
@@ -233,71 +255,146 @@ public sealed partial class ShellTheme : ObservableObject
         StartTrace.Mark("theme.prime.end");
     }
 
-    /// <summary>重新扫描主题包目录（导入 / 删除后刷新下拉）。</summary>
+    /// <summary>重新扫描主题包目录（导入 / 删除 / 启动时刷新下拉）。</summary>
     public void ReloadPacks()
     {
-        ThemePacks.Clear();
-        foreach (var pack in ThemePackService.List()) ThemePacks.Add(pack.Name);
+        var packs = ThemePackService.List();
+        SyncPackList(packs.Select(p => p.Name).ToArray(), _selectedPackName);
+    }
+
+    private void SyncPackList(IReadOnlyList<string> names, string? selectedPackName)
+    {
+        _selectedPackName = selectedPackName;
+        var same = ThemePacks.Count == names.Count;
+        if (same)
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                if (!string.Equals(ThemePacks[i], names[i], StringComparison.Ordinal))
+                {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (!same)
+        {
+            ThemePacks.Clear();
+            foreach (var name in names) ThemePacks.Add(name);
+        }
+
+        var optionsSame = ThemePackOptions.Count == names.Count;
+        if (optionsSame)
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                var selected = string.Equals(names[i], selectedPackName, StringComparison.Ordinal);
+                if (!string.Equals(ThemePackOptions[i].Name, names[i], StringComparison.Ordinal)
+                    || ThemePackOptions[i].IsSelected != selected)
+                {
+                    optionsSame = false;
+                    break;
+                }
+            }
+        }
+        if (optionsSame) return;
+
+        ThemePackOptions.Clear();
+        foreach (var name in names)
+            ThemePackOptions.Add(new ThemePackOption(
+                name, string.Equals(name, selectedPackName, StringComparison.Ordinal)));
     }
 
     /// <summary>读主题包并合成色板：纯解析，不碰 Application 资源与可观察属性。</summary>
     private ThemeFrame Resolve(string? name, string workersName, double weight,
         double chromeOpacity, int chromeBlur)
     {
+        // 内置 Light/Dark：纯内存色板，直接短路 —— 不枚举 theme-packs、不读 theme.css、
+        // 不探测 VSCode 宿主主题、不解码壁纸。
+        if (CoaxPalette.TryGetBuiltin(name, out var builtin))
+            return ResolveBuiltin(builtin, workersName, weight, chromeOpacity, chromeBlur);
+
+        StartTrace.Mark("theme.resolve.packs");
         var packs = ThemePackService.List();
-        if (!ThemePacks.SequenceEqual(packs.Select(p => p.Name)))
-        {
-            ThemePacks.Clear();
-            foreach (var each in packs) ThemePacks.Add(each.Name);
-        }
+        var packNames = packs.Select(p => p.Name).ToArray();
 
         ThemePack? pack = null;
         if (!string.IsNullOrWhiteSpace(name))
-        {
-            pack = packs.FirstOrDefault(p => string.Equals(p.Id, name, StringComparison.OrdinalIgnoreCase))
-                   ?? packs.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        }
+            pack = FindPack(packs, name);
 
-        // 宿主（VSCode）主题令牌：nx 的 `--nx-*` 全部取自宿主主题，主题包只在其上叠一层 tint。
-        // 读不到（没装 VSCode / 主题不可解析）时退回内置经典色板。
-        var host = VSCodeThemeService.Detect();
-        var classic = host is null ? CoaxPalette.Fallback : CoaxPalette.FromHost(host);
-
+        var classic = CoaxPalette.BuiltinDark;
         CoaxPalette palette;
-        try { palette = pack is null ? classic : ThemePackService.Load(pack, weight, chromeOpacity, chromeBlur, classic); }
-        catch { palette = classic; }
+        if (pack is not null)
+        {
+            StartTrace.Mark("theme.resolve.host");
+            var host = VSCodeThemeService.Detect();
+            if (host is not null) classic = CoaxPalette.FromHost(host);
+            StartTrace.Mark("theme.resolve.load");
+            try { palette = ThemePackService.Load(pack, weight, chromeOpacity, chromeBlur, classic); }
+            catch { palette = classic; }
+        }
+        else
+        {
+            // 缺失 / 无效 uiTheme：落到内置 Dark，不再走宿主主题扫描。
+            palette = CoaxPalette.BuiltinDark;
+        }
+        palette = palette with { ChromeOpacity = chromeOpacity, ChromeBlurPx = chromeBlur };
 
         // nx `theme.workersUiTheme`：Workers webview 用另一个主题包（颜色与背景图都与侧栏独立），
         // 未配置时回退 `theme.uiTheme`（apply.ts 侧同样回退）。
         var workersKey = string.IsNullOrWhiteSpace(workersName) ? pack?.Id : workersName;
         ThemePack? workersPack = null;
-        if (!string.IsNullOrWhiteSpace(workersKey))
+        CoaxPalette workersPalette;
+        if (!string.IsNullOrWhiteSpace(workersKey)
+            && CoaxPalette.TryGetBuiltin(workersKey, out var builtinWorkers))
         {
-            workersPack = packs.FirstOrDefault(p => string.Equals(p.Id, workersKey, StringComparison.OrdinalIgnoreCase))
-                          ?? packs.FirstOrDefault(p => string.Equals(p.Name, workersKey, StringComparison.OrdinalIgnoreCase));
+            workersPalette = builtinWorkers with { ChromeOpacity = chromeOpacity, ChromeBlurPx = chromeBlur };
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(workersKey))
+                workersPack = FindPack(packs, workersKey);
+            if (workersPack is null)
+            {
+                workersPalette = palette;
+            }
+            else
+            {
+                StartTrace.Mark("theme.resolve.workerload");
+                try { workersPalette = ThemePackService.Load(workersPack, weight, chromeOpacity, chromeBlur, classic); }
+                catch { workersPalette = palette; }
+            }
         }
 
-        CoaxPalette workersPalette;
-        try { workersPalette = workersPack is null ? palette : ThemePackService.Load(workersPack, weight, chromeOpacity, chromeBlur, classic); }
-        catch { workersPalette = palette; }
-
-        var themeLog = pack is null
-            ? "主题包：默认外观（未选包）"
-            : $"主题包：{palette.Name}（权重 {weight:0.00}，chrome {chromeOpacity:0.00}/{chromeBlur}px）";
-        if (pack is not null)
+        string themeLog;
+        if (pack is null)
+        {
+            themeLog = string.IsNullOrWhiteSpace(name)
+                ? $"主题包：内置 Dark（回退：未配置 theme.uiTheme，{CoaxPalette.DarkId}）"
+                : $"主题包：内置 Dark（回退：未找到 theme.uiTheme='{name}'，{CoaxPalette.DarkId}）";
+        }
+        else
+        {
+            themeLog =
+                $"主题包：外部包 {palette.Name}（id={pack.Id}，权重 {weight:0.00}，chrome {chromeOpacity:0.00}/{chromeBlur}px）";
             themeLog += classic.HostSource is null
-                ? "，宿主主题：未检测到（用内置经典色）"
-                : $"（宿主 {classic.Name}：{classic.HostSource}）";
+                ? "，宿主主题：未检测到（用内置 Dark 作基线）"
+                : $"，宿主主题：{classic.Name}（{classic.HostSource}）";
+        }
         themeLog += palette.ImagePath is null
             ? "，无背景图"
             : $"，含背景图，壁纸焦点 {palette.WallpaperFocusX:0.00}/{palette.WallpaperFocusY:0.00}";
-        themeLog += workersPack is null
-            ? "，工作台跟随侧栏主题包"
-            : $"，工作台包 {workersPalette.Name}（workersUiTheme）";
+        if (workersPack is not null)
+            themeLog += $"，工作台包 {workersPalette.Name}（workersUiTheme）";
+        else if (CoaxPalette.IsBuiltinId(workersPalette.Id) && workersPalette.Id != palette.Id)
+            themeLog += $"，工作台内置 {(workersPalette.Dark ? "Dark" : "Light")}（{workersPalette.Id}）";
+        else
+            themeLog += "，工作台跟随侧栏主题";
 
         return new ThemeFrame
         {
-            PackNames = packs.Select(p => p.Name).ToArray(),
+            PackNames = packNames,
+            SelectedPackName = pack?.Name,
             Pack = pack,
             WorkersPack = workersPack,
             Palette = palette,
@@ -310,6 +407,48 @@ public sealed partial class ShellTheme : ObservableObject
             Log = themeLog,
         };
     }
+
+    /// <summary>内置主题解析：只构造内存色板，不做任何磁盘访问。</summary>
+    private ThemeFrame ResolveBuiltin(CoaxPalette builtin, string workersName, double weight,
+        double chromeOpacity, int chromeBlur)
+    {
+        StartTrace.Mark("theme.resolve.builtin");
+        var palette = builtin with { ChromeOpacity = chromeOpacity, ChromeBlurPx = chromeBlur };
+        // 内置主题不加载外部工作台包：workersUiTheme 是内置 id 时用该内置项，否则跟随主主题。
+        var workersPalette = CoaxPalette.TryGetBuiltin(workersName, out var builtinWorkers)
+            ? builtinWorkers with { ChromeOpacity = chromeOpacity, ChromeBlurPx = chromeBlur }
+            : palette;
+
+        var log = $"主题包：内置 {(builtin.Dark ? "Dark" : "Light")}（{builtin.Id}，纯内存色板，无壁纸）";
+        if (workersPalette.Id == palette.Id)
+        {
+            log += "，工作台跟随侧栏主题";
+            if (!string.IsNullOrWhiteSpace(workersName))
+                log += "（内置路径不加载外部 workersUiTheme 包）";
+        }
+        else
+        {
+            log += $"，工作台内置 {(workersPalette.Dark ? "Dark" : "Light")}（{workersPalette.Id}）";
+        }
+
+        return new ThemeFrame
+        {
+            PackNames = ThemePacks.ToArray(),
+            SelectedPackName = null,
+            Palette = palette,
+            WorkersPalette = workersPalette,
+            Weight = weight,
+            ChromeOpacity = chromeOpacity,
+            ChromeBlur = chromeBlur,
+            WorkersWashBrush = WashGradient(workersPalette.Background),
+            WorkersBgBrush = new SolidColorBrush(workersPalette.Background),
+            Log = log,
+        };
+    }
+
+    private static ThemePack? FindPack(IReadOnlyList<ThemePack> packs, string key) =>
+        packs.FirstOrDefault(p => string.Equals(p.Id, key, StringComparison.OrdinalIgnoreCase))
+        ?? packs.FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>把解析结果灌进这份共享对象；应用级资源（Application.Current）整进程只写一次。</summary>
     private void Adopt(ThemeFrame frame, bool defer, Action<string>? announce)
@@ -324,12 +463,9 @@ public sealed partial class ShellTheme : ObservableObject
             }
             // 工作台子树整体改用工作台主题包：宿主把它挂到工作台面板的 Resources 上。
             frame.WorkersResources ??= BuildWorkersResources(frame.WorkersPalette);
-            if (!ThemePacks.SequenceEqual(frame.PackNames))
-            {
-                ThemePacks.Clear();
-                foreach (var packName in frame.PackNames) ThemePacks.Add(packName);
-            }
+            SyncPackList(frame.PackNames, frame.SelectedPackName);
             WorkersResources = frame.WorkersResources;
+            ThemeId = frame.Palette.Id;
             ThemeTitle = frame.Palette.Title;
             ThemeSubtitle = frame.Palette.SubtitleText;
             WallpaperPath = frame.Palette.ImagePath;

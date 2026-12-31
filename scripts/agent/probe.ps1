@@ -87,6 +87,8 @@ $scenarios = [ordered]@{
     'todo-bound'       = @{ Env = 'COAX_PROBE_TODO_BOUND';          Value = '1'; Autorun = '' }
     # 已完成分区删除入口：造 Done → ⋯ 菜单 → 删一条计数减一 → 全删后整块隐藏。
     'todo'             = @{ Env = 'COAX_PROBE_TODO_DELETE';         Value = '1'; Autorun = '' }
+    # Super 审批矩阵策略（R1–R4）：TODO 文档级写入 0 卡、R3 负向对照、自动轮可行动错误、执行点授权。
+    'permission-policy' = @{ Env = 'COAX_PROBE_PERMISSION_POLICY'; Value = '1'; Autorun = '' }
 }
 
 function Write-SummaryHint {

@@ -48,13 +48,31 @@ public sealed record CoaxPalette(
     Color? ErrColor = null,            // errorForeground
     Color? RunningColor = null,        // charts.blue
     Color? PurpleColor = null,         // charts.purple
-    string? HostSource = null)         // 宿主主题来源（设置面板与主题日志里显示）
+    string? HostSource = null,         // 宿主主题来源（设置面板与主题日志里显示）
+    // 代码高亮 / 行内代码 / 文件引用 / 铃铛 / 下拉箭头：默认取 VSCode Dark+ 取值，
+    // 内置 Light 主题显式覆盖成浅色底上可读的取值。
+    Color? TokKeyword = null,
+    Color? TokString = null,
+    Color? TokComment = null,
+    Color? TokNumber = null,
+    Color? TokSymbol = null,
+    Color? TokType = null,
+    Color? InlineCodeColor = null,
+    Color? FileRefColor = null,
+    Color? BellColor = null,
+    Color? SelectChevronColor = null)
 {
-    /// <summary>无主题包时的默认外观（对齐 ChatACP 内置 vscode-dark 包）。</summary>
-    public static CoaxPalette Fallback { get; } = new(
-        "coax-default",
-        "Coax",
-        "Grok Build 桌面版",
+    /// <summary>内置 Dark 的保留 id（写回 agents.json 的 theme.uiTheme）。</summary>
+    public const string DarkId = "coax-dark";
+
+    /// <summary>内置 Light 的保留 id（写回 agents.json 的 theme.uiTheme）。</summary>
+    public const string LightId = "coax-light";
+
+    /// <summary>内置 Dark：纯内存构造的默认深色主题（沿用原 Fallback 色值）。</summary>
+    public static CoaxPalette BuiltinDark { get; } = new(
+        DarkId,
+        "Coax Dark",
+        "内置 Dark 主题",
         true,
         Color.Parse("#1b1d22"),
         Color.Parse("#212429"),
@@ -69,6 +87,68 @@ public sealed record CoaxPalette(
         null);
 
     /// <summary>
+    /// 内置 Light：纯内存构造的默认浅色主题（对标 ZCode 的 pierre-light 基线）。
+    /// 底 / 面板 / 强调 / 正文 / 次级正文 / 分隔线 / 语义色与代码高亮都按浅色底校准，
+    /// 正文与次级文案对白底均高于 4.5:1。
+    /// </summary>
+    public static CoaxPalette BuiltinLight { get; } = new(
+        LightId,
+        "Coax Light",
+        "内置 Light 主题",
+        false,
+        Color.Parse("#ffffff"),
+        Color.Parse("#f3f3f3"),
+        Color.Parse("#ececec"),
+        Color.Parse("#005fb8"),
+        Color.Parse("#106ebe"),
+        Color.Parse("#005fb8"),
+        Color.Parse("#dbeafe"),
+        Color.Parse("#1f2328"),
+        Color.Parse("#5d6673"),
+        Color.Parse("#d0d7de"),
+        null,
+        SelectionInactive: Color.Parse("#eaeef2"),
+        TextSelection: Color.Parse("#b3d7ff"),
+        OkColor: Color.Parse("#1a7f37"),
+        WarnColor: Color.Parse("#9a6700"),
+        ErrColor: Color.Parse("#cf222e"),
+        RunningColor: Color.Parse("#0969da"),
+        PurpleColor: Color.Parse("#8250df"),
+        TokKeyword: Color.Parse("#0000ff"),
+        TokString: Color.Parse("#a31515"),
+        TokComment: Color.Parse("#008000"),
+        TokNumber: Color.Parse("#098658"),
+        TokSymbol: Color.Parse("#795e26"),
+        TokType: Color.Parse("#267f99"),
+        InlineCodeColor: Color.Parse("#a31515"),
+        FileRefColor: Color.Parse("#0451a5"),
+        BellColor: Color.Parse("#9a6700"),
+        SelectChevronColor: Color.Parse("#6e7781"));
+
+    /// <summary>无主题包时的默认外观（内置 Dark）。</summary>
+    public static CoaxPalette Fallback => BuiltinDark;
+
+    /// <summary>保留 id → 内置色板；不从磁盘读任何包。</summary>
+    public static bool TryGetBuiltin(string? id, out CoaxPalette palette)
+    {
+        if (string.Equals(id?.Trim(), DarkId, StringComparison.OrdinalIgnoreCase))
+        {
+            palette = BuiltinDark;
+            return true;
+        }
+        if (string.Equals(id?.Trim(), LightId, StringComparison.OrdinalIgnoreCase))
+        {
+            palette = BuiltinLight;
+            return true;
+        }
+        palette = null!;
+        return false;
+    }
+
+    /// <summary>是否为内置主题保留 id（coax-dark / coax-light）。</summary>
+    public static bool IsBuiltinId(string? id) => TryGetBuiltin(id, out _);
+
+    /// <summary>
     /// 用 VSCode 宿主主题令牌构造「经典」基线色板：nx `:root`（样式表开头）的取色口径是
     /// <c>--nx-bg = --chatacp-mix-bg（经典态回退到 sideBar.background，再退 editor.background）</c>、
     /// <c>--nx-panel = sideBar.background</c>、<c>--nx-panel-alt = input.background</c>、
@@ -79,7 +159,7 @@ public sealed record CoaxPalette(
     public static CoaxPalette FromHost(HostTheme host) => new(
         "vscode-host",
         host.Name,
-        null,
+        "宿主主题",
         host.Dark,
         host.Background,
         host.Panel,
@@ -137,6 +217,28 @@ public sealed record CoaxPalette(
 
     /// <summary>强调紫：宿主主题的 <c>charts.purple</c>（注册表默认 #b180d7）。</summary>
     public Color PurpleValue => PurpleColor ?? Purple;
+
+    private static readonly Color DarkTokKeyword = Color.Parse("#569cd6");
+    private static readonly Color DarkTokString = Color.Parse("#ce9178");
+    private static readonly Color DarkTokComment = Color.Parse("#6a9955");
+    private static readonly Color DarkTokNumber = Color.Parse("#b5cea8");
+    private static readonly Color DarkTokSymbol = Color.Parse("#dcdcaa");
+    private static readonly Color DarkTokType = Color.Parse("#4ec9b0");
+    private static readonly Color DarkInlineCode = Color.Parse("#cc9962");
+    private static readonly Color DarkFileRef = Color.Parse("#6db0f1");
+    private static readonly Color DarkBell = Color.Parse("#e5c07b");
+    private static readonly Color DarkSelectChevron = Color.FromRgb(0x81, 0x85, 0x8C);
+
+    public Color TokKeywordValue => TokKeyword ?? DarkTokKeyword;
+    public Color TokStringValue => TokString ?? DarkTokString;
+    public Color TokCommentValue => TokComment ?? DarkTokComment;
+    public Color TokNumberValue => TokNumber ?? DarkTokNumber;
+    public Color TokSymbolValue => TokSymbol ?? DarkTokSymbol;
+    public Color TokTypeValue => TokType ?? DarkTokType;
+    public Color InlineCodeValue => InlineCodeColor ?? DarkInlineCode;
+    public Color FileRefValue => FileRefColor ?? DarkFileRef;
+    public Color BellValue => BellColor ?? DarkBell;
+    public Color SelectChevronValue => SelectChevronColor ?? DarkSelectChevron;
 
     public string Title => Name;
 
@@ -264,6 +366,10 @@ public sealed record CoaxPalette(
 
         B("CoaxOk", OkValue);
         B("CoaxErr", ErrValue);
+        // 页面错误态（PagePanels / 顶层四页）：此前引用了这两个键但色板里没有，DynamicResource
+        // 静默失配导致错误条既无底色也不变红。
+        B("CoaxDanger", ErrValue);
+        B("CoaxDanger16", Alpha(ErrValue, 0.16));
         B("CoaxWarn", WarnValue);
         B("CoaxRunning", RunningValue);
         B("CoaxPurple", PurpleValue);
@@ -547,7 +653,7 @@ public sealed record CoaxPalette(
         // ContextDonut 轨道：nx `stroke:var(--vscode-editorWidget-border,#444)` 的等价弱化描边。
         B("CoaxRingTrack", Over(Text, 0.30, bg));
         // nx 的 select-chevron 是内联 SVG，描边写死 #81858C（不取主题变量），这里照抄同一字面值。
-        B("CoaxSelectChevron", Color.FromRgb(0x81, 0x85, 0x8C));
+        B("CoaxSelectChevron", SelectChevronValue);
         // `.send-btn:hover:not(:disabled){background:color-mix(in srgb,accent 84%,#fff)}`。
         B("CoaxSendHover", Mix(Accent, Colors.White, 0.16));
         // `.send-btn.cancel:hover:not(:disabled){background:color-mix(in srgb,err 34%,transparent)}`。
@@ -683,21 +789,21 @@ public sealed record CoaxPalette(
         B("CoaxTermFg", Text);
         B("CoaxTermMuted", Muted);
 
-        // ── 代码高亮（VSCode Dark+ 亮色组；浅色主题下的深色值在深底上不可读）──
-        B("CoaxTokKeyword", Color.Parse("#569cd6"));
-        B("CoaxTokString", Color.Parse("#ce9178"));
-        B("CoaxTokComment", Color.Parse("#6a9955"));
-        B("CoaxTokNumber", Color.Parse("#b5cea8"));
-        B("CoaxTokSymbol", Color.Parse("#dcdcaa"));
-        B("CoaxTokType", Color.Parse("#4ec9b0"));
+        // ── 代码高亮：默认 VSCode Dark+ 组，内置 Light 主题在色板里换成浅底可读值 ──
+        B("CoaxTokKeyword", TokKeywordValue);
+        B("CoaxTokString", TokStringValue);
+        B("CoaxTokComment", TokCommentValue);
+        B("CoaxTokNumber", TokNumberValue);
+        B("CoaxTokSymbol", TokSymbolValue);
+        B("CoaxTokType", TokTypeValue);
         // 行内代码前景：参考端（VS Code 的 textPreformat 语义）是暖色，实测取色 #CC9962，
         // 与正文灰拉开距离；同族偏冷色在深底上读起来仍是"纯色"。
-        B("CoaxInlineCodeFg", Color.Parse("#cc9962"));
+        B("CoaxInlineCodeFg", InlineCodeValue);
         // 文件引用（`path:line` 形态的行内代码）在参考端会变成锚点，取链接蓝 #6DB0F1。
-        B("CoaxFileRefFg", Color.Parse("#6db0f1"));
+        B("CoaxFileRefFg", FileRefValue);
 
         // D3：状态色审计落点 —— 终端铃铛闪光 / 旧面板提示边框共用一支暖黄（不散落字面值）。
-        B("CoaxBell", Color.Parse("#e5c07b"));
+        B("CoaxBell", BellValue);
 
         // ── 滚动条：nx `::-webkit-scrollbar{width:10px}`，thumb fg 22%
         //（2px 透明边把可见宽收成 6）、hover 34%。──
@@ -737,6 +843,19 @@ public sealed record CoaxPalette(
         // `color-mix(chrome-fill var(--chatacp-chrome-opacity-pct),transparent)`（chrome-fill = mix-panel），
         // 原先那条 accent 8% 的纵向渐变随之失效 —— 参考截图里页头是平的，正是这条覆盖的结果。
         B("CoaxHeaderBrush", Alpha(Panel, ChromeOpacity));
+        // 顶层四页（TODO / 自动化 / 通知渠道 / 邮箱）的玻璃表面：全部保持真半透明、不按页面底预混，
+        // 这样壁纸 + 洗色透出的同时 chromeOpacity 直接调节覆盖强度（0 = 只剩模糊壁纸）。
+        // 行态用前景色 / accent 的 alpha 版本，暗色与内置 Light 都能在玻璃上成立。
+        B("CoaxGlassTint", Alpha(Panel, ChromeOpacity));
+        B("CoaxGlassRow", Alpha(Text, 0.035));
+        B("CoaxGlassRowHover", Alpha(Text, 0.07));
+        B("CoaxGlassRowSelected", Alpha(Accent, 0.16));
+        B("CoaxGlassLine", Alpha(Line, 0.55));
+        B("CoaxGlassEdge", Alpha(Text, 0.10));
+        B("CoaxGlassOk", Alpha(OkValue, 0.16));
+        B("CoaxGlassErr", Alpha(ErrValue, 0.16));
+        B("CoaxGlassAccent", Alpha(Accent, 0.16));
+        B("CoaxGlassNeutral", Alpha(Text, 0.08));
         res["CoaxBgBrush"] = new SolidColorBrush(bg);
         // `.changes` 的横向渐变：成功色 8% 自左向右淡出 + `color-mix(panel var(--chatacp-chrome-opacity-pct),
         // transparent)` 的 chrome 底色。底色保持真半透明：玻璃（blur + saturate）由视图里的

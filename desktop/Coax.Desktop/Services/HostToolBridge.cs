@@ -144,6 +144,9 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     public string Url { get; private set; } = "";
 
+    /// <summary>本机 HTTP 监听端口；SSH 模式据此开反向端口转发给远端 TODO 会话。</summary>
+    public int Port => _port;
+
     public string Token { get; private set; } = "";
 
     /// <summary>

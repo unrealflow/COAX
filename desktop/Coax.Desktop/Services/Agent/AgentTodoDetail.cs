@@ -47,7 +47,8 @@ internal static class AgentTodoDetail
     /// 非待验证条目只执行机器检查项。通过则落 Done 并记录验证者 / 依据；不通过退回待处理并累计失败次数。
     /// </summary>
     public static async Task<AgentOutcome> CompleteAsync(TodoStore store, string workspacePath, string id,
-        string? summary, Func<TodoSettings> settings, Action<string>? log, CancellationToken ct = default)
+        string? summary, Func<TodoSettings> settings, Action<string>? log, CancellationToken ct = default,
+        Func<string, string, string, CancellationToken, Task<CoaxCommandResult>>? approveExecution = null)
     {
         if (store.Get(id) is not { } item)
             return AgentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
@@ -64,7 +65,7 @@ internal static class AgentTodoDetail
                 "该 TODO 没有机器检查项，也没有执行会话提交的完成申请：Super 不能只凭自述标完成；" +
                 "先用 todo.edit 补 checksJson，或让执行会话先 todo_complete 提交证据");
 
-        var verifier = new TodoEvidenceVerifier(workspacePath, settings, log);
+        var verifier = new TodoEvidenceVerifier(workspacePath, settings, log, approveExecution);
         var evidence = reviewing ? item.Evidence : [];
         var verification = await verifier.VerifyAsync(item, evidence, ct).ConfigureAwait(false);
         var checks = new JsonArray([.. verification.Checks.Select(check => (JsonNode?)new JsonObject
@@ -74,6 +75,17 @@ internal static class AgentTodoDetail
             ["ok"] = check.Ok,
             ["detail"] = check.Detail,
         })]);
+        if (verification.Permission is { } permissionError)
+        {
+            // R4：执行点授权未通过不是验证失败，不改状态 / 不累计失败数：TODO 停在原状态（Review 仍 Review）。
+            log?.Invoke($"[todo] {item.ShortId} 验证命令未获授权（{permissionError}）：{verification.PermissionMessage}");
+            return new AgentOutcome(new JsonObject
+            {
+                ["id"] = id,
+                ["status"] = (store.Get(id)?.Status ?? item.Status).ToString().ToLowerInvariant(),
+                ["checks"] = checks,
+            }, permissionError, verification.PermissionMessage ?? "验证命令未获授权，未执行");
+        }
         if (!verification.Passed)
         {
             var detail = verification.Failures.Count == 0

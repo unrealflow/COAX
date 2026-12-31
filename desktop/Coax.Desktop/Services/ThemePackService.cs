@@ -14,6 +14,9 @@ public sealed record ThemePack(string Id, string Name, string Directory, string?
 /// 读 <c>theme.json</c> 的颜色令牌与图片；<c>theme.css</c> 按 key 直接读值
 /// （header / composer / sidebar 的 background-color），不做选择器语义与优先级。
 /// </summary>
+/// <summary>主题菜单 / 设置页里的可选主题包项（带当前选中态，供绑定 Classes.selected）。</summary>
+public sealed record ThemePackOption(string Name, bool IsSelected);
+
 public static class ThemePackService
 {
     public static string PacksRoot => Path.Combine(ChatAcpHome, "theme-packs");

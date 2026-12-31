@@ -9,8 +9,8 @@
 
   <!--
     顶层「通知渠道」页：与自动化 / TODO / 邮箱同一套主面板路由与样式（PagePanels.axaml）。
-    形态对标 ZCode 3.10.1「插件」页：内容列宽 896 居中、24px 标题 + 计数、
-    圆角列表容器内的单行渠道条目（36px 图标 + 名称 + 启停胶囊 + 单行 endpoint + 类型 chip + 行尾 ⋯）。
+    视觉对标 ZCode 3.10.1「插件」页：内容列宽 896 居中、24px 标题 + 计数 + 副标题、
+    玻璃内容面里的圆角列表容器（36px 图标 + 名称 + 启停胶囊 + 单行 endpoint + 类型 chip + 行尾 ⋯）。
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
@@ -45,7 +45,8 @@
     </DataTemplate>
   </UserControl.Resources>
 
-  <Grid RowDefinitions="42,*" Background="{DynamicResource CoaxBg}">
+  <Grid RowDefinitions="42,*">
+    <ctl:PageBackdrop Grid.RowSpan="2" />
     <!-- 窗口标题条：与 TODO / 自动化 / 邮箱页同一几何。 -->
     <Border Grid.Row="0" Height="42" Background="Transparent"
             ctl:WindowDragRegion.IsEnabled="True">
@@ -57,16 +58,19 @@
     <!-- 内容列：最大 896 居中，窄窗左右 16、宽窗 32。 -->
     <ctl:PageColumn Grid.Row="1">
       <Grid RowDefinitions="Auto,*">
-        <!-- ── 页头：标题 + 计数，右侧只剩刷新 / 关闭 / 新建 ── -->
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,12,0,24">
-          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+        <!-- ── 页头：标题 + 计数 + 副标题，右侧只剩刷新 / 关闭 / 新建 ── -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,8,0,16">
+          <StackPanel Grid.Column="0" Spacing="10" VerticalAlignment="Center"
                       ToolTip.Tip="Config: ~/.chatacp/coax-channels.jsonc · Reference channels by name in automation tasks">
-            <TextBlock Classes="pageTitle" Text="Channels" />
-            <Border Classes="pageCount">
-              <TextBlock Classes="meta" Text="{Binding CountText}" />
-            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Classes="pageTitle" Text="Channels" />
+              <Border Classes="pageCount">
+                <TextBlock Classes="meta" Text="{Binding CountText}" />
+              </Border>
+            </StackPanel>
+            <TextBlock Classes="pageSub" Text="Notification targets used by automation tasks" />
           </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
             <Button Classes="iconBtn" Command="{Binding RefreshCommand}"
                     ToolTip.Tip="Reload channels" AutomationProperties.Name="Reload channels">
               <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconRefreshCw}" />
@@ -84,101 +88,116 @@
           </StackPanel>
         </Grid>
 
-        <!-- ── 渠道列表 ── -->
-        <DockPanel Grid.Row="1">
-          <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
-          <ctl:InlineConfirmBar DockPanel.Dock="Top"
-                                IsVisible="{Binding HasPendingDeleteChannel}"
-                                Message="{Binding PendingDeleteChannelText}"
-                                ConfirmCommand="{Binding ConfirmDeleteCommand}"
-                                CancelCommand="{Binding CancelDeleteCommand}" />
-          <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,0"
-                     TextWrapping="Wrap" IsVisible="{Binding ShowStatusNote}" />
+        <!-- ── 玻璃内容面：渠道列表 ── -->
+        <Panel Grid.Row="1" Margin="0,0,0,16">
+          <ctl:BackdropGlass Classes="glassLayer"
+                             LayerName="PageWallpaperLayer"
+                             Image="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaper}"
+                             MasterBrush="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaperBrush}"
+                             BaseBrush="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersBgBrush}"
+                             ArtOpacity="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaperOpacity}"
+                             BlurRadius="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ChromeBlur}" />
+          <Border Classes="glassTint" />
+          <Border Classes="glassBody">
+            <DockPanel>
+              <!-- X-06：行内确认条；点删除先挂起，确认后才写盘。 -->
+              <ctl:InlineConfirmBar DockPanel.Dock="Top"
+                                    IsVisible="{Binding HasPendingDeleteChannel}"
+                                    Message="{Binding PendingDeleteChannelText}"
+                                    ConfirmCommand="{Binding ConfirmDeleteCommand}"
+                                    CancelCommand="{Binding CancelDeleteCommand}" />
+              <TextBlock DockPanel.Dock="Bottom" Classes="meta" Text="{Binding StatusText}" Margin="2,8,0,0"
+                         TextWrapping="Wrap" IsVisible="{Binding ShowStatusNote}" />
 
-          <Panel>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Padding="0,0,8,0">
-              <Border Classes="listGroup" Margin="0,0,0,40">
-                <ItemsControl ItemsSource="{Binding Channels}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:NotificationChannelRow">
-                      <StackPanel>
-                        <Border Classes="listRow"
-                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel:{0}'}">
-                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                            <Border Grid.Column="0" Classes="rowIcon">
-                              <ctl:CoaxIcon Width="15" Height="15" HorizontalAlignment="Center"
-                                            VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
-                                            Data="{StaticResource IconBell}" />
-                            </Border>
-                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                              <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
-                                <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" MaxWidth="220" />
-                                <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
-                                        Content="{Binding EnabledText}"
-                                        AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
-                                        ToolTip.Tip="Click to enable or disable"
-                                        Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
-                                        CommandParameter="{Binding}" />
-                              </Grid>
-                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                <TextBlock Grid.Column="0" Classes="itemDesc" Text="{Binding Endpoint}" MaxLines="1" />
-                                <Border Grid.Column="1" Classes="statusChip">
-                                  <TextBlock Classes="meta" Text="{Binding Kind}" />
+              <Panel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Classes="glassScroll">
+                  <Border Classes="listGroup" Margin="0,0,0,40">
+                    <ItemsControl ItemsSource="{Binding Channels}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:NotificationChannelRow">
+                          <StackPanel>
+                            <Border Classes="listRow"
+                                    AutomationProperties.AutomationId="{Binding Name, StringFormat='channel:{0}'}">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                                <Border Grid.Column="0" Classes="rowIcon">
+                                  <ctl:CoaxIcon Width="15" Height="15" HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" Foreground="{DynamicResource CoaxMuted}"
+                                                Data="{StaticResource IconBell}" />
                                 </Border>
-                              </Grid>
-                              <TextBlock Classes="meta" Text="{Binding TestText}" IsVisible="{Binding HasTestText}"
-                                         MaxLines="1" />
-                            </StackPanel>
-                            <Button Grid.Column="2" Classes="rowIconBtn" VerticalAlignment="Center"
-                                    ToolTip.Tip="Channel actions" AutomationProperties.Name="Channel actions">
-                              <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
-                              <Button.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                  <MenuItem Header="Send test card" IsEnabled="{Binding !IsTesting}"
-                                            AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
-                                            Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <MenuItem Header="Edit"
-                                            AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
-                                            Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
-                                            CommandParameter="{Binding}" />
-                                  <MenuItem Header="{Binding ToggleText}"
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                  <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="6">
+                                    <TextBlock Grid.Column="0" Classes="itemTitle" Text="{Binding Name}" MaxWidth="220" />
+                                    <Button Grid.Column="1" Classes="statusPill" Classes.on="{Binding Enabled}"
+                                            Content="{Binding EnabledText}"
+                                            AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-toggle:{0}'}"
+                                            ToolTip.Tip="Click to enable or disable"
                                             Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
                                             CommandParameter="{Binding}" />
-                                  <Separator />
-                                  <MenuItem Header="Delete channel"
-                                            Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
-                                            CommandParameter="{Binding}" />
-                                </MenuFlyout>
-                              </Button.Flyout>
-                            </Button>
-                          </Grid>
-                        </Border>
-                        <!-- 点 Edit 在条目下方展开编辑器（同一时刻只展开一条）。 -->
-                        <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext)}"
-                                             IsExpanded="{Binding IsEditing}"
-                                             DeferredTemplate="{StaticResource ChannelInlineEditor}" />
-                      </StackPanel>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-              </Border>
-            </ScrollViewer>
+                                  </Grid>
+                                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0" Classes="itemDesc" Text="{Binding Endpoint}" MaxLines="1" />
+                                    <Border Grid.Column="1" Classes="statusChip">
+                                      <TextBlock Classes="statusChipText" Text="{Binding Kind}" />
+                                    </Border>
+                                  </Grid>
+                                  <TextBlock Classes="meta" Text="{Binding TestText}" IsVisible="{Binding HasTestText}"
+                                             MaxLines="1" />
+                                </StackPanel>
+                                <Button Grid.Column="2" Classes="rowIconBtn" VerticalAlignment="Center"
+                                        ToolTip.Tip="Channel actions" AutomationProperties.Name="Channel actions">
+                                  <ctl:CoaxIcon Width="14" Height="14" Data="{StaticResource IconEllipsis}" />
+                                  <Button.Flyout>
+                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                      <MenuItem Header="Send test card" IsEnabled="{Binding !IsTesting}"
+                                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-test:{0}'}"
+                                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).TestCommand}"
+                                                CommandParameter="{Binding}" />
+                                      <MenuItem Header="Edit"
+                                                AutomationProperties.AutomationId="{Binding Name, StringFormat='channel-edit:{0}'}"
+                                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).EditCommand}"
+                                                CommandParameter="{Binding}" />
+                                      <MenuItem Header="{Binding ToggleText}"
+                                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).ToggleCommand}"
+                                                CommandParameter="{Binding}" />
+                                      <Separator />
+                                      <MenuItem Header="Delete channel"
+                                                Command="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext).RequestDeleteCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </MenuFlyout>
+                                  </Button.Flyout>
+                                </Button>
+                              </Grid>
+                            </Border>
+                            <!-- 点 Edit 在条目下方展开编辑器（同一时刻只展开一条）。 -->
+                            <ctl:CollapsiblePanel ContentContext="{Binding $parent[UserControl].((vm:NotificationChannelsPageViewModel)DataContext)}"
+                                                 IsExpanded="{Binding IsEditing}"
+                                                 DeferredTemplate="{StaticResource ChannelInlineEditor}" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Border>
+                </ScrollViewer>
 
-            <!-- 空态：低对比圆角框 + 单行说明 + 一个动作。 -->
-            <Border Classes="emptyBox" IsVisible="{Binding IsEmpty}"
-                    VerticalAlignment="Top" Margin="0,8,0,0">
-              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
-                <TextBlock Text="No channels yet" FontSize="{DynamicResource CoaxFsChat}" FontWeight="SemiBold"
-                           Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-                <TextBlock Classes="pageSub" HorizontalAlignment="Center"
-                           Text="Add a Feishu channel, then send a test card to confirm delivery." />
-                <Button Classes="tool primary" Content="New Channel" HorizontalAlignment="Center"
-                        Command="{Binding NewChannelCommand}" Margin="0,4,0,0" />
-              </StackPanel>
-            </Border>
-          </Panel>
-        </DockPanel>
+                <!-- 空态：玻璃上的低对比圆角框 + 图标 + 标题 + 单行说明 + 一个动作。 -->
+                <Border Classes="emptyBox" IsVisible="{Binding IsEmpty}"
+                        VerticalAlignment="Top" Margin="0,4,0,0">
+                  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                    <Border Classes="emptyIcon">
+                      <ctl:CoaxIcon Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Foreground="{DynamicResource CoaxMuted}" Data="{StaticResource IconBell}" />
+                    </Border>
+                    <TextBlock Classes="emptyTitle" Text="No channels yet" />
+                    <TextBlock Classes="emptyHint"
+                               Text="Add a Feishu channel, then send a test card to confirm delivery." />
+                    <Button Classes="tool primary" Content="New Channel" HorizontalAlignment="Center"
+                            Command="{Binding NewChannelCommand}" Margin="0,4,0,0" />
+                  </StackPanel>
+                </Border>
+              </Panel>
+            </DockPanel>
+          </Border>
+        </Panel>
       </Grid>
     </ctl:PageColumn>
   </Grid>

@@ -31,7 +31,7 @@ public sealed record CoaxCommandDescriptor(
 /// <param name="Destructive">登记表标记的破坏性（卡片单独标出）。</param>
 /// <param name="ArgsSummary"><see cref="CoaxCommandRegistry.Summarize"/> 的脱敏摘要，单值截断 120 字符。</param>
 public sealed record CommandApprovalRequest(string Name, string Description, string Reason, bool Destructive,
-    string ArgsSummary);
+    string ArgsSummary, string? OnApprove = null);
 
 /// <summary>用户在审批卡上的裁决，以及等待通道的终止方式。</summary>
 public enum CommandApprovalDecision
@@ -62,7 +62,8 @@ public sealed record CoaxCommandResult(bool Ok, JsonNode? Data, string? Error, s
         new(false, null, error, null, message);
 
     /// <summary>权限门禁结果：<c>permission</c> 区分 REQUIRED(_AUTO) / DENIED / TIMEOUT / CANCELLED。</summary>
-    public static CoaxCommandResult PermissionGate(string permission) => new(false, null, null, permission);
+    public static CoaxCommandResult PermissionGate(string permission, string? message = null) =>
+        new(false, null, null, permission, message);
 
     public JsonObject ToJson()
     {
@@ -105,6 +106,15 @@ public sealed class CoaxCommandRegistry
     /// <summary>等待用户在卡上决策的上限（到点不执行并返回 <c>PERMISSION_TIMEOUT</c>）。</summary>
     public TimeSpan ApprovalTimeout { get; set; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>当前 handler 是否运行在自动继续轮（R4 执行点门禁读它）。</summary>
+    private volatile bool _handlerAutoContinue;
+
+    /// <summary>自动轮 / 执行点门禁需要让会话流可见的可读提示（由窗口接到 Super 行集合）。</summary>
+    public Action<string>? StreamNotice { get; set; }
+
+    /// <summary>当前 handler 是否运行在自动继续轮。</summary>
+    public bool IsAutoContinueHandler => _handlerAutoContinue;
+
     /// <summary>登记一条命令；重名直接拒绝（防止两处实现漂移）。</summary>
     /// <param name="approvalPredicate">可选的运行时审批谓词（在 UI 线程求值）：返回 true 表示本次参数需要用户授权。</param>
     public void Register(CoaxCommandDescriptor descriptor, Func<JsonObject, CancellationToken, Task<CoaxCommandResult>> handler,
@@ -117,6 +127,9 @@ public sealed class CoaxCommandRegistry
     }
 
     public bool Contains(string name) => _entries.ContainsKey(name);
+
+    public bool HasApprovalPredicate(string name) =>
+        _entries.TryGetValue(name, out var entry) && entry.ApprovalPredicate is not null;
 
     public IReadOnlyList<CoaxCommandDescriptor> Describe(string? domain = null)
     {
@@ -149,10 +162,8 @@ public sealed class CoaxCommandRegistry
 
         var payload = args?.DeepClone() as JsonObject ?? new JsonObject();
 
-        // 门禁：RequiresApproval 或 Destructive 任一为真即需审批；自动化命令类参数走运行时谓词。
-        var approvalReason = entry.Descriptor.RequiresApproval ? "requires_approval"
-            : entry.Descriptor.Destructive ? "destructive"
-            : null;
+        // 门禁：入口卡只给立即生效的高风险动作（R3 / R4 立即执行）；自动化命令类参数走运行时谓词。
+        var approvalReason = CommandApprovalPolicy.EntryReason(entry.Descriptor);
         if (approvalReason is null && entry.ApprovalPredicate is not null && !approved)
         {
             var predicate = entry.ApprovalPredicate;
@@ -176,20 +187,24 @@ public sealed class CoaxCommandRegistry
             var summary = Summarize(args);
             if (autoContinue)
             {
-                // 自动轮不能自己批准自己：不弹卡、不询问，直接给专用错误码。
+                // 自动轮不能自己批准自己：不弹卡、不询问，给专用错误码 + 可读消息与会话流提示。
                 Audit(entry.Descriptor.Name, summary,
                     $"ok=False denied=true decision=auto reason={approvalReason} approved=False auto=True");
-                return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED_AUTO");
+                var message = $"Auto-continue turn cannot approve {entry.Descriptor.Name}; it was not executed. " +
+                              "Ask the user to run it interactively.";
+                NotifyStream(message);
+                return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED_AUTO", message);
             }
             if (!requestApproval || ApprovalHandler is not { } ask)
             {
                 Audit(entry.Descriptor.Name, summary,
                     $"ok=False denied=true decision=denied reason={approvalReason} approved=False auto=False");
-                return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED");
+                return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED",
+                    entry.Descriptor.Name + " requires approval and was not executed.");
             }
 
             var request = new CommandApprovalRequest(entry.Descriptor.Name, entry.Descriptor.Description,
-                approvalReason, entry.Descriptor.Destructive, summary);
+                approvalReason, entry.Descriptor.Destructive, summary, entry.Descriptor.Description);
             var decision = await AskAsync(ask, request, ct).ConfigureAwait(false);
             if (decision != CommandApprovalDecision.Approved)
             {
@@ -211,6 +226,7 @@ public sealed class CoaxCommandRegistry
 
         var clock = Stopwatch.StartNew();
         CoaxCommandResult result;
+        _handlerAutoContinue = autoContinue;
         try
         {
             result = await _ui.InvokeAsync(() => entry.Handler(payload, ct)).ConfigureAwait(false);
@@ -219,10 +235,67 @@ public sealed class CoaxCommandRegistry
         {
             result = CoaxCommandResult.Failure("EXEC_FAILED: " + ex.Message);
         }
+        finally
+        {
+            _handlerAutoContinue = false;
+        }
         Audit(entry.Descriptor.Name, Summarize(args),
             $"ok={result.Ok} approved={approved} auto={autoContinue} " +
-            (approvedByUser ? "decision=approved " : "") + $"ms={clock.ElapsedMilliseconds}");
+            (approvedByUser ? "decision=approved " : "") +
+            (approvalReason is null ? "" : $"reason={approvalReason} ") +
+            $"ms={clock.ElapsedMilliseconds}");
         return result;
+    }
+
+    /// <summary>
+    /// R4 执行点授权：延后执行的代码（TODO 验证命令等）在真正运行前走同一张卡、同一套超时 / 取消 /
+    /// 自动轮语义与审计（reason=execution_gate），而不是在写入配置的时刻卡。
+    /// </summary>
+    public async Task<CoaxCommandResult> RequestExecutionApprovalAsync(string name, string description,
+        string argsSummary, CancellationToken ct = default)
+    {
+        var summary = string.IsNullOrEmpty(argsSummary) ? "{}" : argsSummary;
+        const string reason = CommandApprovalPolicy.ExecutionReason;
+        if (_handlerAutoContinue)
+        {
+            Audit(name, summary,
+                $"ok=False denied=true decision=auto reason={reason} approved=False auto=True");
+            var message = $"Auto-continue turn cannot approve deferred execution ({description}); it was not executed. " +
+                          "Ask the user to run it interactively.";
+            NotifyStream(message);
+            return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED_AUTO", message);
+        }
+        if (ApprovalHandler is not { } ask)
+        {
+            Audit(name, summary,
+                $"ok=False denied=true decision=denied reason={reason} approved=False auto=False");
+            return CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED",
+                "Deferred execution requires approval and no approval surface is available.");
+        }
+        var request = new CommandApprovalRequest(name, description, reason, false, summary, description);
+        var decision = await AskAsync(ask, request, ct).ConfigureAwait(false);
+        if (decision != CommandApprovalDecision.Approved)
+        {
+            var code = decision switch
+            {
+                CommandApprovalDecision.Timeout => "PERMISSION_TIMEOUT",
+                CommandApprovalDecision.Cancelled => "PERMISSION_CANCELLED",
+                _ => "PERMISSION_DENIED",
+            };
+            var terminal = code["PERMISSION_".Length..].ToLowerInvariant();
+            Audit(name, summary,
+                $"ok=False denied=true decision={terminal} reason={reason} approved=False auto=False");
+            return CoaxCommandResult.PermissionGate(code, "Deferred execution was not approved; nothing was run.");
+        }
+        Audit(name, summary, $"ok=True approved=True decision=approved reason={reason} ms=0");
+        return CoaxCommandResult.Success();
+    }
+
+    /// <summary>把门禁提示送进会话流（可选）；实现异常不影响门禁结论。</summary>
+    private void NotifyStream(string message)
+    {
+        try { StreamNotice?.Invoke(message); }
+        catch (Exception) { /* 提示失败不改变门禁 */ }
     }
 
     /// <summary>
@@ -525,7 +598,7 @@ public sealed class CoaxCommandRegistry
                 var order = args["order"] is JsonValue o && o.TryGetValue<int>(out var orderNumber) ? orderNumber : (int?)null;
                 return ToResult(await AgentTools.CreateTodoCoreAsync(host, workspace, title, body, acceptance,
                     checksJson, order, ct).ConfigureAwait(false));
-            }, args => ChecksJsonNeedsApproval(Text(args, "checksJson")));
+            });
 
         registry.Register(
             new CoaxCommandDescriptor("automation.list", "只读列出自动作业（不返回 prompt/task/script 正文）", "automation",
@@ -784,7 +857,7 @@ public sealed class CoaxCommandRegistry
                     new("appId", "string", false, "OpenAPI appId"),
                     new("appSecret", "string", false, "OpenAPI appSecret"),
                     new("enabled", "bool", false, "启用状态"),
-                ], RequiresApproval: true, Destructive: false),
+                ], RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.NotificationChannelUpsert(
                 Text(args, "name")!, Text(args, "domain"), Text(args, "webhook"), Text(args, "signSecret"),
                 Text(args, "chatId"), Text(args, "appId"), Text(args, "appSecret"), Bool(args, "enabled")))));
@@ -817,7 +890,7 @@ public sealed class CoaxCommandRegistry
                     new("name", "string", true, "脚本名（Stem）"),
                     new("workspace", "string", false, "工作区（默认当前）"),
                     new("input", "string", false, "输入正文"),
-                ], RequiresApproval: false, Destructive: false),
+                ], RequiresApproval: true, Destructive: false),
             async (args, _) => ToResult(await host.WorkflowRunAsync(
                 Text(args, "workspace"), Text(args, "name")!, Text(args, "input")).ConfigureAwait(false)));
 
@@ -920,8 +993,7 @@ public sealed class CoaxCommandRegistry
                     new("summary", "string", false, "完成说明（写入事件与摘要）"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, ct) => ToResult(await host.TodoCompleteAsync(
-                Text(args, "workspace")!, Text(args, "id")!, Text(args, "summary"), ct).ConfigureAwait(false)),
-            args => TodoCompleteNeedsApproval(host, args));
+                Text(args, "workspace")!, Text(args, "id")!, Text(args, "summary"), ct).ConfigureAwait(false)));
 
         registry.Register(
             new CoaxCommandDescriptor("todo.edit", "编辑 TODO（省略字段保持原值）", "todo",
@@ -936,8 +1008,7 @@ public sealed class CoaxCommandRegistry
                 ], RequiresApproval: false, Destructive: false),
             (args, _) => Task.FromResult(ToResult(host.TodoEdit(
                 Text(args, "workspace")!, Text(args, "id")!, Text(args, "title"), Text(args, "body"),
-                Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))),
-            args => ChecksJsonNeedsApproval(Text(args, "checksJson")));
+                Text(args, "acceptance"), Text(args, "checksJson"), Int(args, "order")))));
 
         registry.Register(
             new CoaxCommandDescriptor("todo.delete", "删除 TODO（任意状态，含已完成 / 待做 / 阻塞）", "todo",
@@ -1088,34 +1159,7 @@ public sealed class CoaxCommandRegistry
         !string.IsNullOrWhiteSpace(Text(args, "precheck")) ||
         !string.IsNullOrWhiteSpace(Text(args, "task"));
 
-    /// <summary>todo.create / edit 的 checksJson 含命令类检查项（kind=command）时需要用户授权。</summary>
-    private static bool ChecksJsonNeedsApproval(string? checksJson)
-    {
-        if (string.IsNullOrWhiteSpace(checksJson)) return false;
-        return AgentChecks.TryParse(checksJson, out var checks, out _) &&
-               checks.Any(check => check.Kind == TodoCheckKind.Command);
-    }
 
-    /// <summary>
-    /// todo.complete 命中命令类检查项的条目时需要用户授权（宿主会执行这些命令）。
-    /// 查不到条目 / 返回形状异常时 fail-closed；与 <c>TodoStore.CheckFromJson</c> 一致，非 <c>fileContains</c> 即按命令类处理。
-    /// </summary>
-    private static bool TodoCompleteNeedsApproval(IAgentCommandHost host, JsonObject args)
-    {
-        var workspace = Text(args, "workspace");
-        var id = Text(args, "id");
-        if (string.IsNullOrWhiteSpace(workspace) || string.IsNullOrWhiteSpace(id)) return true;
-        var outcome = host.TodoGet(workspace, id);
-        if (outcome.Error is not null || outcome.Data is not JsonObject data) return true;
-        if (data["checks"] is not JsonArray checks) return true;
-        foreach (var node in checks)
-        {
-            if (node is not JsonObject check) return true;
-            if (!string.Equals(Text(check, "kind"), "fileContains", StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
 
     /// <summary>automation.create 携带命令类字段，或 action=jobToggle 目标作业是命令类时需授权。</summary>
     private static bool AutomationCreateNeedsApproval(IAgentToolHost host, JsonObject args)
@@ -1127,8 +1171,8 @@ public sealed class CoaxCommandRegistry
         if (string.IsNullOrWhiteSpace(targetId)) return false;
         var target = host.AgentListAutomations()
             .FirstOrDefault(job => string.Equals(job.Id, targetId, StringComparison.Ordinal));
-        // 查不到目标作业按需授权处理（fail-closed）：handler 本就拒绝无效目标，这里不静默放行。
-        return target is null || CronJobNeedsApproval(target);
+        // 目标作业不在时 handler 自己会返回错误，不把查询失败升级成审批卡（R5）。
+        return target is not null && CronJobNeedsApproval(target);
     }
 
     /// <summary>automation.edit 写入命令类字段，或目标作业本身是命令类（改 enabled / target / cron 等）时需授权。</summary>
@@ -1139,10 +1183,10 @@ public sealed class CoaxCommandRegistry
     private static bool AutomationJobNeedsApproval(IAgentCommandHost host, JsonObject args)
     {
         var id = Text(args, "id");
-        if (string.IsNullOrWhiteSpace(id)) return true;
+        if (string.IsNullOrWhiteSpace(id)) return false;
         var outcome = host.AutomationGet(id, Text(args, "workspace"));
-        // 查不到作业时 fail-closed（返回 true），避免两处查找语义分叉时静默开门。
-        if (outcome.Error is not null || outcome.Data is not JsonObject data) return true;
+        // 目标作业不在时 handler 会返回 AUTOMATION_NOT_FOUND，不把查询失败升级成审批卡（R5）。
+        if (outcome.Error is not null || outcome.Data is not JsonObject data) return false;
         return NonEmptyString(data["script"]) || NonEmptyString(data["precheck"]) || NonEmptyString(data["task"]);
     }
 
@@ -1178,10 +1222,15 @@ public sealed class CoaxCommandRegistry
     }
 
     /// <summary>工具面与注册表共用同一套核心：结构化结果只换外壳，不复制逻辑。失败时保留明细 data 与可读原因。</summary>
-    private static CoaxCommandResult ToResult(AgentOutcome outcome) =>
-        outcome.Error is null
+    private static CoaxCommandResult ToResult(AgentOutcome outcome)
+    {
+        if (outcome.Error is "PERMISSION_REQUIRED" or "PERMISSION_REQUIRED_AUTO" or "PERMISSION_DENIED"
+            or "PERMISSION_TIMEOUT" or "PERMISSION_CANCELLED")
+            return CoaxCommandResult.PermissionGate(outcome.Error, outcome.Message);
+        return outcome.Error is null
             ? CoaxCommandResult.Success(outcome.Data)
             : outcome.Data is null
                 ? CoaxCommandResult.Failure(outcome.Error, outcome.Message)
                 : new CoaxCommandResult(false, outcome.Data, outcome.Error, null, outcome.Message);
+    }
 }

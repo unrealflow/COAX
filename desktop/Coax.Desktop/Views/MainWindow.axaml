@@ -3418,12 +3418,36 @@
                       <StackPanel Spacing="{StaticResource CoaxSpaceXs}">
                         <TextBlock Classes="fieldDesc" Text="Click to apply and write back to agents.json"
                                    ToolTip.Tip="Config key: theme.uiTheme" />
-                        <ItemsControl ItemsSource="{Binding ThemePacks}">
+                        <TextBlock Classes="fieldDesc" Text="Built-in" Margin="0,2,0,0" />
+                        <Button Classes="rowBtn" Classes.selected="{Binding IsBuiltinDarkSelected}"
+                                Command="{Binding PickThemeCommand}" CommandParameter="coax-dark">
+                          <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0" Text="Dark" VerticalAlignment="Center" />
+                            <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                                          IsVisible="{Binding IsBuiltinDarkSelected}" />
+                          </Grid>
+                        </Button>
+                        <Button Classes="rowBtn" Classes.selected="{Binding IsBuiltinLightSelected}"
+                                Command="{Binding PickThemeCommand}" CommandParameter="coax-light">
+                          <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0" Text="Light" VerticalAlignment="Center" />
+                            <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                                          IsVisible="{Binding IsBuiltinLightSelected}" />
+                          </Grid>
+                        </Button>
+                        <TextBlock Classes="fieldDesc" Text="Theme packs" Margin="0,4,0,0" />
+                        <ItemsControl ItemsSource="{Binding ThemePackOptions}">
                           <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="system:String">
-                              <Button Classes="rowBtn" Content="{Binding}"
+                            <DataTemplate x:DataType="svc:ThemePackOption">
+                              <Button Classes="rowBtn" Classes.selected="{Binding IsSelected}"
                                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
-                                      CommandParameter="{Binding}" />
+                                      CommandParameter="{Binding Name}">
+                                <Grid ColumnDefinitions="*,Auto">
+                                  <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" />
+                                  <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                                                IsVisible="{Binding IsSelected}" />
+                                </Grid>
+                              </Button>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -3976,17 +4000,44 @@
             IsVisible="{Binding ThemeMenuOpen}" ZIndex="22">
       <ScrollViewer VerticalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True">
         <StackPanel>
-          <ItemsControl ItemsSource="{Binding ThemePacks}">
+          <!-- 内置默认主题（Light/Dark）：纯内存色板，点击即应用并写回保留 id，不枚举 theme-packs。 -->
+          <TextBlock Classes="fieldDesc" Text="Built-in" Margin="10,2,10,2" />
+          <Button Classes="menuItem" Classes.selected="{Binding IsBuiltinDarkSelected}"
+                  Command="{Binding PickThemeCommand}" CommandParameter="coax-dark">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Column="0" Text="Dark" VerticalAlignment="Center" />
+              <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                            IsVisible="{Binding IsBuiltinDarkSelected}" />
+            </Grid>
+          </Button>
+          <Button Classes="menuItem" Classes.selected="{Binding IsBuiltinLightSelected}"
+                  Command="{Binding PickThemeCommand}" CommandParameter="coax-light">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Column="0" Text="Light" VerticalAlignment="Center" />
+              <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                            IsVisible="{Binding IsBuiltinLightSelected}" />
+            </Grid>
+          </Button>
+          <Border Classes="chMenuSep" />
+          <TextBlock Classes="fieldDesc" Text="Theme packs" Margin="10,2,10,2" />
+          <ItemsControl ItemsSource="{Binding ThemePackOptions}">
             <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="system:String">
-                <Button Classes="menuItem" Content="{Binding}"
+              <DataTemplate x:DataType="svc:ThemePackOption">
+                <Button Classes="menuItem" Classes.selected="{Binding IsSelected}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).PickThemeCommand}"
-                        CommandParameter="{Binding}" />
+                        CommandParameter="{Binding Name}">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" />
+                    <ctl:CoaxIcon Grid.Column="1" Width="12" Height="12" Data="{StaticResource IconCheck}"
+                                  IsVisible="{Binding IsSelected}" />
+                  </Grid>
+                </Button>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <!-- 导入：zip 走文件选择器，未打包的目录走目录选择器；导入后立即应用。 -->
-          <StackPanel Margin="0,4,0,0" Spacing="{StaticResource CoaxSpace2xs}">
+          <Border Classes="chMenuSep" />
+          <StackPanel Margin="0,2,0,0" Spacing="{StaticResource CoaxSpace2xs}">
             <Button Classes="menuItem" Content="Import theme pack (.zip)…"
                     Command="{Binding ImportThemePackCommand}" />
             <Button Classes="menuItem" Content="Import theme pack folder…"

@@ -120,9 +120,27 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         RegisterSuperRuntime(runtime);
 
         _superStore ??= new AgentStore();
-        _superRegistry = new CoaxCommandRegistry(_ui, line => AddLog(line, "agent"));
+        _superRegistry = new CoaxCommandRegistry(_ui, line =>
+        {
+#if COAX_PROBE
+            ProbeAuditSink?.Invoke(line);
+#endif
+            AddLog(line, "agent");
+        });
         // 需授权命令弹卡等用户裁决（卡片落在 Agent 会话流，设计 2026-12-29 §3）。
         _superRegistry.ApprovalHandler = RequestCommandApprovalAsync;
+        // 自动轮 / 执行点门禁的可读提示直接落进 Super 会话流（R4：不允许静默死路）。
+        Action<string>? notice = null;
+        notice = message =>
+        {
+            if (!_ui.CheckAccess())
+            {
+                _ui.Post(() => notice!(message));
+                return;
+            }
+            if (_superRuntime is { } runtime) runtime.Rows.Add(new SystemRow(message));
+        };
+        _superRegistry.StreamNotice = notice;
         _superTools = new AgentTools(this, _superRegistry);
         // 能力通道先起来：会话循环在子进程里跑，工具经这里按 tools/list 声明调用。
         _superCapability = AgentCapabilityServer.Start(_superRegistry, _superTools,

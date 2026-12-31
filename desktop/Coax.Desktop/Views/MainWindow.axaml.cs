@@ -458,6 +458,12 @@ public partial class MainWindow : Window
     // 切工作区不该为了同一份主题再复制一次字典。
     private IResourceDictionary? _appliedWorkersSource;
 
+    // 顶层四页与右栏共用同一份工作区主题（workersUiTheme）：背景、玻璃基色与 Coax* 令牌都从它解析。
+    private static readonly string[] WorkersHostNames =
+    [
+        "TodoPageHost", "AutomationPageHost", "NotificationChannelsPageHost", "MailPageHost",
+    ];
+
     private void ApplyWorkersResources(MainWindowViewModel vm)
     {
         var clock = Stopwatch.StartNew();
@@ -468,10 +474,25 @@ public partial class MainWindow : Window
                 StartTrace.Mark($"workers.res.skip {clock.Elapsed.TotalMilliseconds:0.00}");
                 return;
             }
+            // ResourceDictionary 每个实例只能挂一个宿主：右栏与四页宿主各克隆一份（主题帧按 key 复用，
+            // 换主题才克隆，切工作区不走这里）。
+            var applied = false;
             if (this.FindControl<Border>("DetailsFrame") is { } frame)
             {
                 frame.Resources = (IResourceDictionary)CloneResources(res);
-                _appliedWorkersSource = res;
+                applied = true;
+            }
+            foreach (var name in WorkersHostNames)
+            {
+                if (this.FindControl<ContentControl>(name) is { } host)
+                {
+                    host.Resources = (IResourceDictionary)CloneResources(res);
+                    applied = true;
+                }
+            }
+            _appliedWorkersSource = res;
+            if (applied)
+            {
                 StartTrace.Mark($"workers.res.clone {clock.Elapsed.TotalMilliseconds:0.00}");
                 return;
             }

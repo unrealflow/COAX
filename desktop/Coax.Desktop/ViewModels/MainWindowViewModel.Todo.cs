@@ -53,8 +53,16 @@ public sealed class TodoWorkspaceHost : ITodoAutopilotHost
         var bridge = _state.Runtime?.Bridge;
         if (bridge is not { Running: true } || string.IsNullOrEmpty(bridge.Url) || bridge.TodoToken.Length == 0)
             return null;
-        return new TodoBridgeCredential(bridge.Url, bridge.TodoToken);
+        // SSH 模式：远端会话访问不到本机 127.0.0.1，改用 ssh -R 反向转发后的远端可达地址。
+        var url = Coax.Acp.Remote.SshRemote.IsActive
+            ? _state.Runtime?.EnsureRemoteBridgeUrl()
+            : bridge.Url;
+        if (string.IsNullOrEmpty(url)) return null;
+        return new TodoBridgeCredential(url!, bridge.TodoToken);
     }
+
+    public Task<CoaxCommandResult> ApproveExecutionAsync(string action, string description, string argsSummary,
+        CancellationToken ct) => _owner.OwnerApproveTodoExecutionAsync(action, description, argsSummary, ct);
 
     public void Notify(TodoNotification notification) => _owner.OwnerNotifyTodo(_state, notification);
 
@@ -183,6 +191,20 @@ public sealed partial class MainWindowViewModel
 
     internal void OwnerLog(string message, string category) => AddLog(message, category);
 
+    /// <summary>
+    /// TODO 验证命令的执行点授权：默认 autoApprove 直接放行；询问模式走与 Super 同一张审批卡
+    /// （Super 运行时未起时没有审批面，返回 PERMISSION_REQUIRED，不静默执行）。
+    /// </summary>
+    internal Task<CoaxCommandResult> OwnerApproveTodoExecutionAsync(string action, string description,
+        string argsSummary, CancellationToken ct)
+    {
+        if (AgentAutoApprove) return Task.FromResult(CoaxCommandResult.Success());
+        if (_superRegistry is { } registry)
+            return registry.RequestExecutionApprovalAsync(action, description, argsSummary, ct);
+        return Task.FromResult(CoaxCommandResult.PermissionGate("PERMISSION_REQUIRED",
+            "Deferred execution requires approval and no approval surface is available."));
+    }
+
     internal async Task<TodoCreatedSession?> OwnerCreateTodoSessionAsync(WorkspaceState workspace,
         TodoSessionRequest request, CancellationToken ct)
     {
@@ -208,11 +230,17 @@ public sealed partial class MainWindowViewModel
             if (workspace.Runtime?.Bridge is { Running: true } bridge &&
                 !string.IsNullOrEmpty(bridge.Url) && bridge.TodoToken.Length > 0)
             {
-                extraEnv = new Dictionary<string, string>
+                var bridgeUrl = Coax.Acp.Remote.SshRemote.IsActive
+                    ? workspace.Runtime!.EnsureRemoteBridgeUrl()
+                    : bridge.Url;
+                if (!string.IsNullOrEmpty(bridgeUrl))
                 {
-                    ["COAX_TODO_BRIDGE_URL"] = bridge.Url,
-                    ["COAX_TODO_BRIDGE_TOKEN"] = bridge.TodoToken,
-                };
+                    extraEnv = new Dictionary<string, string>
+                    {
+                        ["COAX_TODO_BRIDGE_URL"] = bridgeUrl!,
+                        ["COAX_TODO_BRIDGE_TOKEN"] = bridge.TodoToken,
+                    };
+                }
             }
             var runtime = await SessionController.CreateAsync(SessionHost, workspace, request.LoadSessionId,
                 request.Title, null, null, preset, extraEnv, _sessionControllers);

@@ -14,27 +14,10 @@
   -->
   <UserControl.Styles>
     <StyleInclude Source="avares://Coax.Desktop/Themes/PagePanels.axaml" />
-    <!-- 邮件行整块可点：Button 只做命中区，外观仍由 listRow 决定。 -->
-    <Style Selector="Button.mailRow">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="HorizontalAlignment" Value="Stretch" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-    </Style>
-    <Style Selector="Button.mailRow:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent" />
-    </Style>
-    <Style Selector="Button.mailRow:pressed /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent" />
-    </Style>
-    <Style Selector="Border.listRow.selected">
-      <Setter Property="Background" Value="{DynamicResource CoaxFg05}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent40}" />
-    </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="42,*" Background="{DynamicResource CoaxBg}">
+  <Grid RowDefinitions="42,*">
+    <ctl:PageBackdrop Grid.RowSpan="2" />
     <Border Grid.Row="0" Height="42" Background="Transparent"
             ctl:WindowDragRegion.IsEnabled="True">
       <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
@@ -45,19 +28,22 @@
     <!-- 内容列：最大 896 居中，窄窗左右 16、宽窗 32。 -->
     <ctl:PageColumn Grid.Row="1">
       <Grid RowDefinitions="Auto,*">
-        <!-- ── 页头：标题 + 账户 / 规则计数，右侧只剩刷新 / 轮询 / ⋯ / 新建 ── -->
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,12,0,24">
-          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+        <!-- ── 页头：标题 + 账户 / 规则计数 + 副标题，右侧只剩刷新 / 轮询 / ⋯ / 新建 ── -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,8,0,16">
+          <StackPanel Grid.Column="0" Spacing="10" VerticalAlignment="Center"
                       ToolTip.Tip="Accounts: ~/.chatacp/coax-mail.jsonc · Rules: ~/.chatacp/coax-mail-rules.jsonc (JSONC)">
-            <TextBlock Classes="pageTitle" Text="Mailbox" />
-            <Border Classes="pageCount">
-              <TextBlock Classes="meta" Text="{Binding AccountsTitle}" />
-            </Border>
-            <Border Classes="pageCount">
-              <TextBlock Classes="meta" Text="{Binding RulesTitle}" />
-            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Classes="pageTitle" Text="Mailbox" />
+              <Border Classes="pageCount">
+                <TextBlock Classes="meta" Text="{Binding AccountsTitle}" />
+              </Border>
+              <Border Classes="pageCount">
+                <TextBlock Classes="meta" Text="{Binding RulesTitle}" />
+              </Border>
+            </StackPanel>
+            <TextBlock Classes="pageSub" Text="IMAP accounts, matching rules and an approval queue" />
           </StackPanel>
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
             <Button Classes="iconBtn" Command="{Binding RefreshCommand}"
                     ToolTip.Tip="Reload accounts and rules" AutomationProperties.Name="Reload mailbox">
               <ctl:CoaxIcon Width="13" Height="13" Data="{StaticResource IconRefreshCw}" />
@@ -89,12 +75,25 @@
           </StackPanel>
         </Grid>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Padding="0,0,8,0">
+        <!-- ── 玻璃内容面：整页滚动内容 ── -->
+        <Panel Grid.Row="1" Margin="0,0,0,16">
+          <ctl:BackdropGlass Classes="glassLayer"
+                             LayerName="PageWallpaperLayer"
+                             Image="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaper}"
+                             MasterBrush="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaperBrush}"
+                             BaseBrush="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersBgBrush}"
+                             ArtOpacity="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).WorkersWallpaperOpacity}"
+                             BlurRadius="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ChromeBlur}" />
+          <Border Classes="glassTint" />
+          <Border Classes="glassBody">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" ctl:SmoothWheel.IsEnabled="True" Classes="glassScroll">
           <StackPanel Margin="0,0,0,40">
             <TextBlock Classes="meta" Text="{Binding StatusText}" MaxLines="1" ToolTip.Tip="{Binding StatusText}" />
-            <TextBlock Classes="blockReason" Text="{Binding ConfigError}" MaxLines="2"
-                       IsVisible="{Binding ConfigError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}" />
+            <Border Classes="errorBanner" Margin="0,8,0,0"
+                    IsVisible="{Binding ConfigError, Converter={x:Static conv:StringConverters.IsNotNullOrEmpty}}">
+              <TextBlock Classes="blockReason" Text="{Binding ConfigError}" MaxLines="2" />
+            </Border>
 
             <!-- ── Accounts ── -->
             <TextBlock Classes="sectionHeader" Text="{Binding AccountsTitle}" />
@@ -242,8 +241,17 @@
                       Command="{Binding RefreshMessagesCommand}" />
             </Grid>
             <TextBlock Classes="meta" Text="{Binding MessagesStatus}" Margin="2,6,0,0" MaxLines="1" />
-            <TextBlock Classes="blockReason" Text="{Binding MessageError}" TextWrapping="Wrap" Margin="2,6,0,0"
-                       IsVisible="{Binding HasMessageError}" />
+            <Border Classes="errorBanner" Margin="2,6,0,0" IsVisible="{Binding HasMessageError}">
+              <TextBlock Classes="blockReason" Text="{Binding MessageError}" TextWrapping="Wrap" />
+            </Border>
+            <!-- 加载态：消息列表刷新时的骨架占位（真实数据到达后由 IsLoadingMessages 收起）。 -->
+            <Border Classes="loadingBox" Margin="0,8,0,0" IsVisible="{Binding IsLoadingMessages}">
+              <StackPanel Spacing="8">
+                <Border Classes="skeletonBar" Width="180" HorizontalAlignment="Left" />
+                <Border Classes="skeletonBar" Width="280" HorizontalAlignment="Left" />
+                <Border Classes="skeletonBar" Width="220" HorizontalAlignment="Left" />
+              </StackPanel>
+            </Border>
 
             <Grid ColumnDefinitions="340,*" ColumnSpacing="12" Margin="0,8,0,0"
                   IsVisible="{Binding HasMessages}">
@@ -253,7 +261,7 @@
                                 AutomationProperties.AutomationId="mail:browse:list">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:MailBrowseRow">
-                        <Button Classes="mailRow"
+                        <Button Classes="rowButton"
                                 Command="{Binding $parent[UserControl].((vm:MailPageViewModel)DataContext).OpenMessageCommand}"
                                 CommandParameter="{Binding}">
                           <Border Classes="listRow" Classes.selected="{Binding IsSelected}">
@@ -470,20 +478,24 @@
               </ItemsControl>
             </Border>
 
-            <!-- 空态 -->
+            <!-- 空态：玻璃上的低对比圆角框 + 图标 + 标题 + 单行说明 + 一个动作。 -->
             <Border Classes="emptyBox" IsVisible="{Binding IsEmpty}"
                     VerticalAlignment="Top" Margin="0,12,0,0">
               <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
-                <TextBlock Text="No mailbox configured yet" FontSize="{DynamicResource CoaxFsChat}"
-                           FontWeight="SemiBold" Foreground="{DynamicResource CoaxFg}" HorizontalAlignment="Center" />
-                <TextBlock Classes="pageSub" HorizontalAlignment="Center"
-                           Text="Add an IMAP account, then a rule: matching mail starts an agent turn." />
+                <Border Classes="emptyIcon">
+                  <ctl:CoaxIcon Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Foreground="{DynamicResource CoaxMuted}" Data="{StaticResource IconMail}" />
+                </Border>
+                <TextBlock Classes="emptyTitle" Text="No mailbox configured yet" />
+                <TextBlock Classes="emptyHint" Text="Add an IMAP account, then a rule: matching mail starts an agent turn." />
                 <Button Classes="tool primary" Content="New account" HorizontalAlignment="Center"
                         Command="{Binding NewAccountCommand}" Margin="0,4,0,0" />
               </StackPanel>
             </Border>
           </StackPanel>
         </ScrollViewer>
+          </Border>
+        </Panel>
       </Grid>
     </ctl:PageColumn>
   </Grid>

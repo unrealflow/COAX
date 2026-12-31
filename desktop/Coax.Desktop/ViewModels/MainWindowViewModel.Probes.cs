@@ -191,10 +191,52 @@ public partial class MainWindowViewModel
     /// 审批卡场景显式传 true，走生产的「弹卡 → 等裁决」链路。
     /// </summary>
     internal Task<CoaxCommandResult> ProbeAgentDoAsync(string name,
-        System.Text.Json.Nodes.JsonObject? args = null, bool requestApproval = false) =>
+        System.Text.Json.Nodes.JsonObject? args = null, bool requestApproval = false,
+        bool autoContinue = false, CancellationToken ct = default) =>
         _superRegistry is { } registry
-            ? registry.ExecuteAsync(name, args, approved: false, requestApproval: requestApproval)
+            ? registry.ExecuteAsync(name, args, approved: false, ct, autoContinue, requestApproval)
             : Task.FromResult(CoaxCommandResult.Failure("AGENT_DISABLED"));
+
+    /// <summary>探针：接收 coax.command 审计行（由窗口审计回调镜像）。</summary>
+    internal Action<string>? ProbeAuditSink;
+
+    internal void ProbeEnsureSuperRuntime() => EnsureSuperRuntime();
+
+    internal void ProbeSetAgentAutoApprove(bool value) => AgentAutoApprove = value;
+
+    internal int ProbeAgentPermissionCardCount =>
+        _superRuntime?.Rows.OfType<PermissionCardRow>().Count() ?? 0;
+
+    internal IReadOnlyList<string> ProbeAgentSystemRows =>
+        _superRuntime?.Rows.OfType<SystemRow>().Select(row => row.Text).ToList() ?? [];
+
+    internal IReadOnlyList<string> ProbeAgentCommandCardDetails =>
+        _pendingCommandApprovals.Keys
+            .Select(row => $"{row.Title}|{row.Description}|{row.PathText}")
+            .ToList();
+
+    /// <summary>探针：解析一张挂起的命令审批卡（approve=true 批准，否则拒绝）。</summary>
+    internal bool ProbeResolveCommandCard(bool approve)
+    {
+        var row = _pendingCommandApprovals.Keys.FirstOrDefault();
+        if (row is null) return false;
+        ResolveCommandApproval(row, approve ? CommandApproveOption : CommandRejectOption);
+        return true;
+    }
+
+    internal TimeSpan ProbeSetApprovalTimeout(TimeSpan timeout)
+    {
+        var previous = _superRegistry?.ApprovalTimeout ?? TimeSpan.Zero;
+        if (_superRegistry is not null) _superRegistry.ApprovalTimeout = timeout;
+        return previous;
+    }
+
+    internal IReadOnlyList<CoaxCommandDescriptor> ProbeAgentDescriptors =>
+        _superRegistry?.Describe() ?? [];
+
+    internal bool ProbeAgentHasPredicate(string name) => _superRegistry?.HasApprovalPredicate(name) ?? false;
+
+    internal CoaxCommandRegistry? ProbeAgentRegistry => _superRegistry;
 
     /// <summary>探针：收口仍未决的命令审批卡（取证失败时不让待决调用挂在 10 分钟截止时间上）。</summary>
     internal void ProbeAgentCancelApprovals()

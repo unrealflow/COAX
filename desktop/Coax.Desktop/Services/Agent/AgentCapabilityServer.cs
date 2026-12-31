@@ -359,9 +359,11 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         var names = new JsonArray([.. _registry.Describe().Select(d => (JsonNode?)JsonValue.Create(d.Name))]);
         tools.Add(new ToolEntry("coax_do",
             "执行一条已登记的 Coax 命令，返回 {ok,data?,error?,permission?}。" +
-            "需要授权的命令在会话流弹出授权卡并挂起等待用户决定：批准后本次调用继续执行并返回结果；" +
-            "拒绝返回 PERMISSION_DENIED（不要重试、不要换写法绕过）；超时 PERMISSION_TIMEOUT；" +
-            "回合被停止 PERMISSION_CANCELLED。自动继续轮不弹卡，返回 PERMISSION_REQUIRED_AUTO。",
+            "入口审批只给立即生效的高风险动作（删除 / 外部发送 / 立即执行脚本）：会话流弹出授权卡并挂起等用户决定；" +
+            "批准后本次调用继续执行并返回结果；拒绝返回 PERMISSION_DENIED（不要重试、不要换写法绕过）；" +
+            "超时 PERMISSION_TIMEOUT；回合被停止 PERMISSION_CANCELLED。" +
+            "TODO 创建 / 编辑等文档级写入不弹卡；延后执行代码（TODO 完成验证的命令检查、命令类作业 run/enable）" +
+            "在真正执行时走执行点授权（reason=execution_gate）。自动继续轮不弹卡，返回 PERMISSION_REQUIRED_AUTO 并附可行动 message。",
             new JsonObject
             {
                 ["type"] = "object",
@@ -491,7 +493,8 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
                 ["name"] = descriptor.Name,
                 ["domain"] = descriptor.Domain,
                 ["description"] = descriptor.Description,
-                ["requiresApproval"] = descriptor.RequiresApproval || descriptor.Destructive,
+                ["requiresApproval"] = CommandApprovalPolicy.RequiresEntryCard(descriptor),
+                ["approvalAtExecution"] = CommandApprovalPolicy.MayRequireExecutionApproval(descriptor.Name),
                 ["destructive"] = descriptor.Destructive,
                 ["params"] = paramArray,
             });

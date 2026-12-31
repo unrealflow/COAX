@@ -35,6 +35,15 @@ public partial class MainWindowViewModel
     {
         ThemeMenuOpen = false;
         if (string.IsNullOrWhiteSpace(name)) return;
+        // 内置 Light/Dark：接受保留 id，写回 theme.uiTheme；命中时不扫描 theme-packs。
+        if (CoaxPalette.TryGetBuiltin(name, out var builtin))
+        {
+            _agentsConfig.Set(JsonValue.Create(builtin.Id), "theme", "uiTheme");
+            if (!_agentsConfig.Save())
+                AddLog($"主题设置未写盘：{_agentsConfig.SaveFailureText}", "theme");
+            ApplyThemeByName(builtin.Id, force: true, announce: true);
+            return;
+        }
         var pack = ThemePackService.List()
             .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)
                                  || string.Equals(p.Id, name, StringComparison.OrdinalIgnoreCase));

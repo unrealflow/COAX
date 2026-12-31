@@ -684,8 +684,14 @@ public partial class MainWindowViewModel : IAgentCommandHost
     {
         if (((IAgentToolHost)this).AgentResolveWorkspace(workspace) is not { } path)
             return AgentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
+        // R4：TODO 验证命令在真正要跑时走执行点授权（同一张卡 / 同一套自动轮与审计）。
+        Func<string, string, string, CancellationToken, Task<CoaxCommandResult>>? gate =
+            _superRegistry is { } registry
+                ? (action, description, argsSummary, token) =>
+                    registry.RequestExecutionApprovalAsync(action, description, argsSummary, token)
+                : null;
         var outcome = await AgentTodoDetail.CompleteAsync(TodoStoreForWorkspace(path), path, id, summary,
-            TodoPolicy.Read, line => AddLog(line, "todo"), ct).ConfigureAwait(true);
+            TodoPolicy.Read, line => AddLog(line, "todo"), ct, gate).ConfigureAwait(true);
         if (outcome.Error is null)
         {
             // Super 的完成动作是唯一落 Done 的确认路径：日志写明验证来源与依据。

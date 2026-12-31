@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-31。目录按状态划分，180 篇文档：待实现 4 篇、已完成 155 篇、废弃 21 篇。
+> 最后整理：2026-12-31。目录按状态划分，184 篇文档：待实现 4 篇、已完成 159 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -37,10 +37,14 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（155）
+## 3. 已完成（159）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `2026-12-31-builtin-light-dark-themes.md` | 内置 Light / Dark 默认主题：主题弹层与设置页顶部固定 Light/Dark 入选并写回保留 id（`coax-light` / `coax-dark`）；`ShellTheme.Resolve()` 对内置 id 纯内存短路（不枚举 theme-packs、不读 theme.css、不探测 VSCode 宿主主题）；无效 `uiTheme` 回退内置 Dark；日志区分内置 / 宿主 / 外部包 | 实施完成（根目录，待真机点击复核）：`build.ps1 -Dev -Fast` 0/0；隔离 home mock 启动 Dark/Light 各 `err.txt` 0 B；像素采样 Light 页头 `255,255,255`、侧栏 `238,238,238`、输入壳 `243,243,243`、最暗正文 `31,35,40`；Light trace 仅 `theme.resolve.builtin`、无 packs/host/load；弹层点击与切换耗时未实测 |
+| `2026-12-31-super-agent-permission-policy.md` | Super Agent 审批策略按「立即生效的高风险」重定矩阵：文档级写入 / 可逆本地配置不弹卡，延后执行代码改挂执行点（R4）；`CommandApprovalPolicy` 统一判定；`todo.complete` / `automation.enable` / `automation.run` 执行点授权；`TodoEvidenceVerifier` 注入授权回调 | 已完成：`build.ps1 -Dev -Fast` 0/0；`permission-policy` 探针 24/24（场景 A–D）；改前旧二进制未重跑；MCP `todo_complete` 无审批面时返回 `PERMISSION_REQUIRED`（本轮已在 `2026-12-31-todo-complete-ssh.md` 补接 autoApprove / 审批卡） |
+| `2026-12-31-page-surfaces-visual-refresh.md` | TODO / Automation / Notification Channels / Mailbox 四页视觉重做：共享 `PagePanels` 基元（页头、玻璃内容面、列表行三态、状态徽章、空/加载/错误态、卡片编辑器）；新增 `PageBackdrop` 铺 workersUiTheme 壁纸+洗色，四页玻璃走 `BackdropGlass` + chromeOpacity；补齐 `CoaxDanger` 族与半透明玻璃令牌 | 实施完成：`build.ps1 -Dev -Fast` 0/0；主面板探针暗/亮/有壁纸/低参数/opacity0/workers 六组 16/16 通过；`PageWallpaperLayer op` 0.75→0.25、玻璃 `frost blur=16→0`、chromeOpacity 0.55→0 像素 58,50,73→97,71,110、workersUiTheme 切浅色包四页变浅；内置 Light/Dark 对比度 AA（正文 11.3/14.88，次要 6.27/5.47）；性能对比与部分交互/状态截图未验证 |
+| `2026-12-31-todo-complete-ssh.md` | `todo_complete` 去掉 Pending / Cancelled 状态闸门；证据校验改走 `IWorkspaceBackend`（SSH 模式在远端执行文件检查与命令）；SSH 模式经 `ssh -R` 反向转发下发 `chatacp-todo` 与 TODO 宿主桥地址；MCP 路径接执行点授权（autoApprove / 审批卡） | 实施完成：`build.ps1 -Dev -Fast` 0/0；本机模式构建与探针启动无异常；SSH 反向转发与 SSH 端到端 `todo_complete` 未实测（本机 sshd 2222 未监听），列为未验证 |
 | `done/2026-12-31-two-package-paths-unified.md` | 两条发布路径统一：IL 路径统一目录形态（删除 `-SingleFile`/`-Compress`，邮箱服务改目录形态递归合并共享主包运行时）；AOT 路径全工程补 `-p:PublishSingleFile=false` 且邮箱服务递归合并；`package-integrity` 删除单文件分支、`-RequireMailService` 扩为四件 | 已完成（2026-12-31 归档）：linux-x64 实测 IL 邮箱服务目录 203 文件 / 196 同名共享，新增 7 个 / 2.90 MiB；`--selftest` 6 项通过（4 项 DPAPI 平台差异）；AOT 仅 1 个可执行文件 10.1 MiB；结构校验缺件报错生效；Windows 整链待补验 |
 | `done/2026-12-31-mail-service-nativeaot.md` | `Coax.MailService` 切 NativeAOT：9 处 `JsonArray.Add` 泛型调用改 `Add(JsonNode?)` 后 0 IL 告警；`publish-aot.ps1` 邮箱服务段改 AOT 参数；附多程序共享运行时调研结论 | 已完成（2026-12-31 归档）：linux-x64 AOT 产物 10.1 MiB（原 IL 单文件 39.3 MiB），MCP 19 工具与 MailKit IMAP/MIME 实测通过；`--selftest` 6/10，4 项因 Linux 无 DPAPI；Windows 侧待补验 |
 | `done/2026-12-30-aot-gate-net11-server-tfm.md` | aot-gate 失败 `95df173`（server 单测 NU1201）：`server/Directory.Build.props` 升 `net11.0`、`aot-gate.yml` `11.0.x`、`publish-aot.ps1` `11.0.1` | 已完成（2026-12-30 归档）：本机无 dotnet/pwsh 未实测，待推送后 run 复核 |

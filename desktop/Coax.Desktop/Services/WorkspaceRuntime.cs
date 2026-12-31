@@ -103,6 +103,12 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     private readonly Task _gitProbeTask;
     private bool _shutdownDisposed;
     private readonly TerminalAccessState _terminalAccess;
+    private readonly Action<string, string> _log;
+    private readonly object _remoteForwardGate = new();
+    private Coax.Acp.Remote.SshReverseForward? _remoteBridgeForward;
+    private Coax.Acp.Remote.SshReverseForward? _remoteMcpForward;
+    private int _remoteBridgeLocalPort;
+    private int _remoteMcpLocalPort;
 
     /// <summary>
     /// 该工作区的 change_snapshot 入口，与注入到 MCP 工具面的是同一个委托。
@@ -127,6 +133,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             log: message => options.Log(message, "terminal"));
 
         var log = options.Log;
+        _log = log;
         Memory = new MemoryStore(Cwd);
         Changes = new ChangeTracker(Cwd, new ChatACP.WorkerServer.Core.Workers.FsSnapshotStore());
         // TODO 自动驾驶：存储挂在 WorkspaceState（无会话也能当持久面板用），调度器归运行时。
@@ -336,8 +343,57 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     /// </summary>
     public async Task StopLoopbackServicesAsync()
     {
+        DisposeRemoteForwards();
         try { await Bridge.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 已停止 */ }
         try { await Mcp.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 已停止 */ }
+    }
+
+    /// <summary>
+    /// SSH 模式下从远端会话可达的 TODO 宿主桥地址：经 <c>ssh -R</c> 把远端 loopback 端口映射到本机桥。
+    /// 非 SSH 模式、桥未监听或远端转发失败时返回 null（调用方退回不注入）。
+    /// </summary>
+    public string? EnsureRemoteBridgeUrl() => EnsureRemoteForward(bridge: true);
+
+    /// <summary>SSH 模式下从远端会话可达的 MCP 端点基址（只给远端会话下发 chatacp-todo）。</summary>
+    public string? EnsureRemoteMcpUrl() => EnsureRemoteForward(bridge: false);
+
+    private string? EnsureRemoteForward(bool bridge)
+    {
+        if (Coax.Acp.Remote.SshRemote.Current is not { IsConnected: true } ssh) return null;
+        lock (_remoteForwardGate)
+        {
+            var localPort = bridge ? Bridge.Port : Mcp.Port;
+            if (localPort <= 0) return null;
+            var current = bridge ? _remoteBridgeForward : _remoteMcpForward;
+            var currentPort = bridge ? _remoteBridgeLocalPort : _remoteMcpLocalPort;
+            if (current is not null && currentPort == localPort && current.IsAlive) return current.Url;
+            current?.Dispose();
+            var opened = ssh.OpenReverseForward(localPort, message => _log(message, "ssh"));
+            if (bridge)
+            {
+                _remoteBridgeForward = opened;
+                _remoteBridgeLocalPort = localPort;
+            }
+            else
+            {
+                _remoteMcpForward = opened;
+                _remoteMcpLocalPort = localPort;
+            }
+            return opened?.Url;
+        }
+    }
+
+    private void DisposeRemoteForwards()
+    {
+        lock (_remoteForwardGate)
+        {
+            _remoteBridgeForward?.Dispose();
+            _remoteBridgeForward = null;
+            _remoteBridgeLocalPort = 0;
+            _remoteMcpForward?.Dispose();
+            _remoteMcpForward = null;
+            _remoteMcpLocalPort = 0;
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -355,6 +411,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         // 工作区关闭只停该工作区的运行项：窗口级注册表与其它工作区的条目保留。
         try { _terminals?.StopWorkspace(WorkspaceId); } catch (Exception) { /* 退出期竞态 */ }
         try { Terminal.Shutdown(); } catch (Exception) { /* 退出期竞态 */ }
+        DisposeRemoteForwards();
         try { await Mcp.StopAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
         try { await Workers.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }
         try { await Workflows.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 同上 */ }

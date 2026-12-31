@@ -187,6 +187,9 @@
   <Style Selector="Button.menuItem:pointerover">
     <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
   </Style>
+  <Style Selector="Button.menuItem.selected">
+    <Setter Property="Background" Value="{DynamicResource CoaxAccent14}" />
+  </Style>
   <!-- ══════════ 气泡（messages.css `.msg` / `.msg.user` / `.msg.agent`）══════════
        权威值：`.msg{border-radius:10px;padding:8px 12px;max-width:min(100%,520px);line-height:1.5}`；
        user 背景 button-background 28% / 边 45%，agent 背景 editor-inactiveSelectionBackground 42% / 边 70%；

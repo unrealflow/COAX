@@ -34,6 +34,49 @@ public sealed record SshDirEntry(string Name, bool IsDir, bool Hidden, long Leng
 
 public sealed record SshProcessResult(int ExitCode, byte[] Stdout, byte[] Stderr);
 
+/// <summary>
+/// 一条 <c>ssh -R</c> 反向端口转发：远端 127.0.0.1:&lt;RemotePort&gt; 经 SSH 隧道落到本机
+/// <c>127.0.0.1:&lt;localPort&gt;</c>。用于 SSH 模式下把本机 loopback 服务（宿主工具桥 / MCP）
+/// 暴露给远端 agent 会话；Dispose 杀掉独立 ssh 进程即撤销。
+/// </summary>
+public sealed class SshReverseForward : IDisposable
+{
+    private readonly Process _process;
+
+    internal SshReverseForward(Process process, int remotePort)
+    {
+        _process = process;
+        RemotePort = remotePort;
+    }
+
+    public int RemotePort { get; }
+
+    public string Url => "http://127.0.0.1:" + RemotePort.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>转发进程是否仍在运行；退出的隧道不能继续复用。</summary>
+    public bool IsAlive
+    {
+        get
+        {
+            try { return !_process.HasExited; }
+            catch (Exception) { return false; }
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+        }
+        catch (Exception)
+        {
+            // 已退出 / 已释放
+        }
+        try { _process.Dispose(); } catch (Exception) { /* 已释放 */ }
+    }
+}
+
 public sealed record SshTermReadResult(bool Exited, int? ExitCode, int Offset, bool Truncated, string Chunk);
 
 /// <summary>
@@ -340,7 +383,7 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
         return "ssh";
     }
 
-    private string BuildSshArgs(bool tty, string extraBeforeTarget)
+    private string BuildSshArgs(bool tty, string extraBeforeTarget, string logLevel = "ERROR")
     {
         var sb = new StringBuilder();
         sb.Append(tty ? "-tt " : "-T ");
@@ -349,7 +392,7 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
         sb.Append("-o StrictHostKeyChecking=accept-new ");
         sb.Append("-o ServerAliveInterval=30 ");
         sb.Append("-o ServerAliveCountMax=3 ");
-        sb.Append("-o LogLevel=ERROR ");
+        sb.Append("-o LogLevel=").Append(logLevel).Append(' ');
         if (_options.Port is int port) sb.Append("-p ").Append(port.ToString(CultureInfo.InvariantCulture)).Append(' ');
         if (!string.IsNullOrWhiteSpace(_options.IdentityFile))
             sb.Append("-i \"").Append(_options.IdentityFile!.Replace("\"", "\\\"")).Append("\" ");
@@ -413,6 +456,88 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
             try { File.Delete(bat); } catch { /* 临时文件 */ }
             try { File.Delete(outFile); } catch { /* 临时文件 */ }
             try { File.Delete(errFile); } catch { /* 临时文件 */ }
+        }
+    }
+
+    /// <summary>
+    /// 开一条反向端口转发：远端自动分配 loopback 端口并映射到本机 <paramref name="localPort"/>。
+    /// 需要 sshd 允许远程转发（OpenSSH 默认允许）；失败返回 null，调用方退化到「远端不下发」。
+    /// </summary>
+    public SshReverseForward? OpenReverseForward(int localPort, Action<string>? log = null)
+    {
+        if (!IsConnected || localPort <= 0) return null;
+        try
+        {
+            var args = BuildSshArgs(tty: false,
+                "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:0:127.0.0.1:" +
+                localPort.ToString(CultureInfo.InvariantCulture), logLevel: "INFO");
+            var psi = new ProcessStartInfo(SshExecutable)
+            {
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            var process = Process.Start(psi);
+            if (process is null) return null;
+            _ = process.StandardOutput.ReadToEndAsync();
+            var remotePort = 0;
+            var deadline = Environment.TickCount64 + 10_000;
+            while (Environment.TickCount64 < deadline)
+            {
+                var remaining = Math.Max(50, (int)(deadline - Environment.TickCount64));
+                string? line;
+                try
+                {
+                    line = process.StandardError.ReadLineAsync()
+                        .WaitAsync(TimeSpan.FromMilliseconds(remaining)).GetAwaiter().GetResult();
+                }
+                catch (TimeoutException) { break; }
+                if (line is null) break;
+                log?.Invoke("[ssh] reverse: " + line);
+                const string marker = "Allocated port ";
+                var at = line.IndexOf(marker, StringComparison.Ordinal);
+                if (at >= 0)
+                {
+                    var rest = line[(at + marker.Length)..];
+                    var end = rest.IndexOf(' ');
+                    var token = end < 0 ? rest : rest[..end];
+                    if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+                        parsed > 0)
+                    {
+                        remotePort = parsed;
+                        break;
+                    }
+                }
+            }
+            if (remotePort <= 0)
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (Exception) { /* 退出竞态 */ }
+                try { process.Dispose(); } catch (Exception) { /* 释放竞态 */ }
+                log?.Invoke($"[ssh] reverse forward failed localPort={localPort}（远端未分配端口）");
+                return null;
+            }
+            // 继续排空 stderr，避免管道缓冲区写满卡住 ssh 进程。
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } tail)
+                        log?.Invoke("[ssh] reverse: " + tail);
+                }
+                catch (Exception)
+                {
+                    // 进程退出 / 关闭
+                }
+            });
+            log?.Invoke($"[ssh] reverse forward ready remote=127.0.0.1:{remotePort} -> local=127.0.0.1:{localPort}");
+            return new SshReverseForward(process, remotePort);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("[ssh] reverse forward failed: " + ex.Message);
+            return null;
         }
     }
 

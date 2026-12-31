@@ -126,6 +126,29 @@ public partial class MainWindow
 
     // ───────────────────────────── 探针主体 ─────────────────────────────
 
+    // 页面玻璃取证：BackdropGlass.FrostProbe 直接反映壁纸 alpha / 模糊半径 / 洗色是否落到画面上。
+    private void AddPageGlassInfo(List<string> lines, string id, string hostName)
+    {
+        if (FindNamed<ContentControl>(hostName) is not { } host)
+        {
+            lines.Add($"[{id}/glass] host={hostName} <null>");
+            return;
+        }
+        BackdropGlass? glass = null;
+        foreach (var v in host.GetVisualDescendants())
+        {
+            if (v is BackdropGlass { Classes: { } cls } g && cls.Contains("glassLayer"))
+            {
+                glass = g;
+                break;
+            }
+        }
+        lines.Add(glass is null
+            ? $"[{id}/glass] host={hostName} glass=<null>"
+            : FormattableString.Invariant(
+                $"[{id}/glass] host={hostName} artOpacity={glass.ArtOpacity:0.##} blur={glass.BlurRadius:0.##} frost={glass.FrostProbe}"));
+    }
+
     private async Task RunMainPanelProbeAsync(string dir)
     {
         Directory.CreateDirectory(dir);
@@ -183,6 +206,7 @@ public partial class MainWindow
             "panel=" + vm.CurrentMainPanel + " " + todo.Describe());
         await ShotAsync(dir, "90-mainpanel-todo");
         await DumpTreeAsync(dir, "90-mainpanel-todo");
+        AddPageGlassInfo(lines, "MP1", "TodoPageHost");
         Save();
 
         // ── MP2：点自动化（从 TODO 直接切） ──
@@ -197,6 +221,7 @@ public partial class MainWindow
             "panel=" + vm.CurrentMainPanel + " " + automation.Describe());
         await ShotAsync(dir, "90-mainpanel-automation");
         await DumpTreeAsync(dir, "90-mainpanel-automation");
+        AddPageGlassInfo(lines, "MP2", "AutomationPageHost");
         Save();
 
         // ── MP3：返回 Conversation，右栏宽度 / 页签恢复 ──
@@ -364,6 +389,7 @@ public partial class MainWindow
                 $"panel={vm.CurrentMainPanel} rows={rows} editor={editor} draftFields={draftFields} " +
                 $"browse[{browse}] page='{pageInfo}' " + mail.Describe());
             await ShotAsync(dir, "90-mainpanel-mail");
+        AddPageGlassInfo(lines, "MP12", "MailPageHost");
             await DumpTreeAsync(dir, "90-mainpanel-mail");
             Save();
         }
@@ -415,6 +441,7 @@ public partial class MainWindow
                 channelRows == 2 && channelCount == 2,
                 $"panel={vm.CurrentMainPanel} rows={channelRows} model={channelCount} " + channels.Describe());
             await ShotAsync(dir, "90-mainpanel-channels");
+        AddPageGlassInfo(lines, "MP13", "NotificationChannelsPageHost");
             await DumpTreeAsync(dir, "90-mainpanel-channels");
             Save();
         }

@@ -107,6 +107,23 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 2026-12-31：Super 审批矩阵（R1–R4，真实宿主 + mock，不触网）。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_PERMISSION_POLICY") == "1")
+            {
+                try
+                {
+                    await RunPermissionPolicyProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(Path.Combine(dir, "90-permission-policy.probe.txt"),
+                        "[PP0].assert.bootstrap fail " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                        (ex.StackTrace ?? "") + "\n");
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // 2026-12-17：TODO 已完成分区的删除入口（造 Done → ⋯ 删除 → 计数减一 → 分区隐藏）。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_DELETE") == "1")
             {

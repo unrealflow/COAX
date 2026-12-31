@@ -45,6 +45,7 @@
 - [x] **C5 消息编辑重放**：编辑把原文放进 composer 并聚焦，重放原样再发（空闲追加一轮、忙时进排队条），两条动作都不改历史；`EditMessageCommand` / `ReplayMessageCommand`；`31-chat-actions.probe.txt`（`editLoaded=True`）与 `.after.txt`（忙时 `queuedText` = 原文）。
 - [x] **C13 用量与轨迹**：「轨迹」页签按会话流顺序列出每次工具调用的时刻 / 标题 / 类别 / 状态 / 目标路径；`TrajectoryRow` / `RefreshTrajectory`；`29-trajectory.png/.probe.txt`（9 行，首行 `12:05:42|读取 mock-notes.md|read|completed`）。
 - [x] C2 Plan 审批条 / C3 工具与权限审批横幅 / C7 @ 文件引用 / C9 命令面板 / C10 busy 队列 / C11 设置中心 / C12 主题切换 / C14 子代理与 workflow 运行视图 / C15 通知与未读（2026-10-21 批次交付）。
+  - 2026-12-31 追加（内置 Light/Dark）：C12 主题弹层与设置页增加 Built-in Dark / Light 固定项（保留 id `coax-dark` / `coax-light`）；内置 id 走 `theme.resolve.builtin` 纯内存短路，不再枚举 `theme-packs`、读 `theme.css` 或探测 VSCode 宿主主题；主题日志新增「内置 Dark / 内置 Light / 宿主主题 / 外部包」分类，trace 新键 `theme.resolve.packs` / `theme.resolve.host` / `theme.resolve.load` / `theme.resolve.workerload`。证据见 `docs/design/2026-12-31-builtin-light-dark-themes.md`。
 - [x] **C8 附件**：与 A15 同一落点，待发送条目带缩略图，点开走 `ImageLightbox` 全窗灯箱（点背景 / Esc / 「关闭」收起）；`28b-lightbox.probe.txt`（`overlay=True`、`overlayAfterClose=False`）、`28b-image-lightbox.png`。
 - [x] **C16 快捷键面**：Ctrl+Enter / K / H / N / B / W / I / ` / , / / / F / Shift+F / Esc 共 13 条，Ctrl+/ 打开一览浮层（Esc 关闭）；`39-shortcuts.png/.probe.txt`（count=13）。
 

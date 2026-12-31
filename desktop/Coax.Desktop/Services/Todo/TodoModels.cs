@@ -286,7 +286,9 @@ public sealed record TodoVerificationResult(
     bool Passed,
     bool WeakEvidence,
     IReadOnlyList<TodoEvidenceCheck> Checks,
-    IReadOnlyList<string> Failures)
+    IReadOnlyList<string> Failures,
+    string? Permission = null,
+    string? PermissionMessage = null)
 {
     public static TodoVerificationResult Pass(bool weak) => new(true, weak, [], []);
 }

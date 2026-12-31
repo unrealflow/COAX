@@ -61,6 +61,9 @@ public sealed class McpBridge : IAsyncDisposable
 
     public string Url { get; private set; } = "";
 
+    /// <summary>本机 HTTP 监听端口；SSH 模式据此开反向端口转发给远端会话。</summary>
+    public int Port => _port;
+
     /// <summary>dsh-cua HTTP 中转端点（宿主进程直接处理，按需拉起 dsh-cua 子进程）。</summary>
     public const string CuaPath = "/mcp/cua";
 
@@ -245,7 +248,7 @@ public sealed class McpBridge : IAsyncDisposable
     /// </param>
     /// <param name="caller">agent 身份（primary / worker）：决定 Bearer 与工具面写能力。</param>
     public IReadOnlyList<JsonObject> BuildMcpServers(IReadOnlyCollection<string>? names = null,
-        string caller = McpPolicy.PrimaryCaller)
+        string caller = McpPolicy.PrimaryCaller, string? baseUrl = null)
     {
         // 宿主缺失 / 已退出时尝试原地重启；仍不可用时端点没有 HTTP 监听，注入只会让 agent 反复握手失败。
         if (!EnsureHttpListening())
@@ -253,17 +256,19 @@ public sealed class McpBridge : IAsyncDisposable
             _log?.Invoke("MCP 端点未下发：HTTP 监听不可用（Coax.AcpHost 缺失或已退出）");
             return [];
         }
-        return BuildServerEntries(names, caller);
+        return BuildServerEntries(names, caller, baseUrl);
     }
 
     /// <summary>
     /// 构造端点条目，不做监听门禁：调用方需自行确认 HTTP 可用（测试 / 探针校验 Bearer
-    /// 与端点过滤时无需启动 AcpHost）。
+    /// 与端点过滤时无需启动 AcpHost）。<paramref name="baseUrl"/> 非空时替换本机
+    /// <see cref="Url"/>（SSH 模式指向远端可达的反向转发地址）。
     /// </summary>
     internal IReadOnlyList<JsonObject> BuildServerEntries(
-        IReadOnlyCollection<string>? names, string caller)
+        IReadOnlyCollection<string>? names, string caller, string? baseUrl = null)
     {
         var bearer = TokenFor(caller);
+        var root = string.IsNullOrWhiteSpace(baseUrl) ? Url : baseUrl.TrimEnd('/');
         var list = new List<JsonObject>();
         for (var i = 0; i < Endpoints.Count; i++)
         {
@@ -279,7 +284,7 @@ public sealed class McpBridge : IAsyncDisposable
             {
                 ["type"] = "http",
                 ["name"] = name,
-                ["url"] = Url + Endpoints[i],
+                ["url"] = root + Endpoints[i],
                 ["headers"] = new JsonArray
                 {
                     (JsonNode)new JsonObject { ["name"] = "Authorization", ["value"] = "Bearer " + bearer },
@@ -677,7 +682,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("id", "string", "TODO id", true),
                 ("text", "string", "进展或决策正文", true),
                 ("addAsTodo", "boolean", "另建一条 agent 建议条目（人可在面板里删除）", false))),
-            ("todo_complete", "提交完成申请（不直接落 Done）；宿主会真的执行检查项 / 复核证据，未通过不计完成申请。通过后条目转为 review（待 Agent 验证），只有 Agent 的 todo.complete 确认后才算 Done。进行中 / 已暂停 / 已阻塞 / 失败的项都可以上报；待做 / 已取消 / 已提交申请的项不接受重复上报。", Schema(
+            ("todo_complete", "提交完成申请（不直接落 Done）；宿主会真的执行检查项 / 复核证据，未通过不计完成申请。通过后条目转为 review（待 Agent 验证），只有 Agent 的 todo.complete 确认后才算 Done。任何未完成的条目（含待做 / 已暂停 / 已阻塞 / 失败 / 已取消）都可以上报；已完成的项返回 alreadyDone。", Schema(
                 ("id", "string", "TODO id", true),
                 ("summary", "string", "一句话总结", false),
                 ("handoff", "string", "交给下一项的交接说明", false),

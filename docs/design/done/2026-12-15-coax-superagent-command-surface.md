@@ -176,3 +176,7 @@ P2 的每一条都要先确认对应 ViewModel 方法可被无副作用地调用
 验收：`build.ps1 -Dev -Fast` 0 warning / 0 error；`SuperagentCommandSurfaceTests` 4 例通过（命令存在、参数校验先于 handler、类型校验、未知参数拒绝）。
 
 P2 范围（工作区管理、视图导航、终端执行、文件写、SCM 写、设置修改）需要「本轮授权」与权限卡，本轮明确不做，记入 `docs/design/BACKLOG.md` §2.12。
+---
+
+> 2026-12-31 口径更新：审批判定改按 CommandApprovalPolicy（R1–R4）；coax_capabilities 的 equiresApproval 表示入口卡，新增 pprovalAtExecution 标记延后代码执行点。详见 ../2026-12-31-super-agent-permission-policy.md。
+

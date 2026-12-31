@@ -51,7 +51,8 @@ public partial class MainWindowViewModel
         {
             card = new PermissionCardRow(
                 request.Name,
-                $"Agent command needs your approval ({request.Reason}). {request.Description}",
+                "If approved, this runs immediately: " +
+                (string.IsNullOrWhiteSpace(request.OnApprove) ? request.Description : request.OnApprove),
                 request.ArgsSummary,
                 [
                     new PermissionOptionViewModel(CommandApproveOption, "Approve", "allow"),

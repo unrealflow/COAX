@@ -143,3 +143,10 @@ coax.command name=… ok=False denied=true decision=auto reason=… approved=Fal
   卡面不区分（broker 只拿到合并令牌）。
 - 审批等待期间 `Coax` 不显示「等待用户批准」的独立状态条，只靠会话流卡片与注意力徽标。
 - 逐条审批在连续多条写命令时会连续出卡；「本轮授权」仍在 BACKLOG 的 P2 授权域里。
+
+---
+
+> 2026-12-31 口径更新：审批矩阵已按「立即生效的高风险」重定（R1–R4），详见 2026-12-31-super-agent-permission-policy.md。
+todo.create / 	odo.edit 的命令检查项不再弹卡；	odo.complete 改挂到验证执行点（reason=execution_gate）；
+otification.channels.upsert 放宽为审计；workflow.run 补入口卡；自动轮返回可行动错误码与可读提示。本文 §4「审批范围不缩水」等旧描述以新策略文档为准。
+
