@@ -3113,7 +3113,7 @@ public sealed partial class AutomationEventRow(string text, string level = "info
 }
 
 /// <summary>Super 提示行的动作：打开 TODO 页 / 打开回报文档。</summary>
-public enum SuperagentNoticeAction
+public enum AgentNoticeAction
 {
     None,
     Todo,
@@ -3124,10 +3124,10 @@ public enum SuperagentNoticeAction
 /// Super 会话提示行（设计文档 §3.4 / §3.6）：TODO「需你处理」与派发会话结果回报。
 /// 文案 + 一个可点动作；动作由宿主挂 <see cref="Activated"/> 后执行（先切工作区再开面板）。
 /// </summary>
-public sealed partial class SuperagentNoticeRow : TranscriptRow
+public sealed partial class AgentNoticeRow : TranscriptRow
 {
-    public SuperagentNoticeRow(string text, string? actionText = null,
-        SuperagentNoticeAction action = SuperagentNoticeAction.None, string? target = null)
+    public AgentNoticeRow(string text, string? actionText = null,
+        AgentNoticeAction action = AgentNoticeAction.None, string? target = null)
     {
         Text = text;
         ActionText = actionText ?? "";
@@ -3139,14 +3139,14 @@ public sealed partial class SuperagentNoticeRow : TranscriptRow
 
     public string ActionText { get; }
 
-    public SuperagentNoticeAction Action { get; }
+    public AgentNoticeAction Action { get; }
 
     /// <summary>动作目标：TODO 页为工作区 cwd，回报文档为绝对路径。</summary>
     public string Target { get; }
 
-    public bool HasAction => Action != SuperagentNoticeAction.None && Target.Length > 0;
+    public bool HasAction => Action != AgentNoticeAction.None && Target.Length > 0;
 
-    public event Action<SuperagentNoticeRow>? Activated;
+    public event Action<AgentNoticeRow>? Activated;
 
     [RelayCommand]
     private void Activate() => Activated?.Invoke(this);

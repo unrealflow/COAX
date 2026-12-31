@@ -151,7 +151,7 @@ public static class MemoryGuard
     private static List<long> LargePrivateRegionsMb()
     {
         var sizes = new List<long>();
-        if (!DiagnosticsEnabled) return sizes;
+        if (!DiagnosticsEnabled || !OperatingSystem.IsWindows()) return sizes;
         Interlocked.Increment(ref _bigRegionScans);
         try
         {
@@ -655,6 +655,7 @@ public static class MemoryGuard
     /// </summary>
     private static bool RefreshProcessCounters()
     {
+        if (!OperatingSystem.IsWindows()) return RefreshProcessCountersUnix();
         var counters = new PROCESS_MEMORY_COUNTERS_EX2
         {
             cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>(),
@@ -684,14 +685,61 @@ public static class MemoryGuard
         return ok;
     }
 
+    /// <summary>
+    /// 非 Windows 平台的进程计数（Linux / macOS）：使用 BCL 的 Process 读数，
+    /// 专用字节 / 工作集 / 峰值走同一快照字段，避免调用 Win32 入口导致启动崩溃。
+    /// </summary>
+    private static bool RefreshProcessCountersUnix()
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            proc.Refresh();
+            var privateMb = proc.PrivateMemorySize64 / Mb;
+            Volatile.Write(ref _privateMb, privateMb);
+            Volatile.Write(ref _workingSetMb, proc.WorkingSet64 / Mb);
+            Volatile.Write(ref _wsPeakMb, proc.PeakWorkingSet64 / Mb);
+            Volatile.Write(ref _privatePeakMb, privateMb);
+            Volatile.Write(ref _pwspMb, -1);
+            Volatile.Write(ref _faults, 0);
+            if (privateMb > Volatile.Read(ref _privIntervalMaxMb))
+                Volatile.Write(ref _privIntervalMaxMb, privateMb);
+            _sampledOnce = true;
+            Interlocked.Increment(ref _sampleVersion);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static void Sample()
     {
         var now = Environment.TickCount64;
         RefreshProcessCounters();
 
-        var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        if (GlobalMemoryStatusEx(ref mem))
-            Volatile.Write(ref _availMb, (long)(mem.ullAvailPhys / Mb));
+        if (OperatingSystem.IsWindows())
+        {
+            var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref mem))
+                Volatile.Write(ref _availMb, (long)(mem.ullAvailPhys / Mb));
+        }
+        else
+        {
+            try
+            {
+                foreach (var line in File.ReadLines("/proc/meminfo"))
+                {
+                    if (!line.StartsWith("MemAvailable:", StringComparison.Ordinal)) continue;
+                    var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2 && long.TryParse(parts[1], out var kb))
+                        Volatile.Write(ref _availMb, kb / 1024);
+                    break;
+                }
+            }
+            catch { }
+        }
 
         try
         {

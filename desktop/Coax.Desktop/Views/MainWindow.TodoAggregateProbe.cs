@@ -9,7 +9,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Coax.Desktop.Services;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using Coax.Desktop.Services.Todo;
 using Coax.Desktop.ViewModels;
 
@@ -112,7 +112,7 @@ public partial class MainWindow
 
             // ── TA1：多工作区共存，归属标签与 list_workspaces 一致 ──
             var rows = page.NeedsYou.Concat(page.Running).Concat(page.Pending).Concat(page.Done).ToList();
-            var listLabels = ((ISuperagentToolHost)vm).SuperagentListWorkspaces()
+            var listLabels = ((IAgentToolHost)vm).AgentListWorkspaces()
                 .ToDictionary(info => info.Path, info => info.Label, StringComparer.OrdinalIgnoreCase);
             var rowPaths = rows.Select(row => row.WorkspacePath)
                 .Where(path => path.Length > 0)

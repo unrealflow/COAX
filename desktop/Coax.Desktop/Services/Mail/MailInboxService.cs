@@ -540,7 +540,7 @@ public static class MailQuarantine
 
 /// <summary>
 /// 邮箱收信编排：读账户 / 规则 → 传输层取信 → 去重 / 限流 → 规则求值 → 派发或入队 → 写日志 / 游标。
-/// 只做编排，不碰 UI：<c>dispatch</c> 由宿主注入（生产走自动化 / Super agent 链路）。
+/// 只做编排，不碰 UI：<c>dispatch</c> 由宿主注入（生产走自动化 / Agent 链路）。
 /// </summary>
 public sealed class MailInboxService : IAsyncDisposable
 {

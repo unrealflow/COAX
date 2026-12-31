@@ -1,8 +1,9 @@
 # Super Agent 内核迁移 CodeAlta + .NET 11（TODO，2026-12-30）
 
-> 状态：**待实现**（本文件只定范围、顺序与验收口径，不落代码）。
-> 进度（2026-12-30）：T1.1 环境已就绪（.NET 11 SDK 11.0.101 安装并验证）；T1.2 全仓 TFM 已升 `net11.0`
-> 且解决方案 0 警告 0 错误；T1.3 AOT 验证中（已修 .NET 11 async Main 的 ILC 缺陷）；T2 已落 vendored 内核与宿主骨架。
+> 状态：**部分落地 · 默认能力缺口已修复**（T1/T2 骨架与 T3 清理已完成；2026-12-31 复核发现的默认能力缺口已按 §3.7「已修复记录」落地并经本地 mock 端点回合验证；Skills 目录扫描与子代理仍留待后续）。
+> 进度（2026-12-31）：T1.1/T1.2 完成（.NET 11 SDK 11.0.101，全仓 TFM `net11.0`，解决方案 0 Warning / 0 Error）；
+> T1.3 AOT 因本机无 clang/ILCompiler 未复验；T2 骨架已落 vendored 内核与宿主，但宿主默认能力存在缺口（§3.7）；
+> T3 已删除旧内核与全部单元测试工程。
 > 来源：用户 2026-12-30 原话——
 > 「1. 当前项目升级到 .net 11，并确保 AOT 编译通过
 > 2. 直接复制 CodeAlta 内所需模块的源码，然后按当前 COAX 的配置进行剪枝和修改，确保同一模块共用依赖，
@@ -132,8 +133,8 @@ desktop/
 
 ### 3.5 工具面与事件面
 
-- 工具：宿主作为 MCP 客户端连接桌面现有 `Services/McpBridge.cs`（loopback + Bearer），工具来源保持
-  `CoaxCommandRegistry.Describe()`（`coax_do` + 别名）与通用工具面；宿主不内置 shell / 文件编辑工具。
+- 工具：宿主与桌面能力通道（loopback + Bearer）并存，启用 CodeAlta 内置工具（`read_file / view_image / list_dir / grep / webget / shell_command / write_file / replace_in_file / delete_file_or_dir / rename_file_or_dir / apply_patch / request_user_input`，见 §3.7），工具来源保持
+  `CoaxCommandRegistry.Describe()`（`coax_do` + 别名）与桌面通用工具面；`apply_patch` 在 AnthropicMessages 传输下由 `BuiltInToolOverrides` 显式开启；启用内置后与桌面同名 MCP 工具（`read_file / list_dir / grep / webget`）由 `AgentToolBridge.GetRegisteredToolName` 追加 `_2` 后缀去重，桌面 `read_file`（支持跨工作区绝对路径与图片）保留作兜底读图通道。
 - 事件：宿主按行输出 `delta / thinking / tool.call / tool.result / usage / compaction / status / turn.end / error`，
   桌面投影到现有 `SessionRuntime` 行模型；字段与旧 `SuperagentWire` 的差异在 `Coax.AgentProtocol` 中一次性定义。
 - 审批：权限请求走宿主 → 桌面 → 审批卡，语义沿用现有 `PERMISSION_REQUIRED`。
@@ -163,7 +164,7 @@ desktop/
 | 去重 | 键为 `<identityBaseUrl>\|<modelId>`，`identityBaseUrl` 去掉末尾 `/v1`；Grok 与 dsh 实际配置合并后本机为 25 条、`Source = "grok+dsh"` |
 | 地址 | 模型对象的 `BaseUrl` 保留原路径；请求 URL 只在缺 `/v1` 时补，避免 `/v1/v1` |
 | 诊断 | `Diagnostics` 记录读到的文件、两来源条目数、`DuplicateMerges` 与跳过原因；`Load` / `TryGet` / `Diagnostics` 均不抛异常 |
-| 持久化 | 选中模型写 `agents.json` 的 `superagent.model`（Key 形式同上），推理强度写 `superagent.reasoningEffort`；Grok / dsh 配置只读不回写 |
+| 持久化 | 选中模型写 `agents.json` 的 `agent.model`（Key 形式同上），推理强度写 `agent.reasoningEffort`；Grok / dsh 配置只读不回写；旧 `superagent.*` 键不删不读不写（与 T3 冲突裁决一致） |
 
 **协议适配**
 
@@ -178,6 +179,44 @@ desktop/
 - `AH5/model-catalog`：在真实 `~/.grok` + `~/.dsh` 上跑解析，条目数、合并数、跳过原因与迁移前 `SuperagentModelCatalog` 基线一致（本机 25 条 / 全部 `grok+dsh`）。
 - `AH6/aot-no-anthropic-sdk`：AOT 发布产物中不存在 `Anthropic.dll`，ILC 无 IL2104 / IL3053。
 
+### 3.7 教程对照与默认能力缺口（2026-12-31 复核）
+
+仓内无 COAX 专属 Agent 教程（`grep -ri "教程\|tutorial"` 在仓库源码/文档无命中）；采用的外部参考为
+`lean-software-production/coding-agent-tutorial`（15 节迭代规格）、`ryzqi/learn-agent`（Agent Loop / 工具与文件边界 / 权限 / Hook / 子任务 / Skill / 压缩 / 记忆）与 CodeAlta `site/docs/principles.md`。逐项对照：
+
+| 能力 | 成熟默认 | 当前实况（`desktop/Coax.AgentHost/HostSession.cs` 与 `desktop/third_party/codealta`） | 判定 |
+|---|---|---|---|
+| 工具执行循环 | 读写文件、执行命令、搜索 | `HostSession` 以 `BuiltInToolOverrides = 全 false` 关闭全部 12 个内置工具；仅剩桌面能力通道 MCP 工具（`coax_*` / 桌面 `read_file / list_dir / grep / memory_* / web_search`） | 缺口：无内置 shell、写/改/删/重命名文件、`view_image`、`webget`、`apply_patch`、`request_user_input` |
+| 工作区指令文件 | 自动加载 `AGENTS.md` 等 | 内核 `AgentInstructionComposer` 支持 `AGENTS.md` / `CLAUDE.md` / `.claude/CLAUDE.md` / `.github/copilot-instructions.md`（从 `WorkingDirectory` 与 `ProjectRoots` 向上遍历），但宿主 `InstructionsAlreadyComposed = true` 全部跳过；仓库根实际为 `agent.md`（小写，不被内核文件名白名单命中） | 缺口：跳过 `Runtime Context`（日期/平台/默认 shell/工作目录/项目根）、`Project Context`、`Active Skills` |
+| 权限与边界 | 写操作/命令需确认，边界限制在工作区 | 权限分支只接 `AllowOnce / AllowForSession / Deny / Cancel`，`AllowAlways` 返回 `Unsupported permission decision 'AllowAlways'`；内核无会话级授权记忆；`ResolvePath` 接受任意绝对路径；`WriteGuard / CommandGuard / Environment` 未接；`PermissionMode` 未设 | 真实缺陷（`AllowAlways`）+ 边界缺口 |
+| 敏感信息脱敏 | 工具输出与日志脱敏 | 内核 `AgentSecretMasker`（最短 4 字符，1s 刷新，经 `AgentRuntimeOptions.SecretMasker` 注入，`BuildAvailableTools` 已传给内置工具，`MaskToolHandler` 拦截全部工具结果与异常）未注入宿主 | 缺口 |
+| 工具重名 | 名称唯一 | `AgentToolBridge.GetRegisteredToolName` 对重名追加 `_2` / `_3`；启用内置 `read_file / list_dir / grep / webget` 后桌面同名 MCP 工具被改名；AnthropicMessages 传输下 `apply_patch` 默认关闭，可由 `BuiltInToolOverrides` 显式开启 | 启用内置工具时需定取舍 |
+| 图片读取 | 内置读图 | 内置 `read_file` 遇图片失败并提示改用 `view_image`；`view_image` 返回 `Image` 结果项（base64）；桌面 MCP `read_file` 返回 `dataUri` 且 `McpToolBridge.CallAsync` 透传 `AgentToolResultItem.Image`；宿主系统提示仍写「read_file 可读任意路径的文件；图片会作为图像内容返回」 | 文案与内置语义冲突 |
+| Skills | 按需加载 `SKILL.md` | 内核无 `SKILL.md` 目录扫描器，只有 `AgentSession` 的 `skills_activate` 记录与 `AgentSkillPermissionRequest`；宿主未设 `BoundSkillNames` 且跳过 `Active Skills`；仓库有 `.agents/skills/perf/SKILL.md` | 缺口 |
+| 子代理/委托 | 可选 | 未复制 `CodeAlta.Orchestration`；内核仅枚举 `CollabAgentToolCall` / `Subagent`，无内置委托工具；`ParentSessionId / IsDelegatedChild` 仅数据结构 | 未实现（可选，需用户确认范围） |
+| 工具拦截/审计 | 可选 | 内核提供 `AgentToolInterceptor`（`BeforeToolCallAsync / AfterToolCallAsync`）；宿主未使用 | 未接入 |
+| 事件投影 | 工具调用与结果配对可见 | `HostProjection` 仅投影 `ParentActivityId is null` 的活动；内置工具活动的 `Details.arguments`、`ActivityId` 与 `CallId` 对齐、`AgentToolCallProjection` 对内置工具 diff/output 的覆盖未在真实回合验证 | 未验证 |
+| 审批选项一致性 | 选项与后端语义一致 | 桌面 `DescribeAgentPermission` 对 `commandExecution` / `fileChange` 额外提供 `allow_always`，宿主 `MapDecision` 原样传 `AllowAlways` → 必失败 | 真实缺陷 |
+
+**已修复记录（2026-12-31 用户确认方案 A 后落地）**：
+
+| 项 | 落地做法 | 位置 |
+|---|---|---|
+| 内置工具 | `BuiltInToolOverrides` 改为仅显式开启 `apply_patch`（`["apply_patch"] = true`），其余 10 个内置工具默认启用；`request_user_input` 保持不启用（`EnableUserInputTool` 默认 false 且宿主无 `OnUserInputRequest`） | `Coax.AgentHost/HostSession.cs` |
+| 指令组合 | `InstructionsAlreadyComposed` 改 `false`，内核照常生成 `# Runtime Context` / `# Project Context` / `# Active Skills`；新增 `WorkspaceInstructions.Load` 读工作区及向上各级的 `agent.md`（某目录有 `AGENTS.md` / `CLAUDE.md` / `.claude/CLAUDE.md` / `.github/copilot-instructions.md` 时跳过该目录的 `agent.md`；单文件上限 16384 字符，不改名用户文件） | `Coax.AgentHost/HostSession.cs`、`Coax.AgentHost/WorkspaceInstructions.cs`（新建） |
+| 边界与命令守卫 | `NewCreateOptions` / `NewResumeOptions` 补 `ProjectRoots`（工作目录绝对路径）、`WriteGuard`（`writableRoots = [工作目录]`、`InSandbox = true`）、`CommandGuard`（`DestructiveCommandPolicy.TryFindViolation(command, hostRules: true, out reason)` 命中即拒）、`Environment = AgentProcessEnvironment.Empty`；`DestructiveCommandPolicy` 从 `Coax.Desktop/Services/` 移至 `Coax.AgentProtocol/`（namespace `Coax.AgentProtocol`），调用点 `HostToolBridge.cs:896`、`TerminalGuardScript.cs:94-95`、`TerminalInputGuard.cs:47` | `Coax.AgentHost/HostSession.cs`、`Coax.AgentProtocol/DestructiveCommandPolicy.cs` |
+| 密钥脱敏 | 宿主构造 `AgentSecretMasker(CollectSecrets)` 并存入 `AgentRuntimeOptions.SecretMasker`；`CollectSecrets` 收 `agents.json` 的 `search.apiKey` / `vpn.secret` / `vpn.subscriptionUrl` / `vpn.externalController` / `orchestrator.planner.apiKey` / `wci.llm.apiKey` / `viewImage.llm.apiKey`；每回合把模型 `ApiKey` / `ApiKeyEnv` 的值 `Retain` 后 `Refresh` | `Coax.AgentHost/HostSession.cs` |
+| 权限选项与放行记忆 | 桌面 `DescribeAgentPermission` 删 `allow_always` 选项（只留 Allow once / Allow for this session / Cancel）；宿主 `MapDecision` 把 `allow_for_session` 与 `allow_always` 都映射为 `AllowForSession` 并记入按 `Kind` 的会话级放行表（`_sessionAllowedKinds`）；同会话再次请求同 `Kind` 且 `RequiresUserDecision == false` 时直接返回 `AllowForSession`，不再发审批事件；切换会话与 `DisposeAsync` 时清空 | `Coax.Desktop/ViewModels/MainWindowViewModel.AgentApproval.cs`、`Coax.AgentHost/HostSession.cs` |
+| MCP 重名工具 | `McpToolBridge.ListToolsAsync` 预置 `AgentBuiltInToolFactory.BuiltInToolNames`（排除 `request_user_input`）到 `usedNames`，桌面通道的 `read_file` / `list_dir` 等同名工具经 `AgentToolBridge.GetRegisteredToolName` 注册为 `read_file_2` / `list_dir_2`，`CallAsync` 按表反查原名 | `Coax.AgentHost/McpToolBridge.cs` |
+| 系统提示 `【图片】` 段 | 改为说明 `view_image` 读任意路径图片（长边 2000）、能力通道 `read_file` 重名为 `read_file_2`（可读图片，长边 1568）、临时目录图片勿写进 TODO | `Coax.AgentHost/HostSession.cs` |
+
+**取舍与未验**：
+
+- `PermissionMode` 未传（内核仅透传，`PermissionModes = []`）。
+- `ResumeAsync` / `CompactAsync` 调 `NewResumeOptions` 时 `workingDirectory` 传 `null`，这两条路径 `ProjectRoots` 为空、不注入工作区 `agent.md` 与 Runtime Context 工作目录（后续可改从会话记录取回，待确认）。
+- Skills 目录扫描与子代理（`CodeAlta.Orchestration`）不在本轮默认修复范围，单列后续。
+- 验证方式：Linux 下 `dotnet build desktop/Coax.slnx --artifacts-path /tmp/coax-artifacts --no-restore` 0 Warning / 0 Error；本地 mock Anthropic 端点向 `Coax.AgentHost` 发 `turn`，核实 `tools` = 11 个内置工具（含 `apply_patch`，无 `request_user_input`）、`read_file_2` / `list_dir_2` 改名、系统提示含工作区 `agent.md` 与 Runtime Context、工具结果里模型密钥被替换为 `***`、越界 `write_file` 被拒、`Remove-Item $HOME -Recurse` 被命令守卫拒、`allow_for_session` 后同回合后续 `shell_command` 不再触发审批（1 次审批）；Xvfb 下 `Coax.Desktop` 启动存活且 `Coax.AgentHost` ping/pong 正常。未验证：真实大模型端点下的完整多回合与 Windows AOT 产物。
+
 ## 4. 任务 T3：清除旧版 SuperAgent（无回退）
 
 ### 4.1 删除清单
@@ -188,7 +227,7 @@ desktop/
 | 服务 | `desktop/Coax.Desktop/Services/Superagent/` 39 个文件中除模型层外的全部：`SuperagentWire`、`SuperagentIpcChatClient`、`SuperagentHostProcess`、`SuperagentCapabilityServer`、`SuperagentSession`、工具桥与压缩管线等 |
 | **保留并迁移** | `SuperagentModel.cs`、`SuperagentModelCatalog.cs`、`SuperagentBaseUrl.cs`、`SuperagentPolicy.cs`（模型 / 推理强度部分）、`AnthropicMessagesChatClient.cs`：迁往 `Coax.AgentProtocol` 与新宿主（§3.6），路径变化、行为不变；Grok / dsh 读取规则是硬性保留项 |
 | ViewModel / View | `MainWindowViewModel.Superagent*.cs`（4 个）、`Views/MainWindow.SuperagentProbe.cs` |
-| 测试 | `desktop/Coax.Desktop.Tests/Superagent/` 29 个文件中除模型层外的全部，及引用其类型的共享测试辅助；保留 `SuperagentModelCatalogTests`、`AnthropicMessagesChatClientTests`、`AnthropicMessagesChatClientRetryTests`、`SuperagentPolicyTests` 并随源码迁移 |
+| 测试 | 2026-12-31 按用户要求删除全部单元测试：整个 `desktop/Coax.Desktop.Tests/`（含迁移后保留的 `AgentModelCatalogTests`、`AnthropicMessagesChatClientTests`、`AnthropicMessagesChatClientRetryTests`、`AgentPolicyTests`）与 `server/ChatACP.WorkerServer.Tests/` 均删除；仅保留非 xunit 的 `Coax.Spike` 与 `Coax.MailService --selftest` |
 | 命令 | `CoaxCommandRegistry` 中 superagent 相关命令（`superagent.reload` 等）与 `agents.json` 中 `superagent.*` 键的读写 |
 | 脚本 | `build.ps1`、`run.ps1`、`desktop/build-aot-stage.ps1`、`build-aot.ps1`、`publish-aot.ps1`、`publish.ps1`（含 `-SkipSuperAgent`）、`run-aot.ps1`、`scripts/agent/probe.ps1`（`superagent` 场景与 `SA*` 断言）、`scripts/build/package-integrity.ps1` |
 | 数据 | 旧 `~/.chatacp/superagent*` 会话文件：不删用户数据，只删除读写代码；首启不再创建 |
@@ -203,7 +242,7 @@ desktop/
 **验收**
 
 1. `rg -i superagent desktop scripts` 仅命中 `third_party` 之外的历史文档与迁移说明，代码零命中。
-2. `dotnet build desktop/Coax.slnx` 0 error；`dotnet test desktop/Coax.Desktop.Tests` 全绿（基线 3 个既有失败除外，需先确认）。
+2. `dotnet build desktop/Coax.slnx` 0 error / 0 warning（单测工程已删除，无 `dotnet test` 验收项）。
 3. `probe.ps1 shot superagent` 场景已不存在；`probe.ps1 -List` 不含 `SA*`。
 4. 全仓无 `SkipSuperAgent`、`COAX_SUPERAGENT_EXE`、`superagent.reload`。
 5. 桌面 mock 启动与真实 AOT 启动各一次，无「子进程缺失 / 版本过旧」提示。
@@ -237,7 +276,7 @@ T3 放在 T2 验收通过之后，避免删除后无法对照行为；T3 完成�
 - 剪枝删错类型会导致工具、审批或压缩链路缺失，验收以「真实一轮回合 + 探针」为准，不以编译通过为准。
 - 旧内核删除后没有回退路径，T3 前必须完成 T2 的全部验收。
 
-## 7.1 实施记录（2026-12-30）
+## 7.1 实施记录（2026-12-30 ~ 2026-12-31）
 
 | 项 | 结果 |
 |---|---|
@@ -255,6 +294,23 @@ T3 放在 T2 验收通过之后，避免删除后无法对照行为；T3 完成�
 | AOT 告警（已修） | 桌面 ILC 曾报 `Failed to load assembly 'Microsoft.Extensions.DependencyInjection.Abstractions'`；把 `Microsoft.Extensions.DependencyInjection` 从 8.0.1 升到 11.0.0 后消失 |
 | AOT 告警（遗留） | `Coax.Spike` 仍是 top-level `await`，ILC 报 `AsyncHelpers.HandleAsyncEntryPoint`（`will always throw`）；Spike 为开发工具，发布用 `-SkipSpike`，待后续改同步入口 |
 | AOT 告警（上游） | Avalonia 12.1.4 的 `MicroCom...CreateTargetForHwnd` 两条 `UnmanagedCallersOnly` 告警，属三方代码 |
+| T3 删除 | `desktop/Coax.SuperAgent/` 整目录删除；`Services/Superagent/` 除模型层外全部删除，保留项迁入 `Coax.AgentProtocol/` 与 `Services/Agent/`；`MainWindowViewModel.Superagent*.cs`（4 个）与 `Views/MainWindow.SuperagentProbe.cs` 删除并改名为 `MainWindowViewModel.Agent*.cs` / 新宿主探针；`desktop/Coax.slnx` 去掉 `Coax.SuperAgent` 并保留 `Coax.Desktop.Tests` |
+| T3 命名清理 | `desktop` / `scripts` 下 `grep -i superagent`（排除 `third_party`、`bin`、`obj`）零命中；`SkipSuperAgent`、`COAX_SUPERAGENT_EXE`、`superagent.reload` 全仓代码零命中 |
+| T3 测试迁移 | `Coax.Desktop.Tests/Superagent/` 29 个文件除保留的 4 个外全部删除；4 个保留测试改名迁入 `Coax.Desktop.Tests/Agent/`（`AgentModelCatalogTests`、`AnthropicMessagesChatClientTests`、`AnthropicMessagesChatClientRetryTests`、`AgentPolicyTests`）；共享测试辅助（`B1cPersistenceTests`、`MailCoreTests`、`CrossStackContractTests`、`TodoAutopilotTests`、`B4aEventTests`、`B4aC13Tests`、`TodoStoreTests`、`SessionStreamViewModelTests`）改用 `Coax.AgentProtocol` 命名空间；`Coax.Desktop.Tests.csproj` 删除指向旧源码的 4 条 `Compile Include`，新增 `Coax.Acp` / `Coax.AgentProtocol` 两个 `ProjectReference` 与 `<Using Include="Coax.AgentProtocol" />`；`Coax.AcpHost.csproj` 恢复 `InternalsVisibleTo Coax.Desktop.Tests` |
+| T3 脚本迁移 | `build.ps1` / `run.ps1` / `publish.ps1` / `publish-aot.ps1` / `build-aot.ps1` / `run-aot.ps1` / `build-aot-stage.ps1` / `package-integrity.ps1` 全部把 SuperAgent 接线改为 AgentHost（`-RequireAgentHost`、`Coax.AgentHost.exe`、`MISSING-AGENTHOST` 等）；`scripts/agent/probe.ps1` 删除 `superagent` / `superagent-live` 场景与 `COAX_PROBE_SUPERAGENT` / `COAX_PROBE_SUPERAGENT_LIVE`，`Build-SuperAgentInto` 改为 `Build-AgentHostInto`，清理正则 `coax-superagent-` 改 `coax-agent-`；`automation-super` 场景保留（对应 `COAX_PROBE_AUTOMATION_SUPER`，语义为自动化目标 Super / 全部工作区） |
+| 冲突裁决（待用户确认） | §3.6 写「`agents.json` 的 `superagent.model` / `superagent.reasoningEffort`」，与 T3「全仓无 `superagent.*` 键读写」冲突。当前按 T3 执行：`AgentPolicy.Section = "agent"`，键为 `agent.model` / `agent.reasoningEffort`；旧 `~/.chatacp/agents.json` 中的 `superagent.*` 不删不读 |
+| D3 会话存储 | `AgentStore` 根改 `~/.chatacp/agent`（旧 `~/.chatacp/superagent*` 不删不读）；宿主运行目录 `~/.chatacp/agent-host` |
+| 构建验证（本会话） | `dotnet build desktop/Coax.Desktop.Tests/Coax.Desktop.Tests.csproj -c Debug`：0 Warning / 0 Error；`dotnet build desktop/Coax.Desktop -c Debug`：0 Warning / 0 Error；`dotnet build desktop/Coax.slnx --artifacts-path /tmp/coax-artifacts`：9 工程 0 Warning / 0 Error；`dotnet build desktop/Coax.AgentHost -c Release`：0 Warning / 0 Error |
+| 测试验证（本会话） | `dotnet test desktop/Coax.Desktop.Tests --artifacts-path /tmp/coax-artifacts`：1486 用例，1397 通过，89 失败。失败归类：25 例 `kernel32.dll` DllNotFound（Linux 无 Win32）、22 例 `RepoRoot` / 相对路径 / `artifacts-path=/tmp` 导致找不到仓库根、Windows 文件锁/路径/进程行为差异若干、3 例 TODO 基线既有失败（`RequireSuperVerification=false` 临时门禁）、1 例 `B2cSessionLifecycleTests` 因 `ReplayTranscriptAsync` 调 `MemoryGuard.PrivateMb` 触发 `kernel32.dll`。**迁移相关回归 1 处已修**：`AnthropicMessagesChatClient` 的 `InputTokenCount` 被新代码误算为 `input+cache_read+cache_creation`（期望 12 实得 24），已恢复旧口径（`InputTokenCount = input`，`TotalTokenCount = input+output`，`AdditionalCounts` 只放 `cache_creation_input_tokens`）；修复后 `Coax.Desktop.Tests.Agent` 50/50 通过 |
+| 单元测试清理（2026-12-31） | 按用户「删除所有单元测试」要求删除：`desktop/Coax.Desktop.Tests/`（196 文件）、`server/ChatACP.WorkerServer.Tests/`（52 文件）、`server/tests/TestAgent/echo-agent.mjs`、`server/ChatACP.WorkerServer.Core/Workers/InternalsVisibleTo.cs`。同步清理：`desktop/Coax.slnx` 与 `server/ChatACP.WorkerServer.slnx` 去掉测试工程；`Coax.AcpHost` / `Coax.Acp` / `Coax.AgentProtocol` / `Coax.Desktop` 四个 csproj 去掉 `InternalsVisibleTo Coax.Desktop.Tests`。保留：`Coax.MailService/SelfTest.cs`（`--selftest` 自检 CLI）、`Coax.Spike`（场景探针工程，非 xunit 单测）、`Coax.Acp`→`Coax.Spike` / `Coax.AgentProtocol`→`Coax.Desktop,Coax.Spike` 的 `InternalsVisibleTo` |
+| Linux 启动修复（2026-12-31） | 在 Xvfb (`:98`, 1280x800x24) 实跑 `Coax.Desktop` 复现并修复：`Services/MemoryGuard.cs` 的 `RefreshProcessCounters` / `Sample` / `LargePrivateRegionsMb` 原先无条件调用 `kernel32.dll` / `psapi.dll`，在 Linux 上抛 `DllNotFoundException` 致启动 `Aborted`；现加 `OperatingSystem.IsWindows()` 分支，非 Windows 用 `System.Diagnostics.Process` 的 `PrivateMemorySize64` / `WorkingSet64` / `PeakWorkingSet64` 与 `/proc/meminfo` 的 `MemAvailable` 采样，`_pwspMb = -1`（日志 `pwsp=NA`）。`Program.ResolveMockAgent()` 原先硬编码 `Coax.MockAgent.exe` 与 `Debug/Release` 目录，在 Linux 上找不到产物；现按平台取 `Coax.MockAgent`，并支持 `artifacts-path` 的 `bin/Coax.MockAgent/{debug,release}` 布局 |
+| 构建与启动验证（2026-12-31） | `dotnet build desktop/Coax.slnx --artifacts-path /tmp/coax-artifacts --no-restore`：0 Warning / 0 Error。Xvfb `DISPLAY=:98` 下 `./Coax.Desktop --cwd /tmp`（不带 `--mock`）启动后进程存活、`COAX_START_TRACE` 打点到 `hook.end` / `startup.deferred.end`、无 crash 文件；X11 窗口树显示 `0x20000c 'tmp' 1440x900 map_state=2`（可见）。带 `--mock` 同样启动存活、窗口可见。`pgrep` 均无 `Coax.MockAgent` 常驻进程（mock 按需拉起或运行时再连）。未验证：带真实 agent 的完整会话交互、带桌面环境的 X11/Wayland 物理桌面（仅在 Xvfb 虚拟显示验证） |
+| 环境限制 | 本会话为 Linux，无 `pwsh`、无 clang、无 `runtime.linux-x64.microsoft.dotnet.ilcompiler` 包，AOT 无法在本机重跑；脚本改动未执行验证；AH1–AH6 未在本会话执行；桌面 mock / 真实 AOT 启动未验证；`publish-aot.ps1` 的 `$runtimeFrameworkVersion = '10.0.16'` 在 .NET 11 TFM 下未核实；工作区挂载 4.9GB 放不下全量 `dotnet build desktop/Coax.slnx`（`bin` 约 2.5GB），已清理各工程 `bin` 回收空间 |
+
+| 教程对照（2026-12-31） | 仓内无 COAX 专属 Agent 教程，采用外部参考（`lean-software-production/coding-agent-tutorial`、`ryzqi/learn-agent`、CodeAlta `site/docs/principles.md`），结论见 §3.7：宿主以 `BuiltInToolOverrides` 全 false 关闭 12 个 CodeAlta 内置工具、`InstructionsAlreadyComposed = true` 跳过 Runtime Context / Project Context / Active Skills、未注入 `SecretMasker / Environment / WriteGuard / CommandGuard`、未设 `PermissionMode` 与 `BoundSkillNames`；仓库根 `agent.md`（小写）不命中内核指令文件白名单；Skills 无目录扫描器与注入；子代理未复制 `CodeAlta.Orchestration` |
+| 默认能力缺口修复（2026-12-31） | 按用户确认的方案 A 落地 §3.7 全部修复项（内置工具、指令组合、WriteGuard/CommandGuard、SecretMasker、会话级放行、MCP 重名 `_2`、`【图片】` 文案、`DestructiveCommandPolicy` 迁 `Coax.AgentProtocol`）；`dotnet build desktop/Coax.slnx --artifacts-path /tmp/coax-artifacts --no-restore` 0 Warning / 0 Error；mock 端点回合验证 tools=11（含 `apply_patch`、无 `request_user_input`）、`read_file_2`/`list_dir_2`、系统提示含工作区 `agent.md` 与 Runtime Context、密钥脱敏为 `***`、越界写被拒、`Remove-Item $HOME -Recurse` 被拒、会话级放行 1 次审批；Xvfb 下桌面存活 + AgentHost ping/pong 通过；未验证真实模型端点与 Windows AOT |
+| 审批缺陷（2026-12-31） | 桌面 `DescribeAgentPermission` 对 `commandExecution` / `fileChange` 提供 `allow_always`，宿主 `MapDecision` 映射为 `AllowAlways`，但 CodeAlta 内置工具工厂对该两类的权限分支只处理 `AllowOnce / AllowForSession / Deny / Cancel`，`AllowAlways` 落入 `Unsupported permission decision 'AllowAlways'`；且内核无会话级授权记忆，`AllowForSession` 与 `AllowOnce` 等价 |
+| 文档/脚本残留（2026-12-31 已修） | `README.md`：`SuperAgent → AgentHost`、`net10.0 → net11.0`、`cd D:\SDK\COAX → cd COAX`；本 todo：状态、§3.5 内置工具口径、§3.6 持久化键改 `agent.*`、§4.1 测试行与 §4.3 验收去 `dotnet test`。仍为历史引用（未改）：`server/ChatACP.WorkerServer.Core/Workers/WorkspacePolicy.cs:8` 注释、`run.ps1:88` / `scripts/agent/probe.ps1` 注释中的 Super 字样、`AgentCapabilityServer` / `AgentTools` / `MainWindowViewModel.AgentApproval` 注释中的 Super 字样 |
 
 ## 8. 参考
 

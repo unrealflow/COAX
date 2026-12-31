@@ -31,7 +31,7 @@ namespace Coax.Desktop.Views;
 /// <item>MP6 页面三钮存在、命中可点、最小化命令真的执行（可见性按当前窗口）。</item>
 /// <item>MP10 / MP11 TODO 页打开时切到另一工作区再切回：主面板保持、TODO 页按所属 state 重绑、页面仍可见。</item>
 /// </list>
-/// 只走生产命令（ToggleTodoPage / ToggleAutomationPage / OpenAgent / ShowFilesPane / ActivateSuperAgent），不另建路径。
+/// 只走生产命令（ToggleTodoPage / ToggleAutomationPage / OpenAgent / ShowFilesPane / ActivateAgent），不另建路径。
 /// 报告写 <c>90-mainpanel.probe.txt</c>；自接线路径用 <c>COAX_PROBE_MAINPANEL_OUT</c> /
 /// <c>COAX_PROBE_MAINPANEL_EXIT</c>，给 <c>--shot</c> 时由 CaptureEvidenceAsync 的同一分发调用。
 /// </summary>
@@ -246,7 +246,7 @@ public partial class MainWindow
 
         await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleTodoPageCommand.Execute(null));
         await Task.Delay(500);
-        await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateAgentCommand.Execute(null));
         await Task.Delay(900);
         var superIn = vm.IsSuperSurface;
         Check("MP4/super",

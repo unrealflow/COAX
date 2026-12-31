@@ -38,7 +38,7 @@ public sealed class SessionRuntime
     public ContextBudget.LiveUsageGate LiveUsageGate { get; } = new();
 
     /// <summary>
-    /// 本会话的 ACP 连接。Super agent 的全局会话没有 ACP 连接（<see cref="IsSuperagent"/> 为 true 时为 null），
+    /// 本会话的 ACP 连接。Agent 的全局会话没有 ACP 连接（<see cref="IsAgent"/> 为 true 时为 null），
     /// 读取它之前按表面判定。
     /// </summary>
     public GrokSession? Session { get; init; }
@@ -49,10 +49,10 @@ public sealed class SessionRuntime
     public SessionController? Controller { get; set; }
 
     /// <summary>
-    /// Super agent 的全局会话（设计文档 §3.1）：不进任何 <see cref="WorkspaceState.Sessions"/>、
+    /// Agent 的全局会话（设计文档 §3.1）：不进任何 <see cref="WorkspaceState.Sessions"/>、
     /// 不走会话注册与 <c>Hook</c>、不占进程额度；只借用会话流的渲染与分页能力。
     /// </summary>
-    public bool IsSuperagent { get; init; }
+    public bool IsAgent { get; init; }
 
     /// <summary>
     /// 本会话的子代理生命周期（attempt_id + 通知序号去重）：

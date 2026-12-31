@@ -6,7 +6,7 @@ namespace Coax.Desktop.Services.Todo;
 
 /// <summary>
 /// TODO 状态机（设计文档 §3.3）。Paused 会在下一次接管时继续，其余终态不会自动再调度。
-/// <see cref="Review"/> 是执行会话提交完成申请后的中间态：调度器不再派回合，等 Super agent 验证。
+/// <see cref="Review"/> 是执行会话提交完成申请后的中间态：调度器不再派回合，等 Agent 验证。
 /// </summary>
 public enum TodoStatus
 {
@@ -17,24 +17,24 @@ public enum TodoStatus
     Blocked,
     Failed,
     Cancelled,
-    /// <summary>执行会话已提交完成申请，等待 Super agent 验证；无人验证时停在这里，不会被自报成 Done。</summary>
+    /// <summary>执行会话已提交完成申请，等待 Agent 验证；无人验证时停在这里，不会被自报成 Done。</summary>
     Review,
 }
 
 /// <summary>完成申请的结论（<see cref="TodoItem.Review"/>）。</summary>
 public enum TodoReviewState
 {
-    /// <summary>已提交，等待 Super agent 验证。</summary>
+    /// <summary>已提交，等待 Agent 验证。</summary>
     Requested,
-    /// <summary>Super agent 复核通过，条目已转 Done。</summary>
+    /// <summary>Agent 复核通过，条目已转 Done。</summary>
     Approved,
-    /// <summary>Super agent 复核未通过，条目已退回待处理。</summary>
+    /// <summary>Agent 复核未通过，条目已退回待处理。</summary>
     Rejected,
 }
 
 /// <summary>
 /// 完成申请与验证记录：谁在何时申请、谁在何时验证、依据与结论。
-/// 只有 Super agent 的确认动作能把 <see cref="TodoReviewState.Approved"/> 写进队列。
+/// 只有 Agent 的确认动作能把 <see cref="TodoReviewState.Approved"/> 写进队列。
 /// </summary>
 public sealed class TodoReviewRequest
 {

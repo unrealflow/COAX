@@ -5,7 +5,7 @@ namespace Coax.Desktop.ViewModels;
 
 /// <summary>
 /// 后台工作区访问：按路径取驻留状态与运行时（必要时建立），全程不切当前视图、不抢前台。
-/// 供 TODO 自动驾驶、Super agent 工作流 / 会话与自动化目标工作区共用。
+/// 供 TODO 自动驾驶、Agent 工作流 / 会话与自动化目标工作区共用。
 /// </summary>
 public partial class MainWindowViewModel
 {

@@ -10,9 +10,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 |---|---|
 | `desktop/` | 全新 Avalonia 桌面端（`Coax.Desktop` 壳 + `Coax.Acp` 会话内核 + `Coax.Spike` 验证器 + `Coax.MockAgent` 零额度模拟 agent） |
 | `server/ChatACP.WorkerServer.Core/` | 复用的 C# 核心资产（AcpClient、Workers、Workflow/Rhai、TextDiff、写管线等），桌面端 ProjectReference 引用 |
-| `server/ChatACP.WorkerServer.Tests/` | Core 的单元测试 |
 | `server/thirdparty/` | MCP 脚本（`*mcp.mjs`），由 Core 的 `AgentManager` 运行时加载 |
-| `server/tests/TestAgent/` | Core 测试用的 echo-agent 假 agent |
 | `docs/design/` | 设计文档（按待实现 / 已完成 / 废弃分类；索引见 `docs/design/README.md`） |
 | `docs/rendering.md` | COAX 与 Avalonia 当前渲染管线的解释文档（渲染后端、合成模式、离屏层与抓帧） |
 
@@ -23,22 +21,22 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 
 | 脚本 | 作用 | 常用调用 |
 |---|---|---|
-| `build.ps1` | 默认把**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）发布到中间目录 `artifacts\win-x64-stage` + 编出 `Coax.MockAgent`；源码与参数未变且发布清单/文件哈希/编译 XAML 校验通过时直接跳过；stage 损坏时自动清理 Desktop RID 缓存重编 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制干净重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Tests` 追跑 server 单测；`-Detailed` 详细日志 |
-| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根；启动前按发布清单校验 stage 与最终目录（文件哈希、编译 XAML、当前源码指纹），随后才复制/启动 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net10.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
+| `build.ps1` | 默认把**合规包**（`Release`、win-x64 自包含、无 PDB、≤200 MiB）发布到中间目录 `artifacts\win-x64-stage` + 编出 `Coax.MockAgent`；源码与参数未变且发布清单/文件哈希/编译 XAML 校验通过时直接跳过；stage 损坏时自动清理 Desktop RID 缓存重编 | `pwsh -File build.ps1`；`-SingleFile` 单文件形态；`-SingleFile -Compress` 压缩单文件（约 47 MiB）；`-Dev` 只做开发编译（保留 PDB）；`-Dev -Fast` 只编 `Coax.Desktop.csproj`；`-Force` 强制干净重编；`-Kill` 无条件结束运行中的实例；`-NoKill` 遇到占用直接退出码 3；`-Detailed` 详细日志 |
+| `run.ps1` | 启动，默认用合规包 `artifacts\win-x64\Coax.Desktop.exe` + `--mock`（零额度）+ 工作目录=仓库根；启动前按发布清单校验 stage 与最终目录（文件哈希、编译 XAML、当前源码指纹），随后才复制/启动 | `pwsh -File run.ps1`；`-Dev` 改用开发产物 `bin\<cfg>\net11.0`；`-Live` 实发 agent；`-Cwd <dir>`；`-AutoRun "<文本>"`；`-Shot <dir> -ShotWait 30 -ShotExit -Wait`；`-NoBuild` |
 
 `desktop/publish.ps1` 是发布实现：目录形态默认，发布后递归删除 `*.pdb`（SkiaSharp/HarfBuzzSharp 会带入
 约 100 MiB 原生 PDB），并统计整包体积，残留 PDB 或超过 `-MaxSizeMB`（默认 200）即 `exit 1`。
 实测默认产物：`FORM folder  runtime=win-x64  self-contained`、`SIZE 106.0 MiB  FILES 223  PDB 0`、`ELAPSED 7.0s`。
 
 `build.ps1` 在编译/发布前只检查本次写入产物的占用：`artifacts\win-x64-stage` 里的 `*.exe` / `*.dll`、
-`desktop\Coax.MockAgent\bin\<cfg>\net10.0\Coax.MockAgent.exe`，以及 `-Dev` 时的 `bin` 产物。
+`desktop\Coax.MockAgent\bin\<cfg>\net11.0\Coax.MockAgent.exe`，以及 `-Dev` 时的 `bin` 产物。
 被实例锁住时自动结束对应实例（打印 `STOPPED pid=…`），再等到文件可写才开始（打印 `UNLOCKED waited=…s`），
 20 s 内未解锁则打印 `BUILD-BLOCKED locked=…` 并以退出码 3 结束。`-NoKill` 关闭自动结束，
 `-NoElevate` 关闭「普通权限结束不掉时提权 taskkill」这一兜底，`-Kill` 无条件结束 `Coax.Desktop` / `Coax.MockAgent`。
 最终目录 `artifacts\win-x64` 不由 `build.ps1` 解锁：`run.ps1` 在复制 stage 之前解锁它并结束占用实例。
 
 发布结束后 `publish.ps1` 在包目录根写 `.coax-package.json`：记录 runtime、源码指纹与参数、逐文件大小和 SHA256。
-写清单前会检查必需文件（Desktop、AcpHost、SuperAgent、MockAgent 及运行时文件）和 `Coax.Desktop.dll` 里
+写清单前会检查必需文件（Desktop、AcpHost、AgentHost、MockAgent 及运行时文件）和 `Coax.Desktop.dll` 里
 的已编译 XAML 标记（`XamlClosure_*` 嵌套类型；单文件形态只查载体文件）；失败打印 `PACKAGE-INVALID` 并退出 1，
 不会写形态标记或构建 stamp。校验助手在 `scripts/build/package-integrity.ps1`，被 build / publish / run 共用。
 
@@ -46,7 +44,7 @@ ChatACP 扩展（参照 `D:\SDK\ChatACP_Git` @ `4a693a9`，0.24.6），
 `NuGet.config`、`build.ps1`、`scripts/build/*.ps1`、以及影响产物的参数（`-Configuration`、`-Dev`、`-Fast`、
 `-SingleFile`、`-Compress`）算成指纹，成功后写到 `artifacts\.build-stamp-<变体>`。跳过还要求 stage 的清单和逐文件哈希通过；
 若清单缺失、文件哈希不符或 DLL 缺编译 XAML，打印 `CLEAN-REBUILD reason=stage-invalid`，删除
-`desktop\Coax.Desktop\bin|obj\<cfg>\net10.0\win-x64` 后重编（`-Force` 也走同样清理），避免死机留下的半成品被
+`desktop\Coax.Desktop\bin|obj\<cfg>\net11.0\win-x64` 后重编（`-Force` 也走同样清理），避免死机留下的半成品被
 MSBuild 增量缓存继续当成最新。下一次指纹一致且产物齐备就打印 `SKIP unchanged variant=…` 直接返回 0。
 
 `run.ps1` 包模式启动前用清单校验 stage 和最终目录：逐文件 size/SHA256 一致、无清单外文件、必需的宿主/运行时文件齐全、
@@ -72,25 +70,18 @@ MSBuild 增量缓存继续当成最新。下一次指纹一致且产物齐备就
 ## 构建与验证
 
 ```powershell
-cd D:\SDK\COAX
+cd COAX
 pwsh -File build.ps1 -Dev                            # 等价于下面的 desktop 手工命令（开发编译，保留 PDB）
 cd desktop
 dotnet build Coax.slnx -c Debug
 dotnet run --project Coax.Spike -c Debug -- all      # 三个场景，末行输出 RESULT: PASS/FAIL
-dotnet run --project Coax.Spike -c Debug -- basic D:\path\to\workdir
+dotnet run --project Coax.Spike -c Debug -- basic <workdir>
 ```
 
 `RESULT: PASS` 判据：basic 需 `stopReason=end_turn` 且助手文本含 `COAX-BASIC-OK`；bridge 需反向计数
 （`fs/read_text_file`、`fs/write_text_file`、`terminal/create`）非零且写读一致；billing 需
 `_x.ai/billing` 返回额度。
 
-Core 单测：
-
-```powershell
-cd server
-dotnet build ChatACP.WorkerServer.slnx
-dotnet test
-```
 
 ## 运行
 

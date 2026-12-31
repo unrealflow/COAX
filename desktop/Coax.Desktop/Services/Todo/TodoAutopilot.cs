@@ -1045,7 +1045,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return true;
         }
 
-        // Review = 执行会话已交完成申请：本项不再续跑，等 Super agent 验证（无 Super 时停在这里）。
+        // Review = 执行会话已交完成申请：本项不再续跑，等 Agent 验证（无 Agent 时停在这里）。
         if (after.Status is TodoStatus.Done or TodoStatus.Review or TodoStatus.Blocked or TodoStatus.Failed
             or TodoStatus.Cancelled)
         {
@@ -1313,7 +1313,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）提交完成申请；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
             : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道")
             + (RequireSuperVerification
-                ? "；提交的是完成申请，由 Super agent 验证后才算完成"
+                ? "；提交的是完成申请，由 Agent 验证后才算完成"
                 : "；宿主复核通过即直接标记完成");
         if (!continuing)
         {
@@ -1371,7 +1371,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 2. 完成后调用 todo_complete 提交完成申请（id={item.Id}）。{completeChannel}
    {completeBody}
    {(RequireSuperVerification
-       ? "这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Super 验证」，只有 Super agent 确认后才算完成。"
+       ? "这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Agent 验证」，只有 Agent 确认后才算完成。"
        : "宿主会先复核证据，通过后本项直接标记 Done（当前已临时关闭 Super 验证）。")}
    evidence 要能被宿主复核：
    - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
@@ -1523,7 +1523,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
     }
 
     /// <summary>
-    /// 临时开关（2026-12-30）：false = 撤销「完成申请必须等 Super agent 验证」的门禁，
+    /// 临时开关（2026-12-30）：false = 撤销「完成申请必须等 Agent 验证」的门禁，
     /// todo_complete 还原成 Super 验证引入前的完成路径，宿主复核通过直接落 Done。
     /// 恢复门禁时改回 true，Review 验证链路保留。
     /// </summary>
@@ -1550,7 +1550,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 ["id"] = id,
                 ["status"] = "review",
                 ["awaitingVerification"] = true,
-                ["message"] = "完成申请已提交，等待 Super agent 验证；不要重复提交",
+                ["message"] = "完成申请已提交，等待 Agent 验证；不要重复提交",
             };
         // 状态闸门是黑名单：Pending（还没认领）与 Cancelled（用户撤销）之外都接受，
         // 包括 Paused / Blocked / Failed——它们的活可能已经做完，只是没走完上报。
@@ -1615,7 +1615,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             };
         }
 
-        // 申请不等于完成：落 Review，由 Super agent 的 todo.complete 验证后才转 Done。
+        // 申请不等于完成：落 Review，由 Agent 的 todo.complete 验证后才转 Done。
         if (!_store.RequestReview(id, evidence, handoff, summary, verification.WeakEvidence, "agent"))
             return Error("TODO_WRITE_FAILED", "完成申请落盘失败（队列可能被隔离或锁超时）");
         _host.Log($"[todo] {item.ShortId} 提交完成申请，等待 Super 验证（weak={verification.WeakEvidence}）", "todo");
@@ -1627,7 +1627,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ["status"] = "review",
             ["awaitingVerification"] = true,
             ["weakEvidence"] = verification.WeakEvidence,
-            ["message"] = "完成申请已受理；Super agent 验证通过后才算 Done",
+            ["message"] = "完成申请已受理；Agent 验证通过后才算 Done",
             ["checks"] = checks,
         };
     }
@@ -1643,7 +1643,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return Error("TODO_ALREADY_DONE", "该条目已完成");
         if (item.Status == TodoStatus.Review)
             return Error("TODO_AWAITING_VERIFICATION",
-                "该条目已提交完成申请，等待 Super agent 验证；如需重做请让用户先点重试");
+                "该条目已提交完成申请，等待 Agent 验证；如需重做请让用户先点重试");
         var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "; needs a human: " + need;
         if (!_store.Block(id, detail, "agent")) return Error("TODO_WRITE_FAILED", "阻塞状态落盘失败");
         _host.Notify(new TodoNotification("TODO needs you", item.ShortId + " " + item.EffectiveTitle + ": " + detail,
@@ -1790,7 +1790,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     private void Raise() => Changed?.Invoke();
 
-    /// <summary>队列被页面 / Super agent 命令等外部路径修改后，通知订阅方（页面 / 监视器）刷新。</summary>
+    /// <summary>队列被页面 / Agent 命令等外部路径修改后，通知订阅方（页面 / 监视器）刷新。</summary>
     public void NotifyExternalChange() => Raise();
 
     private static JsonObject Error(string code, string message) => new()

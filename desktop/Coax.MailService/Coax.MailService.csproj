@@ -18,8 +18,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="Coax.AgentProtocol" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 独立编译：不引用 Coax.Desktop 程序集；邮箱服务与配置按源码链接共用，协议与文件格式只有一份。 -->
-    <Compile Include="..\Coax.Desktop\Services\AtomicFile.cs" Link="Shared\AtomicFile.cs" />
+    <Compile Include="..\Coax.AgentProtocol\AtomicFile.cs" Link="Shared\AtomicFile.cs" />
     <Compile Include="..\Coax.Desktop\Services\Mail\*.cs"
              Exclude="..\Coax.Desktop\Services\Mail\MailInboxHost.cs;..\Coax.Desktop\Services\Mail\MailServiceClient.cs;..\Coax.Desktop\Services\Mail\MailCommands.cs"
              Link="Shared\Mail\%(Filename)%(Extension)" />

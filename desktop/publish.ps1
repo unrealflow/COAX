@@ -9,7 +9,7 @@
     pwsh -File publish.ps1 -MaxSizeMB 200          # 体积闸门（默认 200，超出即失败）
     pwsh -File publish.ps1 -SkipAcpHost            # 不带 ACP 宿主（运行期回退同进程，会写告警文件）
 
-产物：<repo>/artifacts/<runtime>/（含 Coax.SuperAgent.exe：Super agent 模型层子进程，必需；Coax.MailService.exe：
+产物：<repo>/artifacts/<runtime>/（含 Coax.AgentHost.exe：Agent 独立进程宿主，必需；Coax.MailService.exe：
 邮箱服务自包含单文件，必需）。输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功前检查必需文件与 Coax.Desktop.dll 的编译 XAML 标记，并在目录根写 .coax-package.json（文件大小/SHA256、
 源码指纹与构建参数）；结构或清单校验失败打印 PACKAGE-INVALID 并退出 1。
@@ -38,7 +38,7 @@ $repo = Split-Path -Parent $desktop
 $project = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $hostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
-$superProject = Join-Path $desktop 'Coax.SuperAgent\Coax.SuperAgent.csproj'
+$agentProject = Join-Path $desktop 'Coax.AgentHost\Coax.AgentHost.csproj'
 $mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $spikeProject = Join-Path $desktop 'Coax.Spike\Coax.Spike.csproj'
 $out = if ($OutputDir) {
@@ -157,28 +157,27 @@ else {
     Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
 
-# Super agent 独立进程（模型层，2026-12-28）：与 MockAgent / AcpHost 一样合并进主包根目录，
-# 让 artifacts 里 Coax.Desktop.exe 旁边的 Coax.SuperAgent.exe 被懒启动与免重启重载直接解析到。
-# 桌面进程没有进程内模型客户端，这个 exe 是必需件。
-$superOut = Join-Path $out 'superagent'
-$superArgs = @(
-    'publish', $superProject,
+# Agent 宿主独立进程（coax-agent/1）：与 AcpHost 一样合并进主包根目录，
+# 让 artifacts 里 Coax.Desktop.exe 旁边的 Coax.AgentHost.exe 被懒启动与免重启重载直接解析到。
+$agentOut = Join-Path $out 'agenthost'
+$agentArgs = @(
+    'publish', $agentProject,
     '-c', $Configuration,
     '-r', $Runtime,
     '--self-contained', 'true',
     '-p:DebugType=none',
     '-p:GenerateDocumentationFile=false',
     '-p:PublishSingleFile=false',
-    '-o', $superOut
+    '-o', $agentOut
 )
-dotnet @superArgs
-if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
-if (-not (Test-Path -LiteralPath (Join-Path $superOut 'Coax.SuperAgent.exe'))) {
-    Write-Output "SUPERAGENT-MISSING $superOut"; exit 1
+dotnet @agentArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "AGENTHOST-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+if (-not (Test-Path -LiteralPath (Join-Path $agentOut 'Coax.AgentHost.exe'))) {
+    Write-Output "AGENTHOST-MISSING $agentOut"; exit 1
 }
 $added = 0
-foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
-    $rel = $f.FullName.Substring($superOut.Length + 1)
+foreach ($f in Get-ChildItem -LiteralPath $agentOut -Recurse -File) {
+    $rel = $f.FullName.Substring($agentOut.Length + 1)
     $dest = Join-Path $out $rel
     if (Test-Path -LiteralPath $dest) { continue }
     $destDir = Split-Path -Parent $dest
@@ -186,8 +185,8 @@ foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
     Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
     $added++
 }
-Remove-Item -LiteralPath $superOut -Recurse -Force
-Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
+Remove-Item -LiteralPath $agentOut -Recurse -Force
+Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
 # 邮箱服务（2026-12-29）：桌面只经这个子进程读写邮箱，缺了邮箱面板整页不可用（不做进程内回退）。
 # 自包含单文件 + 压缩（约 37 MiB）：MailKit 未做 NativeAOT 校验，IL 包与 AOT 包共用同一份 exe。
@@ -261,7 +260,7 @@ if ($sizeMb -gt $MaxSizeMB) {
 # 结构校验在写清单之前：缺宿主/缺 exe/DLL 没有编译 XAML 标记的包不算发布成功。
 # 单文件形态没有同目录 Coax.Desktop.dll，只能校验必需载体文件。
 $structure = Test-CoaxPackageStructure -Dir $out -SingleFile:($SingleFile.IsPresent) `
-    -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent -RequireMailService
+    -RequireMockAgent:(-not $SkipMockAgent) -RequireAcpHost:(-not $SkipAcpHost) -RequireAgentHost -RequireMailService
 if (-not $structure.Ok) {
     Write-Output "PACKAGE-INVALID $out  $($structure.Reasons -join '；')"
     exit 1
@@ -275,7 +274,7 @@ Write-Output "PACKAGE-MANIFEST $manifestPath  files=$manifestFiles"
 if ($SourceFingerprint) {
     $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $out -ExpectedFingerprint $SourceFingerprint `
         -SingleFile:($SingleFile.IsPresent) -RequireMockAgent:(-not $SkipMockAgent) `
-        -RequireAcpHost:(-not $SkipAcpHost) -RequireSuperAgent -RequireMailService
+        -RequireAcpHost:(-not $SkipAcpHost) -RequireAgentHost -RequireMailService
     if (-not $packageCheck.Ok) {
         Write-Output "PACKAGE-INVALID $out  $($packageCheck.Reasons -join '；')"
         exit 1

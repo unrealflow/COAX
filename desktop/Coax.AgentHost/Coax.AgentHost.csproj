@@ -11,5 +11,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.AgentProtocol\Coax.AgentProtocol.csproj" />
+    <ProjectReference Include="..\third_party\codealta\src\CodeAlta.Agent\CodeAlta.Agent.csproj" />
   </ItemGroup>
 </Project>

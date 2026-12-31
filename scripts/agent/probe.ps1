@@ -71,7 +71,6 @@ $scenarios = [ordered]@{
     'terminal-pages'   = @{ Env = 'COAX_PROBE_TERMINAL_PAGES';      Value = '1'; Autorun = '列出当前目录文件' }
     'terminal-soak'    = @{ Env = 'COAX_PROBE_TERMINAL_SOAK';       Value = '10'; Autorun = '列出当前目录文件' }
     'term-parity'      = @{ Env = 'COAX_PROBE_TERM_PARITY';         Value = '1'; Autorun = '列出当前目录文件' }
-    'superagent'       = @{ Env = 'COAX_PROBE_SUPERAGENT';          Value = '1'; Autorun = '' }
     # 自动化目标 Super / 全部工作区：channels 落盘、巡检卡片正文、10 分钟门禁、忙时入队。
     'automation-super' = @{ Env = 'COAX_PROBE_AUTOMATION_SUPER';    Value = '1'; Autorun = '' }
     # 输入栏上下文用量 hover 面板（普通会话 + Super 全局会话）。
@@ -83,9 +82,6 @@ $scenarios = [ordered]@{
     'todo-bound'       = @{ Env = 'COAX_PROBE_TODO_BOUND';          Value = '1'; Autorun = '' }
     # 已完成分区删除入口：造 Done → ⋯ 菜单 → 删一条计数减一 → 全删后整块隐藏。
     'todo'             = @{ Env = 'COAX_PROBE_TODO_DELETE';         Value = '1'; Autorun = '' }
-    # 真实模型档：仍走 COAX_PROBE_SUPERAGENT，但 Live=1 时回落真实模型目录 / 客户端（消耗 token，人工触发）。
-    'superagent-live'  = @{ Env = 'COAX_PROBE_SUPERAGENT'; Value = '1';
-                            ExtraEnv = @{ 'COAX_PROBE_SUPERAGENT_LIVE' = '1' }; Autorun = '' }
 }
 
 function Write-SummaryHint {
@@ -99,31 +95,31 @@ function Write-SummaryHint {
     }
 }
 
-# Super agent 独立进程（Coax.SuperAgent.exe）：影子目录同样要有一份，重载断言才走真实子进程。
+# Agent 宿主独立进程（Coax.AgentHost.exe）：影子目录同样要有一份，重载断言才走真实子进程。
 # 开发产物是框架依赖的 apphost，连同 runtimeconfig / deps 一起复制；桌面已有同一份 BCL。
-function Build-SuperAgentInto([string]$TargetDir) {
-    $project = Join-Path $repo 'desktop\Coax.SuperAgent\Coax.SuperAgent.csproj'
+function Build-AgentHostInto([string]$TargetDir) {
+    $project = Join-Path $repo 'desktop\Coax.AgentHost\Coax.AgentHost.csproj'
     if (-not (Test-Path -LiteralPath $project)) {
-        Write-Output "SUPERAGENT-PROJECT-MISSING $project"
+        Write-Output "AGENTHOST-PROJECT-MISSING $project"
         return
     }
     dotnet build $project -c Release -p:UseSharedCompilation=false -v q | Out-Host
     if ($LASTEXITCODE -ne 0) {
-        Write-Output "SUPERAGENT-BUILD-FAILED exit=$LASTEXITCODE"
+        Write-Output "AGENTHOST-BUILD-FAILED exit=$LASTEXITCODE"
         return
     }
-    $releaseRoot = Join-Path $repo 'desktop\Coax.SuperAgent\bin\Release'
+    $releaseRoot = Join-Path $repo 'desktop\Coax.AgentHost\bin\Release'
     $bin = Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -First 1
     if (-not $bin) {
-        Write-Output "SUPERAGENT-BIN-MISSING $releaseRoot"
+        Write-Output "AGENTHOST-BIN-MISSING $releaseRoot"
         return
     }
-    foreach ($name in @('Coax.SuperAgent.exe', 'Coax.SuperAgent.dll', 'Coax.SuperAgent.runtimeconfig.json', 'Coax.SuperAgent.deps.json')) {
+    foreach ($name in @('Coax.AgentHost.exe', 'Coax.AgentHost.dll', 'Coax.AgentHost.runtimeconfig.json', 'Coax.AgentHost.deps.json')) {
         $src = Join-Path $bin.FullName $name
         if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $TargetDir -Force }
     }
-    Write-Output "SUPERAGENT-COPY -> $TargetDir"
+    Write-Output "AGENTHOST-COPY -> $TargetDir"
 }
 
 # 邮箱服务（Coax.MailService.exe）：桌面端只连这个子进程，影子目录必须有完整依赖（MailKit / MimeKit）才能起来。
@@ -152,7 +148,7 @@ switch ($Command) {
         $buildArgs = @{ Dev = $true; Fast = $true; OutDir = $shadowDir; NoKill = $true; NoElevate = $true; Probe = $true }
         if ($Force) { $buildArgs.Force = $true }
         & (Join-Path $repo 'build.ps1') @buildArgs
-        if ($LASTEXITCODE -eq 0) { Build-SuperAgentInto $shadowDir }
+        if ($LASTEXITCODE -eq 0) { Build-AgentHostInto $shadowDir }
         if ($LASTEXITCODE -eq 0) { Build-MailServiceInto $shadowDir }
         exit $LASTEXITCODE
     }
@@ -163,7 +159,7 @@ switch ($Command) {
             if (-not $NoBuild) {
                 & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
                 if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
-                Build-SuperAgentInto $shadowDir
+                Build-AgentHostInto $shadowDir
                 Build-MailServiceInto $shadowDir
             }
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -172,11 +168,6 @@ switch ($Command) {
             $assertions = @(); $missing = @()
             foreach ($entry in $scenarios.GetEnumerator()) {
                 $name = [string]$entry.Key
-                # 真实模型档会消耗 token：只在人工指定场景时跑，不参与 all 汇总。
-                if ($name -eq 'superagent-live') {
-                    Write-Output "ALL ${name}: SKIPPED (real-model probe, manual only)"
-                    continue
-                }
                 $sdir = Join-Path $Dir $name
                 $childArgs = @('shot', $name, '-Dir', $sdir, '-NoBuild')
                 if ($Full) { $childArgs += '-Full' }
@@ -246,7 +237,7 @@ switch ($Command) {
         if (-not $NoBuild) {
             & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
-            Build-SuperAgentInto $shadowDir
+            Build-AgentHostInto $shadowDir
             Build-MailServiceInto $shadowDir
         }
 
@@ -268,7 +259,7 @@ switch ($Command) {
 
         $env:COAX_PROBE_FAST = if ($Full) { '0' } else { '1' }
         Set-Item -Path ("env:" + $spec.Env) -Value $spec.Value
-        # 场景可附带额外环境变量（例如 superagent-live 的 COAX_PROBE_SUPERAGENT_LIVE=1）。
+        # 场景可附带额外环境变量。
         if ($spec.ExtraEnv) {
             foreach ($extra in $spec.ExtraEnv.GetEnumerator()) {
                 Set-Item -Path ("env:" + $extra.Key) -Value $extra.Value
@@ -302,16 +293,16 @@ switch ($Command) {
             Write-Output ("PROBE-SHOT-ERROR {0}" -f $shotErrorFile)
             if ($code -eq 0) { $code = 2 }
         }
-        # Super agent 探针：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
-        # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-superagent-<8位hex>）补一次。
-        if ($Scenario -in @('superagent', 'superagent-live', 'todo-bound', 'mainpanel', 'todo-aggregate', 'todo')) {
+        # 探针工作区：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
+        # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-agent-<8位hex> 等）补一次。
+        if ($Scenario -in @('todo-bound', 'mainpanel', 'todo-aggregate', 'todo')) {
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
             foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
-                         Where-Object { $_.Name -match '^coax-(?:superagent|mainpanel|todoagg2?|tododel)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
+                         Where-Object { $_.Name -match '^coax-(?:agent|mainpanel|todoagg2?|tododel)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
                 # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
                 $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
                 if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-                Write-Output ("CLEANUP superagent-workspace {0}" -f $probeFull)
+                Write-Output ("CLEANUP probe-workspace {0}" -f $probeFull)
                 try { Remove-Item -LiteralPath $probeFull -Recurse -Force -ErrorAction Stop }
                 catch { Write-Output ("CLEANUP-FAILED {0} :: {1}" -f $probeFull, $_.Exception.Message) }
             }

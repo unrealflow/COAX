@@ -15,7 +15,6 @@
     pwsh -File build.ps1 -NoKill              # 不自动结束实例，产物被占用时以退出码 3 结束
     pwsh -File build.ps1 -NoElevate           # 占用者需要提权才能结束时，不弹 UAC，直接退出码 3
     pwsh -File build.ps1 -Force               # 忽略「源码未变」判断，强制重编 + 重发布
-    pwsh -File build.ps1 -Tests               # 编译/发布通过后跑 server 单测
     pwsh -File build.ps1 -Detailed            # 详细日志（-v n）
 
 产物落点：
@@ -34,7 +33,7 @@ NuGet.config、本脚本、scripts\build\*.ps1，以及 -Configuration / -Dev / 
 锁住这些文件的实例会被结束并等待句柄释放（最多 20 s）；最终目录里的运行实例不受影响。
 普通权限结束不掉的高权限实例（早期测试留下的进程）会用提权 taskkill 再试一次。
 
-退出码：0 成功（含跳过）；1 编译/单测/发布失败；2 缺少工程文件；3 产物被占用且未能在 20 s 内解锁（-NoKill / -NoElevate 时可能提前返回）。
+退出码：0 成功（含跳过）；1 编译/发布失败；2 缺少工程文件；3 产物被占用且未能在 20 s 内解锁（-NoKill / -NoElevate 时可能提前返回）。
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
@@ -44,7 +43,6 @@ param(
     [switch]$NoKill,
     [switch]$NoElevate,
     [switch]$Force,
-    [switch]$Tests,
     [switch]$Publish,
     [switch]$SingleFile,
     [switch]$Compress,
@@ -67,11 +65,8 @@ $solution = Join-Path $desktop 'Coax.slnx'
 $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
+$agentHostProject = Join-Path $desktop 'Coax.AgentHost\Coax.AgentHost.csproj'
 $publishScript = Join-Path $desktop 'publish.ps1'
-$testProjects = @(
-    (Join-Path $repo 'server\ChatACP.WorkerServer.Tests\ChatACP.WorkerServer.Tests.csproj'),
-    (Join-Path $desktop 'Coax.Desktop.Tests\Coax.Desktop.Tests.csproj')
-)
 
 # 随包 ConPTY 二进制不入库：编译前补齐（下载失败不阻断，运行期回退 kernel32）。
 $conptyDll = Join-Path $desktop 'Coax.Desktop\conpty\win-x64\conpty.dll'
@@ -177,7 +172,7 @@ $packageCheck = $null
 $packageOutputsOk = $true
 if ($packageMode) {
     $packageCheck = Test-CoaxPackageIntegrity -Repo $repo -Dir $publishOut -ExpectedFingerprint $fingerprint `
-        -RequireMockAgent -RequireAcpHost -RequireSuperAgent -RequireMailService
+        -RequireMockAgent -RequireAcpHost -RequireAgentHost -RequireMailService
     $packageOutputsOk = $packageCheck.StructuralOk -and $packageCheck.ManifestOk
     if (-not $packageOutputsOk) {
         Write-Output "STAGE-INVALID $publishOut  $($packageCheck.Reasons -join '；')"
@@ -239,11 +234,15 @@ if ($devMode -and -not $skipBuild) {
         # 邮箱服务：桌面只经这个子进程读写邮箱，缺了面板整页不可用（不做进程内回退）。
         dotnet build $mailProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
         if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+        # Agent 宿主：桌面以独立子进程运行模型与工具循环，缺了它整条 Agent 面板不可用。
+        dotnet build $agentHostProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+        if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
     }
 
     $outputs = [ordered]@{
         'Coax.Desktop'   = $devExePath
         'Coax.MockAgent' = $mockExePath
+        'Coax.AgentHost' = Join-Path $desktop "Coax.AgentHost\bin\$Configuration\$tfm\Coax.AgentHost.exe"
     }
     foreach ($name in $outputs.Keys) {
         $path = $outputs[$name]
@@ -288,7 +287,7 @@ if ($packageMode -and -not $skipBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
     # 发布脚本自己会校验并写清单；这里再独立复核一遍，失败绝不写 stamp。
     $afterPublish = Test-CoaxPackageIntegrity -Repo $repo -Dir $publishOut -ExpectedFingerprint $fingerprint `
-        -RequireMockAgent -RequireAcpHost -RequireSuperAgent -RequireMailService
+        -RequireMockAgent -RequireAcpHost -RequireAgentHost -RequireMailService
     if (-not $afterPublish.Ok) {
         Write-Output "PACKAGE-INVALID $publishOut  $($afterPublish.Reasons -join '；')"
         exit 1
@@ -344,14 +343,5 @@ else {
 }
 
 Write-Output ("ELAPSED {0:N1}s" -f ((Get-Date) - $started).TotalSeconds)
-
-if ($Tests) {
-    foreach ($testProject in $testProjects) {
-        if (-not (Test-Path $testProject)) { Write-Output "MISSING-PROJECT $testProject"; exit 2 }
-        dotnet test $testProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
-        if ($LASTEXITCODE -ne 0) { Write-Output "TEST-FAILED $testProject exit=$LASTEXITCODE"; exit 1 }
-    }
-    Write-Output 'TESTS-OK'
-}
 
 exit 0

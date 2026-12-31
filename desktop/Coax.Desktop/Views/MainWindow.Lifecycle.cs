@@ -169,7 +169,7 @@ public partial class MainWindow : Window
             // C-13：退订共享静态事件（主题 / 自动化表），关窗后共享事件表不再留住窗口视图模型。
             try { _vm?.DetachSharedEvents(); } catch (Exception) { /* 退出期竞态 */ }
             // Super 监视与观察窗：进程退出丢弃未完成的回报窗，不补报。
-            try { _vm?.StopSuperagentMonitor(); } catch (Exception) { /* 退出期竞态 */ }
+            try { _vm?.StopAgentMonitor(); } catch (Exception) { /* 退出期竞态 */ }
         try { _vm?.AgentTerminals.Dispose(); } catch (Exception) { /* 退出期竞态 */ }
             ExitTrace.Mark("close.cleanup.done");
 
@@ -464,7 +464,7 @@ public partial class MainWindow : Window
         // TODO 自动驾驶的「COAX 内交互」源：OS 探测失败时也能判定应用正在被使用。
         Coax.Desktop.Services.Todo.UserActivityProbe.Shared.Touch();
         // Super 回报观察窗：只认应用内输入时间戳（不混入 OS 级 Idle）。
-        Coax.Desktop.Services.Superagent.SuperagentInputClock.Shared.Touch();
+        Coax.Desktop.Services.Agent.AgentInputClock.Shared.Touch();
         if (!StartTrace.Enabled) return;
         var entered = Environment.TickCount64;
         Dispatcher.UIThread.Post(

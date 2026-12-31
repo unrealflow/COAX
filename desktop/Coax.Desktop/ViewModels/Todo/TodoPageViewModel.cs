@@ -178,7 +178,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public ObservableCollection<TodoRowViewModel> Running { get; } = [];
 
-    /// <summary>执行会话已提交完成申请、等待 Super agent 验证的条目。</summary>
+    /// <summary>执行会话已提交完成申请、等待 Agent 验证的条目。</summary>
     public ObservableCollection<TodoRowViewModel> Review { get; } = [];
 
     public ObservableCollection<TodoRowViewModel> Pending { get; } = [];

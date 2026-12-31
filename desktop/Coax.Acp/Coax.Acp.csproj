@@ -15,7 +15,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Coax.Desktop.Tests" />
     <!-- r3 重连场景要读/写 GrokConnection 的私有状态；友元只覆盖 internal 面，私有成员仍走反射。 -->
     <InternalsVisibleTo Include="Coax.Spike" />
   </ItemGroup>

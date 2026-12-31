@@ -70,11 +70,11 @@ public sealed partial class MainWindowViewModel
             Id = "super",
             RailAutomationId = "superRailBtn",
             RowAutomationId = "superEntryBtn",
-            Name = "Super agent",
+            Name = "Agent",
             IconKey = "IconSparkles",
-            Command = ActivateSuperAgentCommand,
-            ToolTip = "Super agent: global session (create sessions, follow up on TODOs, operate Coax)",
-            A11yName = "Super agent",
+            Command = ActivateAgentCommand,
+            ToolTip = "Agent: global session (create sessions, follow up on TODOs, operate Coax)",
+            A11yName = "Agent",
         };
         _navMail = new NavEntry
         {
@@ -112,7 +112,7 @@ public sealed partial class MainWindowViewModel
         if (_navSuper is { } super)
         {
             super.IsActive = IsSuperSurface;
-            super.BadgeVisible = HasSuperagentUnread;
+            super.BadgeVisible = HasAgentUnread;
             super.BadgeText = "New";
         }
     }

@@ -65,7 +65,7 @@ public partial class MainWindowViewModel
     {
         text = "";
         // 跑着回合的会话没有「已完成消息」；Super 全局会话不在工作区标签里，这里再兜一层。
-        if (runtime.Busy || runtime.IsSuperagent) return false;
+        if (runtime.Busy || runtime.IsAgent) return false;
         var answer = TurnAnswerSegment.Of(runtime.Rows, runtime.TurnAssistantText);
         if (string.IsNullOrWhiteSpace(answer)) return false;
         text = answer;

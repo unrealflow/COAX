@@ -384,8 +384,8 @@ public sealed partial class TodoRowViewModel : ObservableObject
                     "Completion requested by " + (review.RequestedBy ?? "agent") + " · " +
                     Ago(review.RequestedAt) + " · awaiting Super verification",
                 TodoReviewState.Rejected =>
-                    "Super verification rejected by " + (review.DecidedBy ?? "superagent") + ": " + review.Note,
-                _ => "Verified by " + (review.DecidedBy ?? "superagent") + " · " +
+                    "Verification rejected by " + (review.DecidedBy ?? "agent") + ": " + review.Note,
+                _ => "Verified by " + (review.DecidedBy ?? "agent") + " · " +
                      (review.Note ?? "approved"),
             });
         }

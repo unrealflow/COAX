@@ -11,7 +11,7 @@ NativeAOT 发布脚本：产出 win-x64 自包含 AOT 合规包（默认 artifac
     pwsh -File desktop\publish-aot.ps1 -SkipAcpHost             # 不发布 ACP 宿主（MCP 端点随之不可用）
 
 产物：<OutputDir>\Coax.Desktop.exe（原生单文件）+ 随包原生库 + Coax.MockAgent.exe（AOT，--mock 用）
-+ Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.SuperAgent.exe（AOT 模型层子进程）
++ Coax.AcpHost.exe（AOT ACP 宿主）+ Coax.AgentHost.exe（AOT Agent 宿主）
 + Coax.MailService.exe（邮箱服务，自包含单文件 IL：MailKit 未做 NativeAOT 校验）。
 输出目录里不得有 *.pdb；整包体积超过 -MaxSizeMB 时以退出码 1 失败。
 发布成功后把形态写进 artifacts\.publish-form-<Runtime>-aot.txt，run-aot.ps1 据此判断要不要重发。
@@ -41,7 +41,7 @@ New-Item -ItemType Directory -Force -Path $aotLockDir | Out-Null
 $desktopLock = Join-Path $aotLockDir 'Coax.Desktop.lock.json'
 $mockLock = Join-Path $aotLockDir 'Coax.MockAgent.lock.json'
 $hostLock = Join-Path $aotLockDir 'Coax.AcpHost.lock.json'
-$superLock = Join-Path $aotLockDir 'Coax.SuperAgent.lock.json'
+$agentLock = Join-Path $aotLockDir 'Coax.AgentHost.lock.json'
 $spikeLock = Join-Path $aotLockDir 'Coax.Spike.lock.json'
 
 # AOT 工具链走 NuGet 运行时包，版本跟随 .NET 11 运行时（11.0.1 为 NuGet 上最新补丁）。
@@ -194,18 +194,17 @@ else {
     Set-Content -LiteralPath (Join-Path $out 'ACPHOST-MERGE-SKIPPED.txt') -Value $warning -Encoding utf8
 }
 
-# Super agent 独立进程（模型层，2026-12-28）：AOT 单文件（约 6 MiB），--selftest 覆盖线协议与
-# 流式解析。与 MockAgent / AcpHost 一样合并进主包根目录，让 run-aot.ps1 与桌面的懒启动 /
-# 免重启重载直接解析到 Coax.SuperAgent.exe。桌面进程没有进程内模型客户端，这个 exe 是必需件。
-$superProject = Join-Path $desktop 'Coax.SuperAgent\Coax.SuperAgent.csproj'
-$superOut = Join-Path $out 'superagent'
-$superArgs = @(
-    'publish', $superProject,
+# Agent 宿主（coax-agent/1）：与 AcpHost 一样合并进主包根目录，让 artifacts\win-x64-aot\Coax.Desktop.exe
+# 旁边的 Coax.AgentHost.exe 被懒启动与免重启重载直接解析到。桌面进程没有进程内模型客户端，这个 exe 是必需件。
+$agentProject = Join-Path $desktop 'Coax.AgentHost\Coax.AgentHost.csproj'
+$agentOut = Join-Path $out 'agenthost'
+$agentArgs = @(
+    'publish', $agentProject,
     '-c', $Configuration,
     '-r', $Runtime,
     '--self-contained', 'true',
     # AOT 的隐式包写独立锁文件，不污染 IL 链路的 packages.lock.json。
-    "-p:NuGetLockFilePath=$superLock",
+    "-p:NuGetLockFilePath=$agentLock",
     "-p:RuntimeFrameworkVersion=$runtimeFrameworkVersion",
     '-p:PublishAot=true',
     '-p:PublishTrimmed=true',
@@ -216,18 +215,17 @@ $superArgs = @(
     '-p:DebugType=none',
     '-p:StripSymbols=true',
     '-p:GenerateDocumentationFile=false',
-    '-o', $superOut
+    '-p:PublishSingleFile=false',
+    '-o', $agentOut
 )
-dotnet @superArgs
-if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
-$superExe = Join-Path $superOut 'Coax.SuperAgent.exe'
-if (-not (Test-Path -LiteralPath $superExe)) { Write-Output "SUPERAGENT-MISSING $superExe"; exit 1 }
-# 发布产物当场自检：线协议编解码 + 流式解析 16 项，失败即视为坏包。
-& $superExe --selftest
-if ($LASTEXITCODE -ne 0) { Write-Output "SUPERAGENT-SELFTEST-FAILED exit=$LASTEXITCODE"; exit 1 }
+dotnet @agentArgs
+if ($LASTEXITCODE -ne 0) { Write-Output "AGENTHOST-PUBLISH-FAILED exit=$LASTEXITCODE"; exit 1 }
+if (-not (Test-Path -LiteralPath (Join-Path $agentOut 'Coax.AgentHost.exe'))) {
+    Write-Output "AGENTHOST-MISSING $agentOut"; exit 1
+}
 $added = 0
-foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
-    $rel = $f.FullName.Substring($superOut.Length + 1)
+foreach ($f in Get-ChildItem -LiteralPath $agentOut -Recurse -File) {
+    $rel = $f.FullName.Substring($agentOut.Length + 1)
     $dest = Join-Path $out $rel
     if (Test-Path -LiteralPath $dest) { continue }
     $destDir = Split-Path -Parent $dest
@@ -235,8 +233,8 @@ foreach ($f in Get-ChildItem -LiteralPath $superOut -Recurse -File) {
     Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
     $added++
 }
-Remove-Item -LiteralPath $superOut -Recurse -Force
-Write-Output ("SUPERAGENT-MERGE added={0}" -f $added)
+Remove-Item -LiteralPath $agentOut -Recurse -Force
+Write-Output ("AGENTHOST-MERGE added={0}" -f $added)
 
 # 邮箱服务（2026-12-29）：与 IL 包共用同一份自包含单文件（约 37 MiB）。MailKit 未做 NativeAOT
 # 校验，且桌面 Directory.Build.props 开了 AOT 分析器 + TreatWarningsAsErrors，AOT 发布会被 trim
@@ -301,7 +299,7 @@ if (-not $SkipSpike) {
     }
     # host 场景要在 Spike 目录里起 ACP 宿主并拉 mock：同样补这两份 AOT 产物，
     # 否则场景会回退到 bin 下的 IL 副本或直接报 HOST-AVAILABLE 失败。
-    foreach ($name in @('Coax.AcpHost.exe', 'Coax.MockAgent.exe')) {
+    foreach ($name in @('Coax.AcpHost.exe', 'Coax.AgentHost.exe', 'Coax.MockAgent.exe')) {
         $src = Join-Path $out $name
         if ((Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath (Join-Path $spikeOut $name))) {
             Copy-Item -LiteralPath $src -Destination $spikeOut -Force

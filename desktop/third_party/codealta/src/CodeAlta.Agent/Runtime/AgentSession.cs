@@ -11,7 +11,6 @@ using CodeAlta.Agent.Runtime.Compaction;
 using CodeAlta.Agent.Runtime.Images;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Agent.Runtime.Tools;
-using CodeAlta.Agent.Telemetry;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Agent.Runtime;
@@ -43,10 +42,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     private readonly string _protocolFamily;
     private readonly string _providerKey;
-    // The provider as the spans of the runs name it (gen_ai.provider.name).
-    private readonly string _telemetryProviderName;
-    // The spans of the run in progress, while something records them; read by Publish from the threads of the provider.
-    private volatile AgentRunTrace? _runTrace;
     private readonly IAgentSessionJournalStore _store;
     private readonly IModelProviderTurnExecutor _turnExecutor;
     // What sends the requests of the session: the turn executor, behind the request gate of the provider when it has
@@ -146,9 +141,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     /// through all original tool invocations and session cleanup; this session never disposes it.</remarks>
     internal HttpClient? BuiltInToolHttpClient { get; init; }
 
-    /// <summary>Gets what reads the variables of the environment that configure the spans of the runs (those of the process by default).</summary>
-    internal Func<string, string?> TelemetryVariable { get; init; } = Environment.GetEnvironmentVariable;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentSession"/> class.
     /// </summary>
@@ -228,7 +220,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ProviderId = providerId;
         _protocolFamily = provider.ProtocolFamily;
         _providerKey = provider.ProviderKey;
-        _telemetryProviderName = AgentTelemetry.ProviderName(provider);
         _store = store;
         _toolImages = new AgentSessionToolImages(store as IAgentSessionAttachmentStore, summary.SessionId);
         _readFileGuard = new AgentReadFileGuard(AgentBuiltInToolOptions.DefaultReadFileLines, AgentBuiltInToolOptions.MaxReadFileLines);
@@ -698,8 +689,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 return;
             }
 
-            _runTrace?.Observe(@event);
-
             foreach (var reader in _streamReaders)
             {
                 reader.Writer.TryWrite(@event);
@@ -745,7 +734,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var admitted = false;
         CancellationTokenRegistration callerRegistration = default;
         Exception? failure = null;
-        AgentRunTrace? trace = null;
         try
         {
             await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -771,7 +759,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 admitted = true;
             }
             finally { _stateGate.Release(); }
-            trace = StartRunTrace(run.Id, options);
             // The forwarding callback only signals the one retained worker. It never synchronously
             // traverses provider callbacks, and its own disposal is joined before source release.
             callerRegistration = cancellationToken.UnsafeRegister(static state => ((ActiveRun)state!).SignalCancellation(), run);
@@ -781,7 +768,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         catch (Exception ex) { failure = ex; throw; }
         finally
         {
-            EndRunTrace(trace, failure);
             ForgetMaskedStreams(run.Id);
             run.Finish = FinishRunAsync(run, admitted, options.RunLifecycle, callerRegistration, failure);
             try { await run.Finish.ConfigureAwait(false); }
@@ -806,38 +792,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var isEffortOverridden = hasEffortOverride && effectiveEffort != _options.ReasoningEffort;
         var isTemporaryOverride = isModelOverridden || isEffortOverridden || options.ContextSizeOverride is not null;
         return (effectiveModelId, effectiveEffort, isModelOverridden, isTemporaryOverride);
-    }
-
-    // Starts the spans of a run when something records them (an OpenTelemetry exporter the user asked for).
-    private AgentRunTrace? StartRunTrace(AgentRunId runId, AgentSendOptions options)
-    {
-        if (!AgentTelemetry.Source.HasListeners())
-        {
-            return null;
-        }
-
-        var (effectiveModelId, effectiveEffort, _, _) = ResolveRunModelAndEffort(options);
-        var trace = AgentRunTrace.Start(new AgentRunTraceInfo(
-            SessionId,
-            _telemetryProviderName,
-            _providerKey,
-            effectiveModelId,
-            effectiveEffort?.ToString().ToLowerInvariant(),
-            NormalizeOptionalText(_options.AgentPromptId),
-            OpenTelemetryEnvironment.CapturesMessageContent(TelemetryVariable)), runId);
-        _runTrace = trace;
-        return trace;
-    }
-
-    private void EndRunTrace(AgentRunTrace? trace, Exception? failure)
-    {
-        if (trace is null)
-        {
-            return;
-        }
-
-        Interlocked.CompareExchange(ref _runTrace, null, trace);
-        trace.End(failure);
     }
 
     private async Task<AgentRunId> ExecuteRunAsync(AgentSendOptions options, AgentRunId runId, CancellationTokenSource linkedCts, ActiveRun run)
@@ -4336,7 +4290,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         {
             var clock = new AgentGenerationClock(DateTimeOffset.UtcNow);
             string? compaction = null;
-            _runTrace?.RequestStarting();
             var response = await _requestExecutor.ExecuteTurnAsync(input,
                 (delta, ct) => OnStreamingDeltaAsync(runId, delta, clock, ct),
                 (update, ct) =>

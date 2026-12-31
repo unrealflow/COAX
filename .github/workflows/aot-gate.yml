@@ -20,15 +20,6 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      # 单测先跑：几分钟内暴露逻辑回归，不用等 10 分钟的 AOT 发布。
-      - name: server 单测
-        shell: pwsh
-        run: dotnet test server/ChatACP.WorkerServer.Tests -c Release
-
-      - name: desktop 单测
-        shell: pwsh
-        run: dotnet test desktop/Coax.Desktop.Tests -c Release
-
       - name: NativeAOT publish（含 analyzer / trim / 体积闸门）
         shell: pwsh
         run: pwsh -File desktop/publish-aot.ps1 -MaxSizeMB 160

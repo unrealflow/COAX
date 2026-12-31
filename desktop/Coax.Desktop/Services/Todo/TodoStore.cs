@@ -367,7 +367,7 @@ public sealed class TodoStore
 
     /// <summary>
     /// 执行会话提交完成申请：证据已过宿主复核，但状态只落到 <see cref="TodoStatus.Review"/>，
-    /// 记录申请人 / 时间 / 总结，等 Super agent 确认。
+    /// 记录申请人 / 时间 / 总结，等 Agent 确认。
     /// </summary>
     public bool RequestReview(string id, IReadOnlyList<TodoEvidence> evidence, string? handoff, string? summary,
         bool weakEvidence, string actor = "agent")
@@ -395,8 +395,8 @@ public sealed class TodoStore
         return ok;
     }
 
-    /// <summary>Super agent 验证未通过：退回待处理，保留申请人信息与失败原因（计数由调用方累加）。</summary>
-    public bool RejectReview(string id, string reason, string actor = "superagent")
+    /// <summary>Agent 验证未通过：退回待处理，保留申请人信息与失败原因（计数由调用方累加）。</summary>
+    public bool RejectReview(string id, string reason, string actor = "agent")
     {
         var ok = Mutate(items =>
         {

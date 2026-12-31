@@ -42,7 +42,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>
     /// TODO 上报（纯 HTTP 入口）：与 MCP <c>chatacp-todo</c> 共用 <c>TodoAutopilot.McpAsync</c>，
     /// 因此没有 MCP 注入的会话也能走 <c>POST /call</c> 提交完成申请 / 阻塞条目。
-    /// <c>todo_complete</c> 只提交申请（状态转 <c>review</c>），由 Super agent 验证后才落 Done。
+    /// <c>todo_complete</c> 只提交申请（状态转 <c>review</c>），由 Agent 验证后才落 Done。
     /// </summary>
     private static readonly string[] TodoTools = ["todo_complete", "todo_block", "todo_note"];
 

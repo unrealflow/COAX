@@ -31,6 +31,7 @@
 
 ## 第二层：宿主绝对禁止线（`run_terminal` / `terminal_send`）
 
+（2026-12-31 迁至 `desktop/Coax.AgentProtocol/DestructiveCommandPolicy.cs`，namespace `Coax.AgentProtocol`；宿主 `HostSession` 的 `CommandGuard` 也调用它。）
 `DestructiveCommandPolicy.TryFindViolation(hostRules: true)` 在 `HostToolBridge` 里先于
 `Process.Start` 执行，命中抛 `AcpException("COAX 终止规则：…", "DESTRUCTIVE_COMMAND_BLOCKED")`，
 命令不执行、不弹审批。之后追加用户 `agents.json` 的 `confirmPatterns` 里的 `deny` 结论；

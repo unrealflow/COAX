@@ -4119,23 +4119,23 @@
         </ScrollViewer>
       </DockPanel>
     </Border>
-    <!-- Super agent 历史：只列 Super 自己的归档对话（新会话 / 载入前自动归档），
+    <!-- Agent 历史：只列 Agent 自己的归档对话（新会话 / 载入前自动归档），
          不读工作区的 ~/.grok 会话历史，也不载入工作区会话。 -->
     <Border x:Name="SuperHistoryPopover" Classes="overlayCard menu" Width="480" MaxHeight="492" IsVisible="False"
             Classes.shown="{Binding SuperHistoryOpen}"
             svc:OverlayExit.IsOpen="{Binding SuperHistoryOpen}" ZIndex="22">
       <DockPanel>
         <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="Super agent history" />
+          <TextBlock Grid.Column="0" Classes="overlayTitle" Text="Agent history" />
           <Button Grid.Column="1" Classes="iconBtn" ToolTip.Tip="Refresh Super history"
                   Command="{Binding RefreshSuperHistoryCommand}">
             <ctl:CoaxIcon Data="{StaticResource IconRefreshCw}" />
           </Button>
         </Grid>
         <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" TextWrapping="Wrap" Margin="0,0,0,6"
-                   Text="Past Super agent conversations are archived when you start a new one or load another. Opening an entry replaces the current conversation; the current one is archived first." />
+                   Text="Past Agent conversations are archived when you start a new one or load another. Opening an entry replaces the current conversation; the current one is archived first." />
         <TextBlock DockPanel.Dock="Top" Classes="fieldDesc" IsVisible="{Binding !HasSuperHistory}"
-                   Text="No archived Super agent conversations yet." TextWrapping="Wrap" />
+                   Text="No archived Agent conversations yet." TextWrapping="Wrap" />
         <ScrollViewer VerticalScrollBarVisibility="Auto" ctl:SmoothWheel.IsEnabled="True">
           <ItemsControl ItemsSource="{Binding SuperHistoryRows}">
             <ItemsControl.ItemTemplate>

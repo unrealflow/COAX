@@ -19,9 +19,7 @@ public static class ThemePackService
     public static string PacksRoot => Path.Combine(ChatAcpHome, "theme-packs");
 
     /// <summary>ChatACP 配置根：<c>CHATACP_HOME</c> 可重定向（取证运行用独立 home，避免污染用户配置）。</summary>
-    public static string ChatAcpHome => Environment.GetEnvironmentVariable("CHATACP_HOME") is { Length: > 0 } custom
-        ? custom
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".chatacp");
+    public static string ChatAcpHome => SharedConfig.Home;
 
     public static IReadOnlyList<ThemePack> List()
     {

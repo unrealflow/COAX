@@ -24,7 +24,7 @@
 
 默认使用 `artifacts\win-x64\Coax.Desktop.exe`（无 PDB、纯 IL 的合规包）。启动前先看中间目录
 `artifacts\win-x64-stage` 与最终目录：按包内 `.coax-package.json` 逐文件校验大小/SHA256、检查必需的
-Desktop / AcpHost / SuperAgent / MailService / MockAgent 与运行时文件、检查 Coax.Desktop.dll 的编译 XAML 标记，
+Desktop / AcpHost / AgentHost / MailService / MockAgent 与运行时文件、检查 Coax.Desktop.dll 的编译 XAML 标记，
 并按清单参数对当前源码重算指纹确认不是旧版本。stage 无效/过期/缺 MockAgent 时调用 build.ps1（它只发 stage，
 且对损坏的 stage 做干净重编）；最终目录无效或清单与 stage 不一致时解锁最终目录并复制（STAGE-COPY），复制后再校验。
 stage 与最终目录都通过校验才启动。`-NoBuild` 仍校验最终目录，无效打印 LAUNCH-INVALID 并退出 2，不启动。
@@ -176,7 +176,7 @@ function Test-PackageDir {
         [bool]$NeedMock = $false
     )
     return Test-CoaxPackageIntegrity -Repo $repo -Dir $Dir -ExpectedFingerprint $ExpectedFingerprint `
-        -RequireCurrent:$RequireCurrent -RequireMockAgent:$NeedMock -RequireAcpHost -RequireSuperAgent -RequireMailService
+        -RequireCurrent:$RequireCurrent -RequireMockAgent:$NeedMock -RequireAcpHost -RequireAgentHost -RequireMailService
 }
 
 function Show-PackageProblems {

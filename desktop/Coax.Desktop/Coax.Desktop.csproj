@@ -64,6 +64,7 @@
 
   <ItemGroup>
     <Using Include="ChatACP.WorkerServer.Core.Text" />
+    <Using Include="Coax.AgentProtocol" />
   </ItemGroup>
 
   <ItemGroup>
@@ -77,10 +78,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
     <!-- P4：终端渲染/交互层（XTerm.NET + Porta.Pty 随包带传递依赖）。回退开关 COAX_TERMINAL_LEGACY=1。 -->
     <PackageReference Include="Iciclecreek.Avalonia.Terminal" Version="4.1.4" />
-    <!-- Super-agent 底座：Microsoft Agent Framework 核心（1.29.0 已按本仓库 AOT 口径实测）。
-         只引核心包：Microsoft.Agents.AI.Anthropic 在 TrimMode=full 下带 IL2104/IL3053，
-         且 AnthropicChatClient 内部反射序列化会在 JsonSerializerIsReflectionEnabledByDefault=false 时抛异常，
-         Messages 协议改由 Services/Superagent/AnthropicMessagesChatClient 手工读写 JSON。 -->
+    <!-- Microsoft Agent Framework 核心（1.29.0 已按本仓库 AOT 口径实测）。只引核心包。 -->
     <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0" />
     <!-- 邮箱客户端：MailKit / MimeKit（MIT）。只用于收信 / 发信，不自己实现 IMAP 与 MIME；
          AOT 裁剪口径见 docs/design/done/2026-12-28-coax-mail-inbox.md（需保留其程序集）。 -->
@@ -90,10 +88,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Coax.Acp\Coax.Acp.csproj" />
+    <ProjectReference Include="..\Coax.AgentProtocol\Coax.AgentProtocol.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(CoaxProbe)' != 'true'">
-    <!-- U-01：报告汇总器只在探针构建编入；ProbeSummaryTests 以链接源码复用同一实现，生产程序集不含探针类型。 -->
+    <!-- U-01：报告汇总器只在探针构建编入；生产程序集不含探针类型。 -->
     <Compile Remove="Services\ProbeSummary.cs" />
     <!-- U-01：该探针文件内原始字符串含行首「##」，放进未激活 #if 区域会触发 CS1024，改由条件编译项排除。 -->
     <Compile Remove="ViewModels\MainWindowViewModel.CardProbes.cs" />
@@ -102,8 +101,6 @@
   <ItemGroup>
     <!-- 定向回归（Coax.Spike）：调度器 / 复核回路需要驱动内部入口，不改公开面。 -->
     <InternalsVisibleTo Include="Coax.Spike" />
-    <!-- 桌面端单测（Coax.Desktop.Tests）：直接驱动调度器队列与纯逻辑内部入口。 -->
-    <InternalsVisibleTo Include="Coax.Desktop.Tests" />
   </ItemGroup>
 
 </Project>

@@ -25,6 +25,7 @@
     <InternalsVisibleTo Include="CodeAlta.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Tui.Tests" />
     <InternalsVisibleTo Include="alta" />
+    <InternalsVisibleTo Include="Coax.AgentHost" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,7 +45,4 @@
     <PackageReference Include="XenoAtom.Logging" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Content Include="Data\models_dev_db.json" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
 </Project>

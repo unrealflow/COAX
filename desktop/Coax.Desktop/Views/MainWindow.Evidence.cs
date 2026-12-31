@@ -532,24 +532,6 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // Super agent §9 验收（MainWindow.SuperagentProbe.cs）：入口 / 进入 / 草稿不串 / 发送停止 /
-            // 回报图标三态 / 自动继续不抢焦点。替身 IChatClient 只在 COAX_PROBE_SUPERAGENT=1 时注入。
-            if (Environment.GetEnvironmentVariable("COAX_PROBE_SUPERAGENT") == "1")
-            {
-                try
-                {
-                    await RunSuperagentProbeAsync(dir);
-                }
-                catch (Exception ex)
-                {
-                    WriteSuperagentProbeReport(dir,
-                        "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
-                        (ex.StackTrace ?? "") + "\n");
-                }
-                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
-                return;
-            }
-
             // §3.3.1 绑定 TODO 的派发（MainWindow.TodoBoundProbe.cs）：认领 / 绑定 / 互斥 / 提交 / 回合结束回收。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_TODO_BOUND") == "1")
             {
@@ -2200,7 +2182,7 @@ public partial class MainWindow : Window
                 await ShotAsync(dir, "32b-diagram-math-inline");
 
                 // ── B3 预设 mcpServers：隔离 home 写真 agents.json → 选中 demo 预设 → 核对真实 session/new 下发清单 ──
-                var b3Home = Coax.Desktop.Services.SharedConfig.Home;
+                var b3Home = Coax.AgentProtocol.SharedConfig.Home;
                 var b3Isolated = Environment.GetEnvironmentVariable("CHATACP_HOME") is { Length: > 0 };
                 var b3Agents = Path.Combine(b3Home, "agents.json");
                 var b3Command = Program.AgentPath;
@@ -2935,7 +2917,7 @@ public partial class MainWindow : Window
                             $"sessions={_vm.Sessions.Count}\nfirst='{first.Title}'\n" +
                             $"renameDraft='{draft}'\nrenameOpen={opened}\n" +
                             $"pinnedOnce={pinned}\nglyph='{glyph}'\npinnedNow={first.IsPinned}\n" +
-                            $"pinsFile={File.Exists(Path.Combine(Coax.Desktop.Services.SharedConfig.Home, "pinned-sessions.json"))}\n");
+                            $"pinsFile={File.Exists(Path.Combine(Coax.AgentProtocol.SharedConfig.Home, "pinned-sessions.json"))}\n");
                     }
                 });
                 await ShotAsync(dir, "40-history-pin");

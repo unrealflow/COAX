@@ -114,7 +114,7 @@ internal sealed class TranscriptPanelAutomationPeer(TranscriptVirtualizingPanel 
             LogRow log => log.Text,
             ErrorRow error => error.Text,
             AutomationEventRow automation => automation.Text,
-            SuperagentNoticeRow notice => notice.Text,
+            AgentNoticeRow notice => notice.Text,
             _ => "",
         };
         var clean = (text ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();

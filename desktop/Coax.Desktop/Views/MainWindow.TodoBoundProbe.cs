@@ -10,7 +10,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Coax.Desktop.Services;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using Coax.Desktop.Services.Todo;
 using Coax.Desktop.ViewModels;
 
@@ -146,11 +146,11 @@ public partial class MainWindow
 
         var original = vm.Cwd;
         var tag = Guid.NewGuid().ToString("N")[..8];
-        var probeWs = Path.Combine(Path.GetTempPath(), "coax-superagent-" + tag);
+        var probeWs = Path.Combine(Path.GetTempPath(), "coax-agent-" + tag);
         var task1 = "目标：验证 create_session 绑定 TODO 后由本会话执行。范围：仅探针工作区。验收：条目按回收规则变化。约束：不改其它文件。";
         var task2 = "目标：验证第二条绑定会话回合结束未提交完成时回收。范围：仅探针工作区。验收：条目转 Paused。约束：不改其它文件。";
         var task3 = "目标：验证首回合内提交完成时回收不得把条目改回 Paused。范围：仅探针工作区。验收：条目保持 Done。约束：不改其它文件。";
-        var host = (ISuperagentToolHost)vm;
+        var host = (IAgentToolHost)vm;
 
         Add("# Coax create_session(todoId) 绑定执行者探针（§3.3.1）");
         Add($"time={DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId}");
@@ -171,15 +171,15 @@ public partial class MainWindow
 
             // ───────── TB1：写入待执行条目 ─────────
             var write = await Dispatcher.UIThread.InvokeAsync(() =>
-                host.SuperagentCreateTodo(probeWs, "绑定探针 TODO", "验证认领 / 绑定 / 回收", null, null, null));
+                host.AgentCreateTodo(probeWs, "绑定探针 TODO", "验证认领 / 绑定 / 回收", null, null, null));
             var todoId = write.Created?.Id ?? "";
             Check("TB1/todo", !string.IsNullOrEmpty(todoId) && write.Created!.Status == "pending",
                 $"todo='{todoId}' status='{write.Created?.Status}' error='{write.ErrorCode}'");
             if (string.IsNullOrEmpty(todoId)) throw new InvalidOperationException("临时 TODO 未写入");
 
             // ───────── TB2：create_session(todoId) 认领并绑定 ─────────
-            host.SuperagentResetCreateLimit();
-            var dispatch = await host.SuperagentCreateSessionAsync(probeWs, task1, todoId);
+            host.AgentResetCreateLimit();
+            var dispatch = await host.AgentCreateSessionAsync(probeWs, task1, todoId);
             var first = dispatch.Created;
             Check("TB2/dispatch",
                 first is { Claimed: true } && string.Equals(first.TodoId, todoId, StringComparison.Ordinal),
@@ -193,7 +193,7 @@ public partial class MainWindow
                 () => vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Get(todoId));
             Check("TB3/auto-paused",
                 claimed is { Status: TodoStatus.Paused } && claimed.Attempts == 1 &&
-                claimed.BlockedReason == SuperagentBoundTodoLifecycle.EndedWithoutDoneReason,
+                claimed.BlockedReason == AgentBoundTodoLifecycle.EndedWithoutDoneReason,
                 $"status={claimed?.Status} attempts={claimed?.Attempts} reason='{claimed?.BlockedReason}'");
 
             // ───────── TB4：绑定已清空（不再占住调用方运行时） ─────────
@@ -215,14 +215,14 @@ public partial class MainWindow
 
             // ───────── TB6：第二条待执行条目 ─────────
             var write2 = await Dispatcher.UIThread.InvokeAsync(() =>
-                host.SuperagentCreateTodo(probeWs, "绑定探针 TODO 2", "验证回合结束回收", null, null, null));
+                host.AgentCreateTodo(probeWs, "绑定探针 TODO 2", "验证回合结束回收", null, null, null));
             var todo2 = write2.Created?.Id ?? "";
             Check("TB6/second-todo", !string.IsNullOrEmpty(todo2) && write2.Created!.Status == "pending",
                 $"todo='{todo2}' status='{write2.Created?.Status}' error='{write2.ErrorCode}'");
 
             // ───────── TB7：第二条 create_session(todoId) 认领 ─────────
-            host.SuperagentResetCreateLimit();
-            var dispatch2 = await host.SuperagentCreateSessionAsync(probeWs, task2, todo2);
+            host.AgentResetCreateLimit();
+            var dispatch2 = await host.AgentCreateSessionAsync(probeWs, task2, todo2);
             var second = dispatch2.Created;
             secondLocal = second?.LocalId;
             Check("TB7/second-claim",
@@ -238,16 +238,16 @@ public partial class MainWindow
                 : await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeBoundTodoOf(probeWs, second.LocalId));
             Check("TB8/second-auto",
                 after2 is { Status: TodoStatus.Paused } && bound2.Length == 0 &&
-                after2.BlockedReason == SuperagentBoundTodoLifecycle.EndedWithoutDoneReason,
+                after2.BlockedReason == AgentBoundTodoLifecycle.EndedWithoutDoneReason,
                 $"status={after2?.Status} reason='{after2?.BlockedReason}' bound='{bound2}'");
 
             // ───────── TB9：首回合 todo_complete 只提交申请 → Review；Super 确认后才 Done，不得被回收成 Paused ─────────
             var write3 = await Dispatcher.UIThread.InvokeAsync(() =>
-                host.SuperagentCreateTodo(probeWs, "绑定探针 TODO 3", "首回合内完成", null, null, null));
+                host.AgentCreateTodo(probeWs, "绑定探针 TODO 3", "首回合内完成", null, null, null));
             var todo3 = write3.Created?.Id ?? "";
-            host.SuperagentResetCreateLimit();
+            host.AgentResetCreateLimit();
             // 派发返回前（首回合在飞）提交完成申请：回收读到 Review 时只清绑定。
-            var dispatch3Task = host.SuperagentCreateSessionAsync(probeWs, task3, todo3);
+            var dispatch3Task = host.AgentCreateSessionAsync(probeWs, task3, todo3);
             var running3 = await WaitAsync(() =>
                 vm.ProbeWorkspaceAt(probeWs)?.TodoStore.Get(todo3)?.Status == TodoStatus.Running, 30000);
             JsonObject? completion = null;
@@ -266,13 +266,13 @@ public partial class MainWindow
             var dispatch3 = await dispatch3Task;
             thirdLocal = dispatch3.Created?.LocalId;
             // Super 的确认是唯一落 Done 的路径：探针直接调用命令面核心。
-            SuperagentOutcome? super3 = null;
+            AgentOutcome? super3 = null;
             if (review3 is { Status: TodoStatus.Review })
             {
                 var reviewStore = await Dispatcher.UIThread.InvokeAsync(
                     () => vm.ProbeWorkspaceAt(probeWs)?.TodoStore);
                 if (reviewStore is not null)
-                    super3 = await SuperagentTodoDetail.CompleteAsync(reviewStore, probeWs, todo3, "Super 验证",
+                    super3 = await AgentTodoDetail.CompleteAsync(reviewStore, probeWs, todo3, "Super 验证",
                         TodoPolicy.Read, null);
             }
             var done3 = await Dispatcher.UIThread.InvokeAsync(
@@ -288,7 +288,7 @@ public partial class MainWindow
                 completion?["status"]?.GetValue<string>() == "review" &&
                 review3 is { Status: TodoStatus.Review } && super3 is { Error: null } &&
                 dispatch3.Created is { Claimed: true } &&
-                done3 is { Status: TodoStatus.Done, Review: { State: TodoReviewState.Approved, DecidedBy: "superagent" } } &&
+                done3 is { Status: TodoStatus.Done, Review: { State: TodoReviewState.Approved, DecidedBy: "agent" } } &&
                 bound3.Length == 0 && paused3 == 0,
                 $"running={running3} completeOk={completion?["ok"]} status={review3?.Status} " +
                 $"super={super3?.Error ?? "ok"} claimed={dispatch3.Created?.Claimed} " +
@@ -333,7 +333,7 @@ public partial class MainWindow
             try { WorkspaceLauncher.Forget(probeWs); } catch (Exception) { /* 注册表不可写 */ }
             try { _vm?.RefreshWorkspacesCommand.Execute(null); } catch (Exception) { /* 退出前的刷新 */ }
             try { await vm.ProbeReleaseWorkspaceAsync(probeWs); } catch (Exception) { /* 已停止 */ }
-            var deleted = SuperagentProbeTryDelete(probeWs);
+            var deleted = AgentProbeTryDelete(probeWs);
             Add($"[CLEANUP] workspace={probeWs} delete={deleted}");
             Check("TB10/restore",
                 !string.Equals(_vm?.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&

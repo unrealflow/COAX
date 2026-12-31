@@ -7,7 +7,7 @@ internal static class CronTargets
     internal const string AllWorkspacesTarget = "@all";
     internal const string ControlTarget = "@control";
 
-    /// <summary>目标是否是 Super agent（大小写不敏感，忽略尾部分隔符）。</summary>
+    /// <summary>目标是否是 Agent（大小写不敏感，忽略尾部分隔符）。</summary>
     internal static bool IsSuperTarget(string? workspace) =>
         !string.IsNullOrWhiteSpace(workspace) &&
         string.Equals(workspace.Trim().TrimEnd('\\', '/'), SuperTarget, StringComparison.OrdinalIgnoreCase);
@@ -38,11 +38,11 @@ internal static class CronTargets
             : "Cross-workspace jobs require an absolute script path (for example D:\\repo\\scripts\\primary-output.ps1)";
     }
 
-    /// <summary>到点是否交给 Super 回合派发（只剩 @super）。</summary>
+    /// <summary>到点是否交给 Agent 回合派发（只剩 @super）。</summary>
     internal static bool IsGlobalTarget(string? workspace) => IsSuperTarget(workspace);
     internal static string Normalize(string path)
     {
-        // Super / 所有工作区 / 控制作业目标是 sentinel，不是路径：原样返回。
+        // Agent / 所有工作区 / 控制作业目标是 sentinel，不是路径：原样返回。
         if (IsSuperTarget(path)) return SuperTarget;
         if (IsAllWorkspacesTarget(path)) return AllWorkspacesTarget;
         if (IsControlTarget(path)) return ControlTarget;

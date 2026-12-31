@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Using Include="ChatACP.WorkerServer.Core.Text" />
+    <Using Include="Coax.AgentProtocol" />
   </ItemGroup>
 
   <ItemGroup>

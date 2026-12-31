@@ -2234,7 +2234,7 @@ public partial class MainWindowViewModel
             return;
         }
         // 重启只作用于发起方工作区的当前会话：await 期间切走也不把清理 / 新会话落错地方。
-        // Super 运行时是窗口级全局会话，不随工作区会话重启释放；关窗由 StopSuperagentMonitor 收尾。
+        // Super 运行时是窗口级全局会话，不随工作区会话重启释放；关窗由 StopAgentMonitor 收尾。
         var workspace = _state;
         var old = workspace.ActiveSession;
         if (old is not null)

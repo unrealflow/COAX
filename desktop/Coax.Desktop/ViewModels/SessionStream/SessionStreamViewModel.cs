@@ -381,7 +381,7 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         {
             case System.Collections.Specialized.NotifyCollectionChangedAction.Add
                 when e.NewItems is { } added:
-                // 中段插入（Super agent 压缩卡按摘要边界 Insert）不能按到达顺序追到窗口末尾：
+                // 中段插入（Agent 压缩卡按摘要边界 Insert）不能按到达顺序追到窗口末尾：
                 // 全量行已经按真实时序落在中间，逐行追加会让条目无视时间总排到最后。
                 // 插入稀有，整窗按新集合重建，顺序与折叠归一都重新算。
                 if (e.NewStartingIndex >= 0 && e.NewStartingIndex + added.Count < runtime.Rows.Count)

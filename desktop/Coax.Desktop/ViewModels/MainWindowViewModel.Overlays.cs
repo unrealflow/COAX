@@ -188,7 +188,7 @@ public partial class MainWindowViewModel
         if (surface is null) return;
         if (SuperSurfaceRouting.RoutesStopToSuper(surface))
         {
-            // Super 的回合取消源由 SuperagentSession 持有；取消后它自己落一条系统提示并收尾。
+            // Super 的回合取消源由 AgentSession 持有；取消后它自己落一条系统提示并收尾。
             _superSession?.Cancel();
             return;
         }
@@ -303,7 +303,7 @@ public partial class MainWindowViewModel
         {
             case "New session":
                 // Super 表面按当前上下文开 Super 对话；工作区表面保持原「重启当前会话」语义。
-                if (_superSurfaceActive) _ = StartSuperagentConversationAsync();
+                if (_superSurfaceActive) _ = StartAgentConversationAsync();
                 else _ = RestartAsync(null);
                 break;
             case "Restart agent": _ = RestartAsync(null); break;

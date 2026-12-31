@@ -232,8 +232,8 @@ internal static class Program
         // 回归与取证会拿到不属于 mock 的数据。直接报错退出，让调用方看到缺件。
         if (UseMockAgent && ResolveMockAgent() is null)
         {
-            const string missing =
-                "MOCK-AGENT-MISSING：已指定 --mock，但应用目录与仓库构建输出里都没有 Coax.MockAgent.exe";
+            var missing =
+                $"MOCK-AGENT-MISSING：已指定 --mock，但应用目录与仓库构建输出里都没有 {MockAgentFileName}";
             Console.Error.WriteLine(missing);
             System.Diagnostics.Trace.WriteLine(missing);
             Environment.ExitCode = 2;
@@ -754,23 +754,42 @@ internal static class Program
         return string.IsNullOrEmpty(version) ? "net10.0" : "net" + version;
     }
 
+    private static string MockAgentFileName =>
+        OperatingSystem.IsWindows() ? "Coax.MockAgent.exe" : "Coax.MockAgent";
+
+    // Linux 文件系统区分大小写：artifacts 输出目录为小写 debug / release。
+    private static readonly string[] ConfigFolders = ["Debug", "Release", "debug", "release"];
+
     /// <summary>定位模拟 agent：先看应用目录，再回退到仓库构建输出。</summary>
     public static string? ResolveMockAgent()
     {
+        var fileName = MockAgentFileName;
         var candidates = new List<string>
         {
-            Path.Combine(AppContext.BaseDirectory, "Coax.MockAgent.exe"),
+            Path.Combine(AppContext.BaseDirectory, fileName),
         };
+
+        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        var binDir = Path.GetDirectoryName(Path.GetDirectoryName(appDir));
+        if (!string.IsNullOrEmpty(binDir))
+        {
+            foreach (var config in ConfigFolders)
+            {
+                candidates.Add(Path.Combine(binDir, "Coax.MockAgent", config, fileName));
+                candidates.Add(Path.Combine(binDir, "Coax.MockAgent", "bin", config,
+                    TargetFrameworkFolder, fileName));
+            }
+        }
 
         var dir = AppContext.BaseDirectory;
         for (var i = 0; i < 12 && dir is not null; i++)
         {
-            foreach (var config in new[] { "Debug", "Release" })
+            foreach (var config in ConfigFolders)
             {
                 candidates.Add(Path.Combine(dir, "desktop", "Coax.MockAgent", "bin", config,
-                    TargetFrameworkFolder, "Coax.MockAgent.exe"));
+                    TargetFrameworkFolder, fileName));
                 candidates.Add(Path.Combine(dir, "Coax.MockAgent", "bin", config,
-                    TargetFrameworkFolder, "Coax.MockAgent.exe"));
+                    TargetFrameworkFolder, fileName));
             }
             dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
         }

@@ -135,7 +135,7 @@ public partial class MainWindow
         lines.Add($"CTXPANEL.hover-exit-closes ok={closed} open={vm.ContextPanelOpen} visible={panel.IsVisible}");
 
         // Super 全局会话：同一个输入卡 / 同一个面板，切过去后 hover 仍能开。
-        await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateSuperAgentCommand.Execute(null));
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ActivateAgentCommand.Execute(null));
         Trace("super-command");
         var superReady = await WaitContextPanelUiAsync(() => vm.IsSuperSurface, 4000);
         Trace($"superReady={superReady}");
@@ -152,9 +152,9 @@ public partial class MainWindow
         }
         // 上下文口径回归：5 次工具调用（各 20k prompt / 1k output）按生产 CaptureUsage 路径喂进去，
         // 环的分子必须是最后一次 prompt（20,000），不是累加和（100,000）加输出。
-        await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeSuperagentFeedToolLoop(5, 20_000, 1_000));
+        await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeAgentFeedToolLoop(5, 20_000, 1_000));
         var contextSynced = await WaitContextPanelUiAsync(() => vm.ProbeTurnUsed == 20_000, 2000);
-        var superUsage = vm.ProbeSuperagentUsage;
+        var superUsage = vm.ProbeAgentUsage;
         var superWindow = vm.ProbeContextWindow;
         var superPct = vm.ContextDonutPercent;
         var contextOk = contextSynced && superUsage.Calls == 5 && superUsage.LastPrompt == 20_000 &&

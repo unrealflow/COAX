@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Notifications;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -45,9 +45,9 @@ public sealed partial class MainWindowViewModel
     private void ToggleChannelsPage() =>
         ShowMainPanel(CurrentMainPanel == MainPanel.Channels ? MainPanel.Conversation : MainPanel.Channels);
 
-    // ───────────────────────── Super agent 渠道命令 ─────────────────────────
+    // ───────────────────────── Agent 渠道命令 ─────────────────────────
 
-    SuperagentOutcome ISuperagentCommandHost.NotificationChannelsList()
+    AgentOutcome IAgentCommandHost.NotificationChannelsList()
     {
         var array = new JsonArray();
         foreach (var channel in FeishuChannelStore.List())
@@ -61,14 +61,14 @@ public sealed partial class MainWindowViewModel
                 ["domain"] = channel.Domain,
             });
         }
-        return SuperagentOutcome.Ok(new JsonObject { ["channels"] = array });
+        return AgentOutcome.Ok(new JsonObject { ["channels"] = array });
     }
 
-    SuperagentOutcome ISuperagentCommandHost.NotificationChannelUpsert(string name, string? domain,
+    AgentOutcome IAgentCommandHost.NotificationChannelUpsert(string name, string? domain,
         string? webhook, string? signSecret, string? chatId, string? appId, string? appSecret, bool? enabled)
     {
         var clean = name?.Trim() ?? "";
-        if (clean.Length == 0) return SuperagentOutcome.Fail("CHANNEL_BAD_ARGS", "渠道名不能为空");
+        if (clean.Length == 0) return AgentOutcome.Fail("CHANNEL_BAD_ARGS", "渠道名不能为空");
         var existing = FeishuChannelStore.List()
             .FirstOrDefault(c => string.Equals(c.Name, clean, StringComparison.OrdinalIgnoreCase));
         var channel = new FeishuChannel(
@@ -82,11 +82,11 @@ public sealed partial class MainWindowViewModel
                 : string.Equals(domain.Trim(), "lark", StringComparison.OrdinalIgnoreCase) ? "lark" : "feishu",
             enabled ?? existing?.Enabled ?? true);
         if (FeishuChannelStore.Validate(channel) is { } error)
-            return SuperagentOutcome.Fail("CHANNEL_BAD_ARGS", error);
+            return AgentOutcome.Fail("CHANNEL_BAD_ARGS", error);
         try
         {
             FeishuChannelStore.Upsert(channel);
-            return SuperagentOutcome.Ok(new JsonObject
+            return AgentOutcome.Ok(new JsonObject
             {
                 ["name"] = channel.Name,
                 ["kind"] = FeishuChannelStore.KindOf(channel),
@@ -96,29 +96,29 @@ public sealed partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            return SuperagentOutcome.Fail("CHANNEL_WRITE_FAILED", FeishuChannelStore.Redact(ex.Message));
+            return AgentOutcome.Fail("CHANNEL_WRITE_FAILED", FeishuChannelStore.Redact(ex.Message));
         }
     }
 
-    SuperagentOutcome ISuperagentCommandHost.NotificationChannelDelete(string name)
+    AgentOutcome IAgentCommandHost.NotificationChannelDelete(string name)
     {
         try
         {
             return FeishuChannelStore.Delete(name)
-                ? SuperagentOutcome.Ok(new JsonObject { ["name"] = name, ["deleted"] = true })
-                : SuperagentOutcome.Fail("CHANNEL_NOT_FOUND", "渠道不存在：" + name);
+                ? AgentOutcome.Ok(new JsonObject { ["name"] = name, ["deleted"] = true })
+                : AgentOutcome.Fail("CHANNEL_NOT_FOUND", "渠道不存在：" + name);
         }
         catch (Exception ex)
         {
-            return SuperagentOutcome.Fail("CHANNEL_DELETE_FAILED", FeishuChannelStore.Redact(ex.Message));
+            return AgentOutcome.Fail("CHANNEL_DELETE_FAILED", FeishuChannelStore.Redact(ex.Message));
         }
     }
 
-    async Task<SuperagentOutcome> ISuperagentCommandHost.NotificationChannelTestAsync(string name)
+    async Task<AgentOutcome> IAgentCommandHost.NotificationChannelTestAsync(string name)
     {
         var channel = FeishuChannelStore.List()
             .FirstOrDefault(c => string.Equals(c.Name, name?.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (channel is null) return SuperagentOutcome.Fail("CHANNEL_NOT_FOUND", "渠道不存在：" + name);
+        if (channel is null) return AgentOutcome.Fail("CHANNEL_NOT_FOUND", "渠道不存在：" + name);
         var watch = Stopwatch.StartNew();
         var result = await FeishuCard.SendAsync(new FeishuCardOptions(
             JobName: "COAX 渠道测试",
@@ -128,14 +128,14 @@ public sealed partial class MainWindowViewModel
             Meta: ["via super notification tool"]), [channel.Name]).ConfigureAwait(false);
         watch.Stop();
         return result.Ok
-            ? SuperagentOutcome.Ok(new JsonObject
+            ? AgentOutcome.Ok(new JsonObject
             {
                 ["name"] = channel.Name,
                 ["ok"] = true,
                 ["via"] = result.Via,
                 ["elapsedMs"] = watch.ElapsedMilliseconds,
             })
-            : SuperagentOutcome.Fail("CHANNEL_TEST_FAILED",
+            : AgentOutcome.Fail("CHANNEL_TEST_FAILED",
                 FeishuChannelStore.Redact(result.Error ?? "未知错误"));
     }
 

@@ -53,8 +53,8 @@ public static class AppServices
             {
                 Coax.Acp.AcpHostTransport.Shutdown();
                 Coax.Acp.Leader.GrokPrivateLeaderSupervisor.Shared.Shutdown();
-                // Super agent 独立进程：与 ACP 宿主同一收尾时机（父进程守望也会兜底）。
-                Coax.Desktop.Services.Superagent.SuperagentHostProcess.Shutdown();
+                // Agent 独立进程：与 ACP 宿主同一收尾时机（父进程守望也会兜底）。
+                Coax.Desktop.Services.Agent.AgentHostProcess.Shutdown();
                 // 邮箱服务：停派发消费循环并关子进程（服务自带的父进程守望会兜底）。
                 Coax.Desktop.Services.Mail.MailInboxHost.Stop();
                 _ = Coax.Desktop.Services.Mail.MailServiceClient.Shared.DisposeAsync();

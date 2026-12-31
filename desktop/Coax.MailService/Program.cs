@@ -165,7 +165,7 @@ internal sealed class ServiceHost : IDisposable
                 ["home"] = Home,
                 ["startedAt"] = DateTimeOffset.UtcNow.ToString("O"),
             };
-            Coax.Desktop.Services.AtomicFile.WriteAllText(PathOf(Home), payload.ToJsonString());
+            Coax.AgentProtocol.AtomicFile.WriteAllText(PathOf(Home), payload.ToJsonString());
             _manifestWritten = true;
         }
         catch (Exception ex)

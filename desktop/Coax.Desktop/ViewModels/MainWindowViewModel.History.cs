@@ -1037,20 +1037,20 @@ public partial class MainWindowViewModel
 
     private async Task ExportAsync()
     {
-        // Super 表面导出 Super 自己的会话：落到 Super 存储根下的 exports，不写工作区、不读工作区会话。
+        // Agent 表面导出 Agent 自己的会话：落到 Agent 存储根下的 exports，不写工作区、不读工作区会话。
         if (SuperSurfaceRouting.RoutesExportToSuper(_superSurfaceActive))
         {
             if (_superStore is not { } superStore)
             {
-                ShowToast("Start the Super agent before exporting");
+                ShowToast("Start the Agent before exporting");
                 return;
             }
             var superDir = Path.Combine(superStore.Root, "exports");
             Directory.CreateDirectory(superDir);
-            var superPath = Path.Combine(superDir, $"superagent-{DateTime.Now:yyyyMMdd-HHmmss}.md");
+            var superPath = Path.Combine(superDir, $"agent-{DateTime.Now:yyyyMMdd-HHmmss}.md");
             var superText = new StringBuilder();
-            superText.Append("# Coax Super agent export\n\n");
-            superText.Append("- agent: Super agent\n");
+            superText.Append("# Coax Agent export\n\n");
+            superText.Append("- agent: Agent\n");
             if (SessionText.Length > 0) superText.Append("- session_id: ").Append(SessionText).Append('\n');
             if (ActiveSessionTitle.Length > 0) superText.Append("- title: ").Append(ActiveSessionTitle).Append('\n');
             superText.Append("- exportedAt: ").Append(DateTimeOffset.UtcNow.ToString("O")).Append("\n\n");

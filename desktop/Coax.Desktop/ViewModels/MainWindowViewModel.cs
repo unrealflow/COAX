@@ -799,10 +799,9 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         StartSuperDispatchQueue();
         // 邮件规则 target=todo：窗口提供“写入工作区 TODO 队列”的落点。
         Coax.Desktop.Services.Mail.MailInboxHost.TodoDispatch = CreateMailTodoAsync;
-        // Super agent 全局会话默认不启动：首次点击 Super 入口时才创建运行时并拉起独立进程
-        // （superagent.enabled 只表示「允许懒启动」，不再等于「启动即拉起」）。
+        // Agent 全局会话默认不启动：首次点击 Agent 入口时才创建运行时并拉起独立进程。
         // TODO 监视 / 派发结果观察窗与 Super 的自动拉起解耦：关掉也照常提示。
-        StartSuperagentMonitor();
+        StartAgentMonitor();
         StartTrace.Mark($"vm.ctor.end {ctorClock.Elapsed.TotalMilliseconds:0.0}");
     }
 
@@ -1113,7 +1112,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// 发送键可执行性：草稿非空；Super 表面回合进行中或模型未配置时禁用（不排队），停止键仍在。
     /// ACP 会话的排队语义不变。
     /// </summary>
-    public bool CanSend => Composer.CanSend && !IsSuperBusy && !SuperagentInputBlocked;
+    public bool CanSend => Composer.CanSend && !IsSuperBusy && !AgentInputBlocked;
     public string SendTip => Composer.SendTip;
     public bool HasDraft => Composer.HasDraft;
 
@@ -1321,11 +1320,11 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     ObservableCollection<ImageAttachment> IComposerHost.IdleImages => _state.PendingImages;
     IReadOnlyList<SessionRuntime> IComposerHost.SessionRuntimes => _sessionRuntimes;
     bool IComposerHost.IsSuperSurface => IsSuperSurface;
-    bool IComposerHost.SurfaceCommandsRunLocally => ChatSurface is { IsSuperagent: true };
+    bool IComposerHost.SurfaceCommandsRunLocally => ChatSurface is { IsAgent: true };
     bool IComposerHost.TryExecuteSurfaceCommand(string name)
     {
         // ACP 表面返回 false：composer 仍把命令插进输入框，由 agent 自己解析。
-        if (ChatSurface is not { IsSuperagent: true }) return false;
+        if (ChatSurface is not { IsAgent: true }) return false;
         _ = ExecuteSuperCommandAsync(name);
         return true;
     }

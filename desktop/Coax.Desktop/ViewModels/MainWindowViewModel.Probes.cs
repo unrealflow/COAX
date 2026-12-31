@@ -13,7 +13,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -148,8 +148,8 @@ public partial class MainWindowViewModel
         return true;
     }
 
-    /// <summary>探针：真实组合根装配出的 Super 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
-    internal IReadOnlyList<string> ProbeSuperagentToolNames =>
+    /// <summary>探针：真实组合根装配出的 Agent 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
+    internal IReadOnlyList<string> ProbeAgentToolNames =>
                 _superTools is { } tools && _superCapability is { } capability
             ? capability.BuildTools().Select(entry => entry.Name).Where(name => name.Length > 0).ToList()
 : [];
@@ -158,7 +158,7 @@ public partial class MainWindowViewModel
     /// 探针：走能力通道的 JSON-RPC 分发（Bearer 鉴权 → tools/list → tools/call），不触网。
     /// 通用通道的核心契约在这里：工具由服务端声明，调用按名字分发到命令注册表。
     /// </summary>
-    internal async Task<(bool Ok, string Detail)> ProbeSuperagentChannelAsync()
+    internal async Task<(bool Ok, string Detail)> ProbeAgentChannelAsync()
     {
         if (_superCapability is not { } capability) return (false, "capability=null");
         var (listStatus, listBody) = await capability.HandleForProbeAsync(capability.Token,
@@ -177,8 +177,8 @@ public partial class MainWindowViewModel
             $"list={listStatus} tools={listTools?.Count ?? 0} coax_do={hasCoaxDo} call={callStatus} ok={callOk}");
     }
 
-    /// <summary>探针：Super 会话登记的命令面（名称 + 参数名），用于核对 session.create 的 task 参数。</summary>
-    internal IReadOnlyList<(string Name, IReadOnlyList<string> Params)> ProbeSuperagentCommands =>
+    /// <summary>探针：Agent 会话登记的命令面（名称 + 参数名），用于核对 session.create 的 task 参数。</summary>
+    internal IReadOnlyList<(string Name, IReadOnlyList<string> Params)> ProbeAgentCommands =>
         _superRegistry is { } registry
             ? registry.Describe()
                 .Select(d => (d.Name, (IReadOnlyList<string>)d.Params.Select(p => p.Name).ToList()))
@@ -190,32 +190,35 @@ public partial class MainWindowViewModel
     /// 默认 <paramref name="requestApproval"/>=false：非交互断言直接拿门禁结果，不挂起等卡；
     /// 审批卡场景显式传 true，走生产的「弹卡 → 等裁决」链路。
     /// </summary>
-    internal Task<CoaxCommandResult> ProbeSuperagentDoAsync(string name,
+    internal Task<CoaxCommandResult> ProbeAgentDoAsync(string name,
         System.Text.Json.Nodes.JsonObject? args = null, bool requestApproval = false) =>
         _superRegistry is { } registry
             ? registry.ExecuteAsync(name, args, approved: false, requestApproval: requestApproval)
-            : Task.FromResult(CoaxCommandResult.Failure("SUPERAGENT_DISABLED"));
+            : Task.FromResult(CoaxCommandResult.Failure("AGENT_DISABLED"));
 
     /// <summary>探针：收口仍未决的命令审批卡（取证失败时不让待决调用挂在 10 分钟截止时间上）。</summary>
-    internal void ProbeSuperagentCancelApprovals() =>
+    internal void ProbeAgentCancelApprovals()
+    {
         CancelPendingCommandApprovals("Cancelled — command not executed");
+        CancelPendingAgentPermissions("Cancelled — request not executed");
+    }
 
-    /// <summary>探针：Super 运行时与压缩读数（SA10）。</summary>
-    internal SessionRuntime? ProbeSuperagentRuntime => _superSession?.Runtime;
+    /// <summary>探针：Agent 运行时与压缩读数。</summary>
+    internal SessionRuntime? ProbeAgentRuntime => _superSession?.Runtime;
 
-    internal int ProbeSuperagentTurnCount => _superSession?.TurnCountForProbe ?? 0;
+    internal int ProbeAgentTurnCount => _superSession?.TurnCountForProbe ?? 0;
 
     /// <summary>
     /// 探针：按生产用量采集路径喂一个「工具循环」（N 次调用、同一 prompt），
     /// 用来核对环的分子取最后一次 prompt 而不是累加和。
     /// </summary>
-    internal void ProbeSuperagentFeedToolLoop(int calls, long prompt, long output) =>
+    internal void ProbeAgentFeedToolLoop(int calls, long prompt, long output) =>
         _superSession?.ProbeFeedToolLoop(calls, prompt, output);
 
-    internal (int Calls, long Input, long LastPrompt, long? Context) ProbeSuperagentUsage =>
+    internal (int Calls, long Input, long LastPrompt, long? Context) ProbeAgentUsage =>
         _superSession?.ProbeUsageSnapshot ?? default;
 
-    internal int ProbeSuperagentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
+    internal int ProbeAgentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
 
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();

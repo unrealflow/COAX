@@ -957,7 +957,7 @@
     </DataTemplate>
 
     <!-- Super 提示（TODO 需你处理 / 派发结果回报）：文案 + 一个可点动作 -->
-    <DataTemplate x:DataType="vm:SuperagentNoticeRow">
+    <DataTemplate x:DataType="vm:AgentNoticeRow">
       <Border Classes="card">
         <StackPanel Spacing="{StaticResource CoaxSpaceSm}">
           <TextBlock Classes="cardDesc" Text="{Binding Text}" TextWrapping="Wrap" />

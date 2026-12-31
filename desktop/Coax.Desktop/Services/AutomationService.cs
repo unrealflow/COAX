@@ -74,7 +74,7 @@ public sealed record CronJobAction(string Kind, string TargetId, bool Enabled)
     };
 }
 
-/// <summary>目标为 Super agent 的一次到点派发的去向。</summary>
+/// <summary>目标为 Agent 的一次到点派发的去向。</summary>
 public enum CronSuperOutcome
 {
     /// <summary>已在 Super 会话开了一轮回合。</summary>
@@ -126,7 +126,7 @@ public sealed class AutomationService : IAsyncDisposable
     internal const int SchedulerIntervalMs = 20_000;
     internal static AutomationCronHost Host => AutomationCronHost.Current;
 
-    /// <summary>自动化目标直选 Super Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
+    /// <summary>自动化目标直选 Agent 的 sentinel（2026-12-16 设计）：存进既有 Workspace 字段。</summary>
     public const string SuperTarget = CronTargets.SuperTarget;
 
     /// <summary>所有工作区的 sentinel：只用于主 turn 作业（2026-12-17 决策）。</summary>
@@ -135,7 +135,7 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>全局控制作业（启停其它作业）的内部 sentinel；界面不显示工作区。</summary>
     public const string ControlTarget = CronTargets.ControlTarget;
 
-    /// <summary>目标是否是 Super agent（大小写不敏感，忽略尾部分隔符）。</summary>
+    /// <summary>目标是否是 Agent（大小写不敏感，忽略尾部分隔符）。</summary>
     public static bool IsSuperTarget(string? workspace) => CronTargets.IsSuperTarget(workspace);
 
     /// <summary>目标是否是「所有工作区」（仅主 turn 有效）。</summary>
@@ -617,7 +617,7 @@ public sealed class AutomationService : IAsyncDisposable
     {
         if (SuperTurn is not { } hook)
         {
-            RecordSkip(job, "Super agent channel not ready (no window host)");
+            RecordSkip(job, "Agent channel not ready (no window host)");
             return;
         }
         try
@@ -626,19 +626,19 @@ public sealed class AutomationService : IAsyncDisposable
             switch (result.Outcome)
             {
                 case CronSuperOutcome.Sent:
-                    LogOwners($"[automation] cron {job.Id} 到点 → Super agent 已开回合");
+                    LogOwners($"[automation] cron {job.Id} 到点 → Agent 已开回合");
                     break;
                 case CronSuperOutcome.Queued:
-                    LogOwners($"[automation] cron {job.Id} 到点 → Super agent 忙，已排队");
+                    LogOwners($"[automation] cron {job.Id} 到点 → Agent 忙，已排队");
                     break;
                 default:
-                    RecordSkip(job, result.Reason ?? "Super agent is not ready");
+                    RecordSkip(job, result.Reason ?? "Agent is not ready");
                     break;
             }
         }
         catch (Exception ex)
         {
-            RecordSkip(job, "Super agent dispatch failed: " + ex.GetType().Name);
+            RecordSkip(job, "Agent dispatch failed: " + ex.GetType().Name);
         }
     }
 

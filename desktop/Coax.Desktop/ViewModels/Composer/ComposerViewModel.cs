@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Desktop.Services;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -47,7 +47,7 @@ public interface IComposerHost
     /// <summary>Super 表面当前选中的模型显示名；ACP 表面为 null。</summary>
     string? SuperModelName { get; }
 
-    /// <summary>Super 表面切换模型：写 <c>superagent.model</c>，下一轮生效。</summary>
+    /// <summary>Agent 表面切换模型：写 <c>agent.model</c>，下一轮生效。</summary>
     void ApplySuperModel(string displayName);
 
     /// <summary>活动会话的 ACP 连接（模型 / 命令清单 / 输入历史都从它读）。</summary>
@@ -338,7 +338,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>推理强度下拉的提示：Super 走 Anthropic thinking budget，ACP 会话走 configOption。</summary>
     public string EffortTip => _host.IsSuperSurface
-        ? "Reasoning effort (Super agent · Anthropic thinking budget, applies to the next turn)"
+        ? "Reasoning effort (Agent · Anthropic thinking budget, applies to the next turn)"
         : "Reasoning effort (ACP session/set_config_option: reasoning_effort)";
 
     /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
@@ -504,21 +504,21 @@ public sealed partial class ComposerViewModel : ObservableObject
         if (_host.IsSuperSurface)
         {
             // Super 走 Anthropic Messages：档位固定为 thinking budget 的三档，选中值持久化在
-            // agents.json 的 superagent.reasoningEffort，重启后从运行时 / 配置恢复。
+            // agents.json 的 agent.reasoningEffort，重启后从运行时 / 配置恢复。
             ReasoningEfforts.Clear();
             _effortIds.Clear();
-            foreach (var effort in SuperagentReasoningEfforts.All)
+            foreach (var effort in AgentReasoningPresets.All)
             {
                 _effortIds[effort.Label] = effort.Id;
                 ReasoningEfforts.Add(effort.Label);
             }
             HasReasoningEffort = true;
-            var superId = SuperagentReasoningEfforts.NormalizeId(
-                _host.ActiveSession?.EffortId ?? SuperagentPolicy.Read().EffortId);
+            var superId = AgentReasoningPresets.NormalizeId(
+                _host.ActiveSession?.EffortId ?? AgentPolicy.Read().EffortId);
             _effortId = superId;
             if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superId;
             _effortSync = true;
-            SelectedReasoningEffort = SuperagentReasoningEfforts.FromId(superId).Label;
+            SelectedReasoningEffort = AgentReasoningPresets.FromId(superId).Label;
             _effortSync = false;
             OnPropertyChanged(nameof(ContextDonutPercent));
             OnPropertyChanged(nameof(ContextDonutTitle));
@@ -584,30 +584,30 @@ public sealed partial class ComposerViewModel : ObservableObject
     {
         if (_host.IsSuperSurface)
         {
-            // Super 没有 ACP configOption：选择直接落 agents.json，下一轮由 SuperagentSession 读取。
+            // Super 没有 ACP configOption：选择直接落 agents.json，下一轮由 AgentSession 读取。
             if (_effortSync || string.IsNullOrWhiteSpace(label)) return;
             var superEffortId = _effortIds.TryGetValue(label, out var superMapped) &&
                                 !string.IsNullOrWhiteSpace(superMapped)
                 ? superMapped
                 : label;
-            superEffortId = SuperagentReasoningEfforts.NormalizeId(superEffortId);
-            var superCurrentId = SuperagentReasoningEfforts.NormalizeId(
-                _host.ActiveSession?.EffortId ?? SuperagentPolicy.Read().EffortId);
+            superEffortId = AgentReasoningPresets.NormalizeId(superEffortId);
+            var superCurrentId = AgentReasoningPresets.NormalizeId(
+                _host.ActiveSession?.EffortId ?? AgentPolicy.Read().EffortId);
             if (string.Equals(superCurrentId, superEffortId, StringComparison.Ordinal)) return;
             try
             {
-                if (!SuperagentPolicy.SaveEffort(superEffortId))
-                    _host.ShowToast("Super agent reasoning effort not saved: failed to write agents.json");
+                if (!AgentPolicy.SaveEffort(superEffortId))
+                    _host.ShowToast("Agent reasoning effort not saved: failed to write agents.json");
             }
             catch (Exception ex)
             {
-                _host.ShowToast("Failed to save Super agent reasoning effort: " + ex.Message);
+                _host.ShowToast("Failed to save Agent reasoning effort: " + ex.Message);
                 SyncModelMeta();
                 return;
             }
             _effortId = superEffortId;
             if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superEffortId;
-            _host.ShowToast($"Super agent reasoning effort set to {label} (applies to the next turn)");
+            _host.ShowToast($"Agent reasoning effort set to {label} (applies to the next turn)");
             return;
         }
         var runtime = _host.ActiveSession;

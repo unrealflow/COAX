@@ -166,7 +166,7 @@ function Test-CoaxPackageStructure {
         [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
-        [switch]$RequireSuperAgent,
+        [switch]$RequireAgentHost,
         [switch]$RequireMailService
     )
 
@@ -190,8 +190,8 @@ function Test-CoaxPackageStructure {
             $required.Add($name)
         }
     }
-    if ($RequireSuperAgent) {
-        foreach ($name in @('Coax.SuperAgent.exe', 'Coax.SuperAgent.dll', 'Coax.SuperAgent.deps.json', 'Coax.SuperAgent.runtimeconfig.json')) {
+    if ($RequireAgentHost) {
+        foreach ($name in @('Coax.AgentHost.exe', 'Coax.AgentHost.dll', 'Coax.AgentHost.deps.json', 'Coax.AgentHost.runtimeconfig.json')) {
             $required.Add($name)
         }
     }
@@ -273,13 +273,13 @@ function Test-CoaxPackageIntegrity {
         [switch]$SingleFile,
         [switch]$RequireMockAgent,
         [switch]$RequireAcpHost,
-        [switch]$RequireSuperAgent,
+        [switch]$RequireAgentHost,
         [switch]$RequireMailService
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
     $structure = Test-CoaxPackageStructure -Dir $Dir -SingleFile:$SingleFile `
-        -RequireMockAgent:$RequireMockAgent -RequireAcpHost:$RequireAcpHost -RequireSuperAgent:$RequireSuperAgent `
+        -RequireMockAgent:$RequireMockAgent -RequireAcpHost:$RequireAcpHost -RequireAgentHost:$RequireAgentHost `
         -RequireMailService:$RequireMailService
     foreach ($reason in $structure.Reasons) { $reasons.Add($reason) }
 

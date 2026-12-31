@@ -12,7 +12,7 @@ using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -92,8 +92,8 @@ public partial class MainWindowViewModel
         if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
             Composer.ResetLiveUsageGate(); // 新一轮：清空实时值去重基线与 1500 ms 起点
         if (runtime is null) return SendDispatchResult.Rejected;
-        if (runtime.IsSuperagent)
-            return await SendSuperagentAsync(text, images).ConfigureAwait(true)
+        if (runtime.IsAgent)
+            return await SendAgentAsync(text, images).ConfigureAwait(true)
                 ? SendDispatchResult.Sent
                 : SendDispatchResult.Rejected;
         if (runtime.Controller is not { } controller) return SendDispatchResult.Rejected;

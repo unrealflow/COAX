@@ -1,4 +1,3 @@
 <Solution>
   <Project Path="ChatACP.WorkerServer.Core/ChatACP.WorkerServer.Core.csproj" />
-  <Project Path="ChatACP.WorkerServer.Tests/ChatACP.WorkerServer.Tests.csproj" />
 </Solution>

@@ -12,7 +12,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
-using Coax.Desktop.Services.Superagent;
+using Coax.Desktop.Services.Agent;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
