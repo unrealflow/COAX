@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2027-01-01。目录按状态划分，187 篇文档：待实现 4 篇、已完成 162 篇、废弃 21 篇。
+> 最后整理：2027-01-01。目录按状态划分，188 篇文档：待实现 4 篇、已完成 163 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 4 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 162 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 163 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -39,10 +39,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（162）
+## 3. 已完成（163）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `2027-01-01-compaction-memory-local.md` | compact 记录转 memory 改为本地零 token 合并：删除 `wci.llm` 合并调用与提示词 / 退避；`compactions.md` 超 10 条时本地并入 `store.md`（条目文本去重、超 80k 字符丢最旧条目、按已消费字节截断日志）；去重标记改自有 `coax-compaction`；删除旧 `.vscode/.wci/memory` 复制迁移（`WorkspaceMemory.EnsureMigrated`） | 实施完成：`build.ps1 -Dev -Fast -NoKill` 0/0；临时控制台探针验证阈值 10 条、11 条触发合并 2372 字符、重复喂入不变、12×20k 裁剪到 60,433 字符留最新 3 条、旧目录 `no_memory_dir`；`probe.ps1 shot compaction` fast 因本机缺 Grok 样本会话 `source-missing`；真实宿主端到端未验证 |
 | `done/2027-01-01-git-worktree-task-routing-todo.md` | 主从工作区（Master-Worker Workspace）：右键转换普通工作区；首个会话绑定工作区根为 Master、后续会话依次绑定 `.wci/worktrees/dev0/dev1…` 为 Worker（只建空目录）；每会话首条用户消息注入 Master/Worker 身份提示，会话流原样显示实际发给 agent 的文本，Master 在 `dev*` 目录数变化后重注入；`chatacp-master` MCP 六工具（list/create/send/wait/cancel/delete），桌面与 AcpHost 共享 `LocalMcpTokens` 修复真实 Master 401；Super `create_session` 接入槽位路由；Worker 回合结束通知 Master（忙碌入队、重启补投）并推送用户 toast + 飞书；侧栏主从组紫色底/左强调条/实心 `MW` 胶囊/槽位徽章与折叠 rail 高亮；不设 developer/reviewer 职责 | 已完成（2027-01-01 归档，含同日修复复核）：`build.ps1 -Dev -Fast -NoKill` 0 warning / 0 error；`probe.ps1 shot master-worker -NoBuild -Full` 29/29 通过（真实宿主 mock，90.1 s），截图/布局树/JSON/JSONL 见 `artifacts/probe/last/91-master-worker-*`；槽位编号不跨应用进程持久化（失效绑定清理后新会话从 Master→dev0 重新开始）；未验证项见文档 §9.4（SSH 远端、真实鼠标右键、浅色主题单独回读） |
 | `2027-01-01-pages-share-chat-column-width.md` | Automation / TODO / Notification / Mailbox 四页内容列直接复用 Chat 面板内容宽度：新增 `ChatColumnMetrics`（上限 920、两侧留白合计 32，按 `TextScale.Factor` 缩放），`PageColumn` 移除固定 896 与 32/16 断点，`CoaxChatColumnMaxWidth` 资源与 Chat 列宽共用同一口径 | 实施完成：`build.ps1 -Dev -Fast` 0/0；`probe.ps1 shot mainpanel -Full` 17/17；本机文字缩放 1.25 下四页内容列均 `[20,0 1120x858]`（中栏 1160，`min(920×1.25, 1160−32×1.25)=1120`），窄中栏 436 时 Chat 列宽 396 同式 |
 | `2027-01-01-skill-driven-visual-polish.md` | 参考 6 个开源设计 Skill 精修 COAX 视觉：动效时长收敛到 `CoaxMotionFast/Base/Slow` 令牌、补全按钮/列表 hover 过渡并修复被全局 `none` 压掉的 iconBtn/sendBtn 按压回弹、四页空态与图标块去嵌套描边、数值读数启用 `tnum`、TODO 页头统计改为自适应 `Grid Auto,*` 并缩短为 `review`；按用户要求把界面动效改为 COAX 自有开关（默认开、不跟随系统、写 `agents.json` 的 `ui.motion`） | 实施完成：`build.ps1 -Dev -Fast` 0/0；`probe.ps1 shot mainpanel -Full` 19/19（`final` 目录，`png=10 err-bytes=0`），回读 `motion=True tnum=True toolTrans=5 iconBtnTrans=5 listRowTrans=2` 与 `[MP14] ui.motion` 落盘往返；窄窗 1024 页头不重叠； hover/press 瞬时帧未目视，`tnum` 字形效果未做像素对照 |

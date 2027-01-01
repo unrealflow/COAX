@@ -4,9 +4,9 @@ using System.Text;
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// 上下文压缩的追加式记忆日志 <c>.wci/memory/compactions.md</c>（对齐 ChatACP
-/// <c>appendCompactionMemory</c>）：每次压缩一节，按 checkpoint id 去重，供人和后续回合直接阅读。
-/// 与顶部条 <see cref="ViewModels.SessionRuntime.CompactionSummary"/>（行预算裁掉的历史摘要）无关。
+/// 上下文压缩的追加式记忆日志 <c>.wci/memory/compactions.md</c>：每次压缩一节，按 checkpoint id 去重，
+/// 供人和后续回合直接阅读。与顶部条 <see cref="ViewModels.SessionRuntime.CompactionSummary"/>
+/// （行预算裁掉的历史摘要）无关。
 /// </summary>
 public static class CompactionMemoryLog
 {
@@ -21,7 +21,7 @@ public static class CompactionMemoryLog
 
     private const string Header =
         "# Context compactions\n\n" +
-        "Post-compaction summaries captured by ChatACP (Grok `auto_compact_completed`).\n" +
+        "Post-compaction summaries captured by Coax (Grok `auto_compact_completed`).\n" +
         "Newest entries are appended at the bottom.\n\n";
 
     /// <summary>同进程并发 append 排队；跨进程并发由调用方单实例保证。</summary>
@@ -43,7 +43,6 @@ public static class CompactionMemoryLog
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot) || string.IsNullOrWhiteSpace(summary)) return null;
-        WorkspaceMemory.EnsureMigrated(workspaceRoot);
         var dir = WorkspaceMemory.Dir(workspaceRoot);
         var file = WorkspaceMemory.CompactionsPath(workspaceRoot);
         var marker = Marker(checkpoint);
@@ -77,16 +76,15 @@ public static class CompactionMemoryLog
         }
     }
 
-    /// <summary>
-    /// 去重标记。沿用 ChatACP 的 <c>chatacp-compaction</c> 注释名：两个客户端写同一份日志，
-    /// 复用同一标记才能互相跳过已记录的 checkpoint。
-    /// </summary>
+    /// <summary>去重标记的前缀（自有格式，不兼容旧客户端写法）。</summary>
+    internal const string MarkerPrefix = "<!-- coax-compaction:";
+
     private static string? Marker(CompactionCheckpointInfo checkpoint)
     {
         var key = string.IsNullOrEmpty(checkpoint.CheckpointId)
             ? checkpoint.CheckpointFile
             : checkpoint.CheckpointId;
-        return string.IsNullOrEmpty(key) ? null : $"<!-- chatacp-compaction: {key} -->";
+        return string.IsNullOrEmpty(key) ? null : $"{MarkerPrefix} {key} -->";
     }
 
     private static bool TailContains(string file, string marker)
@@ -138,7 +136,7 @@ public static class CompactionMemoryLog
         return string.Join('\n', lines);
     }
 
-    /// <summary>千分位，日志给人读（对齐 ChatACP <c>formatThousands</c>）。</summary>
+    /// <summary>千分位，日志给人读。</summary>
     private static string Thousands(long n) =>
         n.ToString("N0", CultureInfo.InvariantCulture);
 }

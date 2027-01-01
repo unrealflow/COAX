@@ -238,59 +238,16 @@ public static class WorkspaceStore
 }
 
 /// <summary>
-/// 工作区记忆目录：2026-12-31 起统一收口到 <c>&lt;workspace&gt;/.wci/memory</c>；
-/// 旧目录 <c>.vscode/.wci/memory</c> 首次访问时把缺失文件复制到新目录（保留旧文件不删）。
+/// 工作区记忆目录：统一在 <c>&lt;workspace&gt;/.wci/memory</c>，不读取旧目录 <c>.vscode/.wci/memory</c>。
 /// </summary>
 public static class WorkspaceMemory
 {
     public const string DirRel = ".wci/memory";
     public const string CompactionsRel = ".wci/memory/compactions.md";
 
-    private static readonly object Gate = new();
-    private static readonly HashSet<string> Migrated = new(StringComparer.OrdinalIgnoreCase);
-
     public static string Dir(string workspaceRoot) => Path.Combine(workspaceRoot, ".wci", "memory");
 
     public static string StorePath(string workspaceRoot) => Path.Combine(Dir(workspaceRoot), "store.json");
 
     public static string CompactionsPath(string workspaceRoot) => Path.Combine(Dir(workspaceRoot), "compactions.md");
-
-    public static void EnsureMigrated(string? workspaceRoot)
-    {
-        if (string.IsNullOrWhiteSpace(workspaceRoot)) return;
-        var root = workspaceRoot.Trim();
-        lock (Gate)
-        {
-            if (!Migrated.Add(root)) return;
-        }
-        try
-        {
-            var legacy = Path.Combine(root, ".vscode", ".wci", "memory");
-            if (!WorkspaceStore.DirectoryExists(legacy)) return;
-            var targetRoot = Dir(root);
-            CopyMissingFiles(legacy, targetRoot, 0);
-        }
-        catch (Exception)
-        {
-            // 迁移失败不阻塞读取：调用方会因目标缺失按空目录处理。
-        }
-    }
-
-    private static void CopyMissingFiles(string fromDir, string toDir, int depth)
-    {
-        if (depth > 4) return;
-        foreach (var entry in WorkspaceStore.ListEntries(fromDir))
-        {
-            var target = Path.Combine(toDir, entry.Name);
-            if (entry.IsDir)
-            {
-                CopyMissingFiles(entry.FullPath, target, depth + 1);
-                continue;
-            }
-            if (WorkspaceStore.FileExists(target)) continue;
-            var bytes = WorkspaceStore.ReadAllBytes(entry.FullPath);
-            if (bytes is null) continue;
-            WorkspaceStore.WriteAllBytes(target, bytes);
-        }
-    }
 }

@@ -20,7 +20,7 @@ public sealed record MemorySearchResult(
     string? Fallback);
 
 /// <summary>
-/// 工作区记忆目录（<c>.wci/memory</c>，旧 <c>.vscode/.wci/memory</c> 首次访问自动迁移）的字面检索：无索引、无 LLM、无排序打分，
+/// 工作区记忆目录（<c>.wci/memory</c>）的字面检索：无索引、无 LLM、无排序打分，
 /// 每次出现都给 <c>{file,line,column,text}</c>。替代旧 <c>store.json</c> 的关键词打分摘要。
 /// </summary>
 public static class MemorySearch
@@ -44,7 +44,6 @@ public static class MemorySearch
         if (q.Trim().Length == 0) return Base("no_query", "pass a non-empty query string");
         var root = (workspaceRoot ?? "").Trim();
         if (root.Length == 0) return Base("no_memory_dir", "open a folder workspace first");
-        WorkspaceMemory.EnsureMigrated(root);
         var dir = WorkspaceMemory.Dir(root);
         if (!WorkspaceStore.DirectoryExists(dir))
             return Base("no_memory_dir", "no .wci/memory directory yet — nothing has been compacted here");

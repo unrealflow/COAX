@@ -734,17 +734,16 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 压缩日志 → 持久记忆文档的后台合并。纯旁路：任何失败都只记日志，
+    /// 压缩日志 → 持久记忆文档的后台本地合并（不调用模型）。纯旁路：任何失败都只记日志，
     /// 不影响压缩卡本身（两个文件保持原样，下次压缩再试）。
     /// </summary>
     private async Task RunCompactionDigestAsync(string cwd)
     {
         try
         {
-            var options = CompactionDigestOptions.FromSharedConfig();
-            var result = await new CompactionDigestRunner(options, m => AddLog(m, "compaction"))
+            var result = await new CompactionDigestRunner(m => AddLog(m, "compaction"))
                 .RunAsync(cwd).ConfigureAwait(false);
-            if (!result.Ran && result.Reason is not ("too_few_entries" or "disabled" or "llm_unconfigured"))
+            if (!result.Ran && result.Reason is not ("too_few_entries" or "empty_log"))
                 AddLog($"压缩记忆合并跳过：{result.Reason}", "compaction");
         }
         catch (Exception ex)
@@ -780,8 +779,8 @@ public partial class MainWindowViewModel
                 if (memoryPath is not null) row.MemoryPath = memoryPath;
                 row.Pending = false;
             });
-            // 日志攒够了就合并进 store.md（ChatACP compactionDigest）：后台跑，
-            // 失败只留日志不写文件，下一次压缩再试（服务内部有失败退避）。
+            // 日志攒够了就本地并入 store.md（不调用模型）：后台跑，
+            // 失败只留日志不写文件，下一次压缩再试。
             if (memoryPath is not null && !string.IsNullOrWhiteSpace(cwd))
                 _ = RunCompactionDigestAsync(cwd);
         }

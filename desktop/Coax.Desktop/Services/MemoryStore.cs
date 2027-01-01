@@ -9,8 +9,8 @@ public sealed record MemoryEntry(string Id, string Summary, string At, string Se
 /// <summary>
 /// 会话记忆存储（`store.json`）。
 /// <para>
-/// 已退役（2026-12-08，对齐 ChatACP）：<c>host_context</c> 不再暴露记忆动作，<c>ChangeTracker</c> 不再写检查点；
-/// 记忆检索改走工具 <c>memory_search</c>（直接扫 <c>.wci/memory</c>，旧 <c>.vscode/.wci/memory</c> 首次访问自动迁移）。类型保留用于读取旧文件。
+/// 已退役（2026-12-08）：<c>host_context</c> 不再暴露记忆动作，<c>ChangeTracker</c> 不再写检查点；
+/// 记忆检索改走工具 <c>memory_search</c>（直接扫 <c>.wci/memory</c>）。类型保留用于读取旧文件。
 /// </para>
 /// <para>
 /// 共享文件的两条约束：读取按磁盘时间戳 / 长度判新鲜（其他写入者追加的条目立即可见）；
@@ -29,7 +29,6 @@ public sealed class MemoryStore
 
     public MemoryStore(string cwd)
     {
-        WorkspaceMemory.EnsureMigrated(cwd);
         _path = WorkspaceMemory.StorePath(cwd);
     }
 
