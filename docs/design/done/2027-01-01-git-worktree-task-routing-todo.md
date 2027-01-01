@@ -18,7 +18,7 @@
 
 1. **主从工作区（Master-Worker Workspace）**：工作区行右键菜单新增「Convert to Master-Worker workspace」（退出时「Leave Master-Worker mode」）；开关状态落 `<workspace>/.wci/master-worker.json`（`WorkspaceStore` 读写）。工作区行显示主从徽标，会话行显示 `Master` / `dev0` 等槽位徽标；底层目录路径不出现在主界面。
 2. **槽位与目录绑定**：槽位 0 = 现有工作区根目录 = Master；槽位 1..N = `<workspace>/.wci/worktrees/dev0`、`dev1`…… = Worker。新会话按「Master 空闲槽 → 最小空闲 devN」依次分配并持久化绑定；目录不存在时只创建目录（`Directory.CreateDirectory`，不自动 `git worktree add`、不建分支、不检出文件）；恢复已有会话按原绑定重新进入其目录；删除会话释放槽位（目录保留）。
-3. **身份注入**：会话首次发送用户消息时由宿主在发送链路前置注入上下文——Master 注入 `你作为Master管理.wci/worktrees下共{x}个工作区` 并另起一行追加协作规则 `优先调用worker在worktree完成任务，Master验收后合并到主工作区。`，Worker 注入 `你是Worker在项目{项目名}的dev{x}工作区工作`；Master 记录上次注入时的 `.wci/worktrees` 下 `dev*` 目录数量，数量变化后的首个用户消息再次注入（取最新计数，宿主通知不触发重注入）。
+3. **身份注入**：会话首次发送用户消息时由宿主在发送链路前置注入上下文——Master 注入 `你作为Master管理.wci/worktrees下共{x}个工作区` 并另起两行依次追加协作规则 `优先调用worker在worktree完成任务，Master验收后合并到主工作区。` 与派活约束 `不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。`，Worker 注入 `你是Worker在项目{项目名}的dev{x}工作区工作`；Master 记录上次注入时的 `.wci/worktrees` 下 `dev*` 目录数量，数量变化后的首个用户消息再次注入（取最新计数，宿主通知不触发重注入）。
 4. **Master MCP 工具面**：新增 MCP 端点 `/mcp/master`（服务名 `chatacp-master`），只下发给主从工作区的 Master 会话。提供 `worker_list`、`worker_create`、`worker_send`、`worker_wait`、`worker_cancel`、`worker_delete` 六个工具；参考 `chatacp-workers` 的 `list / send / wait / stop / sessions` 形态与 `WorkerPool.CreateAsync/SendAsync/WaitAsync/StopAsync`，**不引入 designer/developer/reviewer 职责**，只有 Master / Worker 两种身份。
 5. **Worker 生命周期与完成通知**：Worker 创建后空闲并保持存活，收到消息后 `Running`，回合结束回到 `Listening`（监听状态，可继续接收 `worker_send`）；每轮结束（完成 / 失败 / 取消）产生 `WorkerCompletionNotice` 写入持久收件箱并宿主注入 Master 会话（Master 空闲则起一轮处理，忙碌则入其输入队列），同时沿用原 TODO 的「任务完成通知用户」链路（应用内 + 飞书，P0-5/P1）。
 6. **与既有能力关系**：这是「单仓库多 worktree 自动路由」的落地形态。首轮文档里的通用 `TaskDispatcher`、TODO 自动驾驶并行、Super `create_session` 批量派发作为 P1 扩展接入同一套槽位/注入/通知机制；既有 Workbench `WorkerPool` 与 `NotifyInbox` 只作为契约与实现参考保留，不改成职责体系。
@@ -163,6 +163,7 @@
 - **注入模板（文字按用户原话）**：
   - Master：`你作为Master管理.wci/worktrees下共{x}个工作区`
   - Master 协作规则（2027-01-01 补充）：身份行后固定追加一行 `优先调用worker在worktree完成任务，Master验收后合并到主工作区。`，与身份行、用户消息依次以 `\n`、`\n\n` 分隔。
+  - Master 派活约束（补充）：协作规则后固定追加一行 `不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。`，与身份行、协作规则、用户消息依次以 `\n`、`\n`、`\n\n` 分隔。
   - Worker：`你是Worker在项目{项目名}的dev{x}工作区工作`
 - **变量口径**：
   - `{x}`（Master）：`.wci/worktrees` 下当前存在的 `dev*` 目录数量（以文件系统实际目录计数；新建 Worker/删除含目录的 Worker 后变化）。每次发送前现算。

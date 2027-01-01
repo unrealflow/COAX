@@ -131,7 +131,7 @@ public partial class MainWindowViewModel
                 var first = MasterWorkerStore.TryMarkFirstPromptInjected(root, runtime.SlotName);
                 if (!first && config.MasterContextCount == count) return text;
                 MasterWorkerStore.UpdateMasterContextCount(root, count);
-                return $"你作为Master管理.wci/worktrees下共{count}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n{text}";
+                return $"你作为Master管理.wci/worktrees下共{count}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n{text}";
             }
             if (runtime.SlotRole == "worker")
             {
