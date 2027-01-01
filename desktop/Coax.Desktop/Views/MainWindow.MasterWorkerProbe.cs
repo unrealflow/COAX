@@ -407,7 +407,7 @@ public partial class MainWindow
             // ── MW3：Master 首条用户消息注入（会话流显示 agent 实际收到的完整文本） ──
             elicitation = ElicitationAutoResponder.Start(vm, probeWs);
             var raw1 = "主从探针：首轮用户消息";
-            var expected1 = "你作为Master管理.wci/worktrees下共0个工作区\n\n" + raw1;
+            var expected1 = "你作为Master管理.wci/worktrees下共0个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n" + raw1;
             var dispatch1 = await vm.ProbeSendAsync(raw1);
             var masterRows1 = vm.ProbeRowsOf(probeWs, masterLocal);
             var userRows1 = masterRows1.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
@@ -548,7 +548,7 @@ public partial class MainWindow
 
             // ── MW5：数量变化后 Master 重注入、数量不变不重复注入 ──
             var raw2 = "主从探针：dev0 已创建 [mock-stop:end_turn]";
-            var expected2 = "你作为Master管理.wci/worktrees下共1个工作区\n\n" + raw2;
+            var expected2 = "你作为Master管理.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n" + raw2;
             var dispatch2 = await vm.ProbeSendAsync(raw2);
             var masterLast2 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var cfgAfterMaster2 = MasterWorkerStore.Load(probeWs);
@@ -829,7 +829,7 @@ public partial class MainWindow
             var create1DirRel = (string?)create1.Structured["directory"] ?? "";
             var dev1Entries = Directory.Exists(dev1) ? Directory.GetFileSystemEntries(dev1).Length : -1;
             var raw4 = "主从探针：dev1 已创建 [mock-stop:end_turn]";
-            var expected4 = "你作为Master管理.wci/worktrees下共2个工作区\n\n" + raw4;
+            var expected4 = "你作为Master管理.wci/worktrees下共2个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n" + raw4;
             await vm.ProbeSendAsync(raw4);
             var masterLast4 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var count4 = MasterWorkerStore.Load(probeWs).MasterContextCount;
@@ -838,7 +838,7 @@ public partial class MainWindow
                 ["worker"] = "dev1", ["purge"] = true,
             });
             var raw5 = "主从探针：dev1 已删除 [mock-stop:end_turn]";
-            var expected5 = "你作为Master管理.wci/worktrees下共1个工作区\n\n" + raw5;
+            var expected5 = "你作为Master管理.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n" + raw5;
             await vm.ProbeSendAsync(raw5);
             var masterLast5 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var count5 = MasterWorkerStore.Load(probeWs).MasterContextCount;
@@ -1046,7 +1046,7 @@ public partial class MainWindow
             // ── MW12e：重启后新建的 Master 首条用户消息必带工作区数量注入（不因前任 Master 注入过而跳过） ──
             var rawRestartMaster = "主从探针：重启后新 Master 首条消息 [mock-stop:end_turn]";
             var countForRestartMaster = MasterWorkerStore.CountDevDirectories(probeWs);
-            var expectedRestartMaster = $"你作为Master管理.wci/worktrees下共{countForRestartMaster}个工作区\n\n" + rawRestartMaster;
+            var expectedRestartMaster = $"你作为Master管理.wci/worktrees下共{countForRestartMaster}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n\n" + rawRestartMaster;
             var dispatchRestartMaster = await vm.ProbeSendAsync(rawRestartMaster);
             var restartMasterRows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
             var restartMasterUsers = restartMasterRows.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
