@@ -97,8 +97,7 @@ public partial class MainWindow : Window
     private static double ComposerWidthFor(double available) =>
         Math.Min(ComposerMaxWidth, Math.Max(0, available - ComposerSideInset));
 
-    private static double ChatColumnWidthFor(double available) =>
-        Math.Min(ChatColumnMaxWidth, Math.Max(0, available - ComposerSideInset));
+    private static double ChatColumnWidthFor(double available) => ChatColumnMetrics.WidthFor(available);
 
     /// <summary>
     /// 用户气泡的最大宽度 = <c>min(列宽, max(618, 0.75 × 列宽))</c>。

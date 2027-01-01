@@ -1805,9 +1805,7 @@ public partial class MainWindow : Window
     private const double DetailsDefault = 720;
     /// <summary>输入卡的最大宽度基数：dsh 安装版在宽栏里封顶 952（正文列 920 + 两侧各 16），居中显示。</summary>
     private const double ComposerMaxWidthBase = 952;
-    /// <summary>会话流正文列的最大宽度基数：dsh 安装版实测 920；输入卡比它宽 32（两侧各 16）。</summary>
-    private const double ChatColumnMaxWidthBase = 920;
-    /// <summary>输入卡与中栏左右缘的留白基数（16 + 16）。</summary>
+    /// <summary>输入卡与中栏左右缘的留白基数（16 + 16）；会话流正文列复用 <see cref="ChatColumnMetrics"/>。</summary>
     private const double ComposerSideInsetBase = 32;
     /// <summary>
     /// 内容列随系统「文字大小」一起放大：Chromium（dsh）把 Windows 的 125% 文字缩放当成
@@ -1817,7 +1815,7 @@ public partial class MainWindow : Window
     /// </summary>
     private static double WidthZoom => TextScale.Factor;
     private static double ComposerMaxWidth => ComposerMaxWidthBase * WidthZoom;
-    private static double ChatColumnMaxWidth => ChatColumnMaxWidthBase * WidthZoom;
+    private static double ChatColumnMaxWidth => ChatColumnMetrics.MaxWidth;
     private static double ComposerSideInset => ComposerSideInsetBase * WidthZoom;
     /// <summary>输入卡窄于这个宽度就收掉工具条的微标签（只留下拉）。</summary>
     private const double CompactComposerBelow = 520;
