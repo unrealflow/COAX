@@ -33,7 +33,7 @@ It depends on neither VS Code nor Node.js. The UI is built with Avalonia 12 and 
 
 ## ✨ Highlights
 
-- **🤖 Built for ACP agents**: an ACP session kernel with Grok CLI (`grok agent … stdio`) and Super Agent (`Coax.AgentHost` standalone process); collapsible tool calls, trajectory view, subagent timeline, context usage and compaction summaries.
+- **🤖 Built for ACP agents**: an ACP session kernel with Grok CLI (`grok agent … stdio`) and Super Agent (`Coax.AgentHost` standalone process); the CLI is installed automatically via the official script when missing on local or SSH execution machines; collapsible tool calls, trajectory view, subagent timeline, context usage and compaction summaries.
 - **🧭 Master-Worker workspaces**: convert a workspace into a Master-Worker group. The first session becomes Master, later sessions bind to `.wci/worktrees/devN` as Workers. Master drives them through the dedicated `chatacp-master` MCP endpoint (`worker_list / create / send / wait / cancel / delete`), and is notified when Workers finish.
 - **📦 Everyday developer essentials**: multi-workspace sessions, file tree and preview, Quick Open, source control (Git changes / diffs / discard), multi-tab terminal (ConPTY), Markdown rendering, `@` file mentions and slash commands.
 - **⏰ Automation**: cron-scheduled agent turns inside a workspace, stored in `.wci/automation/jobs.json`, with pause / enable / search.
@@ -68,7 +68,7 @@ It depends on neither VS Code nor Node.js. The UI is built with Avalonia 12 and 
 | PowerShell 7 | Runs `build.ps1` / `run.ps1` at the repo root |
 | .NET SDK 11.0.101+ | Needed for building from source only (see `global.json`) |
 | Git | Needed for builds and the source control panel |
-| Grok CLI (optional) | Needed for live agent turns; install and authenticate it (`~/.grok/bin/grok.exe` or PATH) |
+| Grok CLI (optional) | Needed for live agent turns; installed automatically via the official script when missing on the local or SSH execution machine (CLI authentication still required) |
 
 **Run with zero quota (Mock mode)**
 

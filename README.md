@@ -33,7 +33,7 @@
 
 ## ✨ 核心亮点
 
-- **🤖 为 ACP Agent 而生**：内置 ACP 会话内核，支持 Grok CLI（`grok agent … stdio`）与 Super Agent（`Coax.AgentHost` 独立进程）；提供工具调用折叠、轨迹视图、子代理时间线、上下文用量与压缩摘要。
+- **🤖 为 ACP Agent 而生**：内置 ACP 会话内核，支持 Grok CLI（`grok agent … stdio`）与 Super Agent（`Coax.AgentHost` 独立进程）；执行机（含 SSH 远端）缺少 Grok CLI 时自动按官方脚本安装；提供工具调用折叠、轨迹视图、子代理时间线、上下文用量与压缩摘要。
 - **🧭 主从工作区（Master-Worker）**：把一个工作区转换为 Master-Worker 组，首个会话自动成为 Master，后续会话依次绑定 `.wci/worktrees/devN` 作为 Worker。Master 通过专属 `chatacp-master` MCP 端点（`worker_list / create / send / wait / cancel / delete`）派活、等待、取消与回收，Worker 完成后自动回报并推送通知。
 - **📦 开发日常一站式**：多工作区会话、文件树与文件预览、Quick Open、源码管理（Git 变更/差异/丢弃）、多标签终端（ConPTY）、Markdown 渲染、`@` 文件引用与斜杠命令。
 - **⏰ 自动化（Automation）**：按 cron 在工作区里定时触发 Agent 回合，任务定义落在 `.wci/automation/jobs.json`；支持暂停、启用与搜索。
@@ -68,7 +68,7 @@
 | PowerShell 7 | 运行仓库根目录的 `build.ps1` / `run.ps1` |
 | .NET SDK 11.0.101+ | 仅从源码构建时需要（见 `global.json`） |
 | Git | 构建与源码管理面板需要 |
-| Grok CLI（可选） | 实发 Agent 时需要；本机已安装并完成 CLI 认证（`~/.grok/bin/grok.exe` 或 PATH） |
+| Grok CLI（可选） | 实发 Agent 时需要；本机或 SSH 执行机缺失时自动按官方安装脚本安装（仍需完成 CLI 认证） |
 
 **零额度跑起来（Mock 模式，不消耗模型额度）**
 
