@@ -29,12 +29,12 @@ public sealed record AgentTodoNotice(
     public string StatusText => Status switch
     {
         TodoStatus.Failed => "Failed",
-        TodoStatus.Review => "Awaiting Super verification",
+        TodoStatus.Review => "Awaiting Coordinator verification",
         _ => "Blocked",
     };
 
     public string Message => Status == TodoStatus.Review
-        ? $"TODO 等待 Super 验证：{Label} · {ShortId} {Title}（执行会话已提交完成申请，验证通过后才算 Done）"
+        ? $"TODO 等待 Coordinator 验证：{Label} · {ShortId} {Title}（执行会话已提交完成申请，验证通过后才算 Done）"
         : $"TODO 需要你处理：{Label} · {ShortId} {Title}（{StatusText}）" +
           (string.IsNullOrWhiteSpace(BlockedReason) ? "" : "\n原因：" + BlockedReason);
 }

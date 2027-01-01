@@ -73,7 +73,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         var server = new AgentCapabilityServer(registry, tools, log,
             listener, $"http://127.0.0.1:{port}{Path}", token);
         server._loop = Task.Run(() => server.AcceptLoopAsync(server._cts.Token));
-        log?.Invoke($"Agent 能力通道已启动：{server.Url} tools={server.BuildTools().Count}");
+        log?.Invoke($"Coordinator 能力通道已启动：{server.Url} tools={server.BuildTools().Count}");
         return server;
     }
 
@@ -401,7 +401,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         ("list_workspaces", "workspace.list", null),
         ("list_recent_sessions", "session.list", null),
         ("list_todos", "todo.list",
-            "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed，status=review 表示待 Super 验证。"),
+            "列出 TODO 元数据；status=needs-you 表示 Blocked|Failed，status=review 表示待 Coordinator 验证。"),
         ("todo_get", "todo.get", null),
         ("list_automations", "automation.list",
             "只读列出自动作业（id/name/cron/trigger/workspace/enabled/lastRun/nextRun），不返回 prompt/task/script 正文。"),
@@ -425,7 +425,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         ("create_automation", "automation.create",
             "新建自动化作业（默认 enabled=true、channels=[] 即不推送；传 \"*\" / \"@all\" 表示全部启用渠道）。" +
             "scheduleKind=cron 时 cron 必填（5 段 cron，如 \"0 9 * * *\"）；scheduleKind=turn 表示主回合后触发。" +
-            "workspace 可传 \"@super\"（Super 回合，仅 cron）或 \"@all\"（所有工作区的主回合，仅 turn）；" +
+            "workspace 可传 \"@super\"（Coordinator 回合，仅 cron）或 \"@all\"（所有工作区的主回合，仅 turn）；" +
             "channels 指定飞书渠道名；action=jobToggle 时创建「启停主作业」作业。"),
     ];
 

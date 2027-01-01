@@ -37,7 +37,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     /// <summary>Super 运行时的本地 id：不进工作区会话列表，只在窗口级槽位里。</summary>
     private const string SuperLocalId = "super";
 
-    private const string SuperTitle = "Agent";
+    private const string SuperTitle = "Coordinator";
 
     /// <summary>新建会话的默认标题：首条 prompt 截断（自动标题到达后由现有管线替换）。</summary>
     private const int SuperSessionTitleChars = 60;
@@ -94,8 +94,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     /// <summary>输入框占位文案：独立进程缺失 / 缺模型时给出可执行的修复口径（配置位置在输入框 ToolTip）。</summary>
     public string ComposerPlaceholderText => AgentInputBlocked
         ? (_superSession is { HostMissing: true }
-            ? "Agent requires Coax.AgentHost (missing) — rebuild with build.ps1"
-            : "The Agent has no model yet: open Settings and pick one")
+            ? "Coordinator requires Coax.AgentHost (missing) — rebuild with build.ps1"
+            : "The Coordinator has no model yet: open Settings and pick one")
         : "Message Grok… (Enter to send, Shift+Enter for a new line; / commands, @ mentions files)";
 
     /// <summary>X-05：模型配置位置收进 ToolTip，不占空态 / 占位文案。</summary>
@@ -161,10 +161,10 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         // /history 归窗口的归档浮层：会话只发请求，浮层与 Ctrl+H 共用同一套行集合。
         _superSession.ShowHistoryRequested += OpenSuperHistoryFromCommand;
         runtime.StatusText = _superSession.Available
-            ? (runtime.ModelName.Length > 0 ? "Agent · " + runtime.ModelName : "Agent · global session")
+            ? (runtime.ModelName.Length > 0 ? "Coordinator · " + runtime.ModelName : "Coordinator · global session")
             : _superSession.HostMissing
-                ? "Agent · Coax.AgentHost missing"
-                : "Agent · model not configured";
+                ? "Coordinator · Coax.AgentHost missing"
+                : "Coordinator · model not configured";
         OnPropertyChanged(nameof(AgentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));
         OnPropertyChanged(nameof(ComposerPlaceholderText));
@@ -183,8 +183,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
             if (!_superHostWarned)
             {
                 _superHostWarned = true;
-                AddLog("Agent 必须通过独立进程运行：未找到 Coax.AgentHost（应用目录 / 开发产物 / COAX_AGENT_HOST_EXE）", "agent");
-                ShowToast("Agent requires Coax.AgentHost (missing)");
+                AddLog("Coordinator 必须通过独立进程运行：未找到 Coax.AgentHost（应用目录 / 开发产物 / COAX_AGENT_HOST_EXE）", "agent");
+                ShowToast("Coordinator requires Coax.AgentHost (missing)");
             }
             return;
         }
@@ -193,15 +193,15 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
             try
             {
                 var info = await AgentHostProcess.EnsureAsync().ConfigureAwait(false);
-                AddLog($"Agent 独立进程就绪：build={info.Build} pid={info.Pid}", "agent");
+                AddLog($"Coordinator 独立进程就绪：build={info.Build} pid={info.Pid}", "agent");
             }
             catch (AgentHostException ex)
             {
-                AddLog($"Agent 独立进程启动失败（{ex.Kind}）：{ex.Message}", "agent");
+                AddLog($"Coordinator 独立进程启动失败（{ex.Kind}）：{ex.Message}", "agent");
             }
             catch (Exception ex)
             {
-                AddLog("Agent 独立进程启动失败：" + ex.Message, "agent");
+                AddLog("Coordinator 独立进程启动失败：" + ex.Message, "agent");
             }
         });
     }
@@ -224,14 +224,14 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         }
         catch (AgentHostException ex)
         {
-            AddLog($"Agent 重载失败（{ex.Kind}）：{ex.Message}", "agent");
+            AddLog($"Coordinator 重载失败（{ex.Kind}）：{ex.Message}", "agent");
             if (_superRuntime is { Replaying: false } failed)
-                failed.Rows.Add(new SystemRow("Agent reload failed: " + ex.Message));
+                failed.Rows.Add(new SystemRow("Coordinator reload failed: " + ex.Message));
             return AgentOutcome.Fail("AGENT_RELOAD_FAILED", ex.Message);
         }
 
         if (_superRuntime is { Replaying: false } runtime)
-            runtime.Rows.Add(new SystemRow($"Agent runtime reloaded · build {ShortBuild(info.Build)}"));
+            runtime.Rows.Add(new SystemRow($"Coordinator runtime reloaded · build {ShortBuild(info.Build)}"));
 
         // 缺 exe 时输入被禁用；重载成功后按新的 HostReady 重新评估可用性（模型与凭据不变），
         // 让发送键、占位文案与页头状态立即恢复，无需重启应用或切换模型。
@@ -240,10 +240,10 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         if (_superSession is { } session && _superRuntime is { } super)
         {
             super.StatusText = session.Available
-                ? (super.ModelName.Length > 0 ? "Agent · " + super.ModelName : "Agent · global session")
+                ? (super.ModelName.Length > 0 ? "Coordinator · " + super.ModelName : "Coordinator · global session")
                 : session.HostMissing
-                    ? "Agent · Coax.AgentHost missing"
-                    : "Agent · model not configured";
+                    ? "Coordinator · Coax.AgentHost missing"
+                    : "Coordinator · model not configured";
         }
         OnPropertyChanged(nameof(AgentReady));
         OnPropertyChanged(nameof(ComposerInputEnabled));
@@ -317,12 +317,12 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         if (row is null) return;
         if (_superSession is not { } session)
         {
-            ShowToast("Start the Agent before opening history");
+            ShowToast("Start the Coordinator before opening history");
             return;
         }
         if (!await session.LoadConversationAsync(row.Id).ConfigureAwait(true))
         {
-            ShowToast("That Agent conversation could not be loaded");
+            ShowToast("That Coordinator conversation could not be loaded");
             return;
         }
         var runtime = EnsureSuperRuntime();
@@ -330,7 +330,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         runtime.AtBottom = true;
         ShowSuperSurface(runtime);
         SuperHistoryOpen = false;
-        AddLog($"Agent 已载入历史对话 {row.MetaText}", "agent");
+        AddLog($"Coordinator 已载入历史对话 {row.MetaText}", "agent");
     }
 
     /// <summary>注册 <c>agent.reload</c>（免费域）：命令面板与 Agent 自身的 <c>coax_do</c> 都能触发。</summary>
@@ -338,7 +338,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     {
         registry.Register(
             new CoaxCommandDescriptor("agent.reload",
-                "重载 Agent 独立进程（免重启 Coax；替换 Coax.AgentHost 后生效）",
+                "重载 Coordinator 独立进程（免重启 Coax；替换 Coax.AgentHost 后生效）",
                 "agent", [], false, false),
             async (_, ct) =>
             {
@@ -371,8 +371,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
             _ui.Post(() => OnSuperPersistFailed(message));
             return;
         }
-        AddLog("Agent " + message, "agent");
-        ShowToast("Agent " + message);
+        AddLog("Coordinator " + message, "agent");
+        ShowToast("Coordinator " + message);
     }
 
     /// <summary>回合运行时的状态 / 忙碌变化：页头与发送键按当前表面刷新。</summary>
@@ -591,12 +591,12 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         }
         if (!await session.StartNewConversationAsync().ConfigureAwait(true))
         {
-            ShowToast("The Agent turn is still running; try a new session later");
+            ShowToast("The Coordinator turn is still running; try a new session later");
             return;
         }
         // 投影到中栏 / 输入栏：行已清空、草稿已清，输入框可立即发首条消息。
         ShowSuperSurface(runtime);
-        AddLog("Agent 已开始新建会话", "agent");
+        AddLog("Coordinator 已开始新建会话", "agent");
     }
 
     /// <summary>Super 发送入口：真实用户回合，由 <see cref="AgentSession"/> 消费。返回是否开了回合。</summary>
@@ -605,7 +605,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         if (_superSession is not { } session) return false;
         if (!session.Available)
         {
-            ShowToast("Agent model is not configured: check the model and key in ~/.grok/config.toml or .dsh/settings.yaml");
+            ShowToast("Coordinator model is not configured: check the model and key in ~/.grok/config.toml or .dsh/settings.yaml");
             return false;
         }
         // 附件与工作区会话同一口径：图片进 Super 的多模态 message（Anthropic image 块），发送后清空待发队列。
@@ -645,7 +645,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
             string.Equals(m.Key, displayName, StringComparison.Ordinal));
         if (model is null)
         {
-            ShowToast("The Agent model catalog does not contain that model");
+            ShowToast("The Coordinator model catalog does not contain that model");
             return;
         }
 
@@ -656,8 +656,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
             runtime.ModelName = model.DisplayName;
             runtime.ContextWindowTokens = model.ContextWindow;
             runtime.StatusText = _superSession is { Available: false }
-                ? "Agent · model not configured"
-                : "Agent · " + model.DisplayName;
+                ? "Coordinator · model not configured"
+                : "Coordinator · " + model.DisplayName;
             if (ReferenceEquals(ChatSurface, runtime))
             {
                 ModelText = model.DisplayName;
@@ -669,8 +669,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         OnPropertyChanged(nameof(ComposerPlaceholderText));
         SendCommand.NotifyCanExecuteChanged();
         ShowToast(saved
-            ? $"Agent model switched to {model.DisplayName} (applies to the next turn)"
-            : $"Agent model switched to {model.DisplayName} (config not saved; the old value may return after restart)");
+            ? $"Coordinator model switched to {model.DisplayName} (applies to the next turn)"
+            : $"Coordinator model switched to {model.DisplayName} (config not saved; the old value may return after restart)");
     }
 
     // ───────────────────────────── IAgentToolHost ─────────────────────────────
@@ -741,7 +741,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         // 每轮最多 1 个（§1）：工具与 coax_do("session.create") 都从这里过。
         if (_superCreateSessionCount >= 1)
         {
-            AddLog("Agent 本轮已创建过会话：限额 1 个/轮，请等本轮结束或用户发新消息", "agent");
+            AddLog("Coordinator 本轮已创建过会话：限额 1 个/轮，请等本轮结束或用户发新消息", "agent");
             return new AgentSessionDispatch(null, "LIMIT_CREATE_SESSION", "一轮最多创建 1 个会话");
         }
         if (((IAgentToolHost)this).AgentResolveWorkspace(workspace) is not { } path)
@@ -985,7 +985,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         }
         catch (Exception ex)
         {
-            AddLog("Agent 写入自动化失败：" + ex.Message, "agent");
+            AddLog("Coordinator 写入自动化失败：" + ex.Message, "agent");
             return new(null, "AUTOMATION_WRITE_FAILED", ex.Message);
         }
     }
@@ -1018,7 +1018,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     private static string TruncateTitle(string prompt)
     {
         var line = prompt.Replace('\r', ' ').Split('\n', 2)[0].Trim();
-        if (line.Length == 0) return "Session dispatched by Agent";
+        if (line.Length == 0) return "Session dispatched by Coordinator";
         return line.Length <= SuperSessionTitleChars ? line : line[..SuperSessionTitleChars] + "…";
     }
 }

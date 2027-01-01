@@ -158,7 +158,7 @@ public sealed class DispatchedSessionTracker : IDisposable
         {
             DispatchedReportPhase.Waiting => "Awaiting report · " + RemainingText(latest.EndedAt, _now(), _window) + " left",
             DispatchedReportPhase.Cancelled => "Report cancelled: you interacted with Coax during the observation window",
-            DispatchedReportPhase.Reported => "Reported: the result was written to the Super session",
+            DispatchedReportPhase.Reported => "Reported: the result was written to the Coordinator session",
             _ => "",
         };
     }

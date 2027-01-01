@@ -40,7 +40,7 @@ public sealed partial class AutomationTaskRow : ObservableObject
             ? $"Toggle Job · {action.TargetId} → {(action.Enabled ? "On" : "Off")}"
             : AutomationService.IsAllWorkspacesTarget(job.Workspace)
                 ? (job.IsTurn ? "Turn · All Workspaces" : "All Workspaces · cron does not dispatch")
-            : AutomationService.IsSuperTarget(job.Workspace) ? "Agent Turn"
+            : AutomationService.IsSuperTarget(job.Workspace) ? "Coordinator Turn"
             : !string.IsNullOrWhiteSpace(job.Task) ? "task: " + job.Task
             : !string.IsNullOrWhiteSpace(job.Script) ? "script: " + job.Script
             : "Reminder";
@@ -288,7 +288,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
 
     private static string WorkspaceName(IReadOnlyDictionary<string, string> names, string path)
     {
-        if (AutomationService.IsSuperTarget(path)) return "Agent";
+        if (AutomationService.IsSuperTarget(path)) return "Coordinator";
         if (AutomationService.IsAllWorkspacesTarget(path)) return "All Workspaces";
         if (AutomationService.IsControlTarget(path)) return "Global Control";
         if (names.TryGetValue(path, out var name)) return name;
@@ -320,7 +320,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 : allTurn
                     ? $"Pushed the last answer of the active session for \"{row.Name}\""
                 : superTarget
-                    ? $"Dispatch requested for \"{row.Name}\": runs when the Agent is idle, otherwise queued"
+                    ? $"Dispatch requested for \"{row.Name}\": runs when the Coordinator is idle, otherwise queued"
                 : row.Job.IsTurn
                     ? $"Triggered \"{row.Name}\": uses the last answer of the active session (default body when none)"
                     : $"Triggered \"{row.Name}\": script job started, reminder delivered"
@@ -329,7 +329,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
                 : allTurn
                     ? $"Trigger failed: \"{row.Name}\" has no resident workspace to supply session input"
                 : superTarget
-                    ? $"Trigger failed: \"{row.Name}\" not dispatched (Agent not ready or job disabled)"
+                    ? $"Trigger failed: \"{row.Name}\" not dispatched (Coordinator not ready or job disabled)"
                     : $"Trigger failed: target workspace is not resident ({row.WorkspaceName})";
     }
 
@@ -812,7 +812,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         }
         if (superTarget && IsTurnJob)
         {
-            DraftError = "Agent targets support the scheduled trigger only";
+            DraftError = "Coordinator targets support the scheduled trigger only";
             return;
         }
         if (AutomationService.ValidateCrossWorkspaceScript(DraftWorkspace.Path, script) is { } scriptError)
@@ -935,7 +935,7 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         }
         else
         {
-            list.Add(new AutomationWorkspaceOption(AutomationService.SuperTarget, "Agent"));
+            list.Add(new AutomationWorkspaceOption(AutomationService.SuperTarget, "Coordinator"));
             list.AddRange(registered);
         }
         WorkspaceChoices = list;

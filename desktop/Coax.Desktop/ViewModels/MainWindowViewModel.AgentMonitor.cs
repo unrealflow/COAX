@@ -268,22 +268,22 @@ public partial class MainWindowViewModel
     {
         if (!_superAutoContinue.CanRun)
         {
-            AddLog($"Agent 自动继续已达上限（{AgentAutoContinue.MaxRounds} 轮），等待用户", "agent");
+            AddLog($"Coordinator 自动继续已达上限（{AgentAutoContinue.MaxRounds} 轮），等待用户", "agent");
             return;
         }
         if (_superSession is not { Available: true })
         {
-            AddLog("Agent 模型未配置：跳过自动继续", "agent");
+            AddLog("Coordinator 模型未配置：跳过自动继续", "agent");
             return;
         }
         if (_superSession.Busy)
         {
-            AddLog("Agent 正在回合中：本次自动继续跳过（不消耗轮次）", "agent");
+            AddLog("Coordinator 正在回合中：本次自动继续跳过（不消耗轮次）", "agent");
             return;
         }
         var round = _superAutoContinue.TryBegin();
         if (round == 0) return;
-        AddLog($"Agent 自动继续第 {round}/{AgentAutoContinue.MaxRounds} 轮：{title}", "agent");
+        AddLog($"Coordinator 自动继续第 {round}/{AgentAutoContinue.MaxRounds} 轮：{title}", "agent");
         _ = RunAgentAutoContinueAsync(turn, round);
     }
 
@@ -302,7 +302,7 @@ public partial class MainWindowViewModel
         }
         catch (Exception ex)
         {
-            AddLog("Agent 自动继续失败：" + ex.Message, "agent");
+            AddLog("Coordinator 自动继续失败：" + ex.Message, "agent");
         }
     }
 

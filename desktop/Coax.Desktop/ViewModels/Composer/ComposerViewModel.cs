@@ -338,7 +338,7 @@ public sealed partial class ComposerViewModel : ObservableObject
 
     /// <summary>推理强度下拉的提示：Super 走 Anthropic thinking budget，ACP 会话走 configOption。</summary>
     public string EffortTip => _host.IsSuperSurface
-        ? "Reasoning effort (Agent · Anthropic thinking budget, applies to the next turn)"
+        ? "Reasoning effort (Coordinator · Anthropic thinking budget, applies to the next turn)"
         : "Reasoning effort (ACP session/set_config_option: reasoning_effort)";
 
     /// <summary>有组被折进抽屉时，工具条上出一枚「更多配置」按钮。</summary>
@@ -597,17 +597,17 @@ public sealed partial class ComposerViewModel : ObservableObject
             try
             {
                 if (!AgentPolicy.SaveEffort(superEffortId))
-                    _host.ShowToast("Agent reasoning effort not saved: failed to write agents.json");
+                    _host.ShowToast("Coordinator reasoning effort not saved: failed to write agents.json");
             }
             catch (Exception ex)
             {
-                _host.ShowToast("Failed to save Agent reasoning effort: " + ex.Message);
+                _host.ShowToast("Failed to save Coordinator reasoning effort: " + ex.Message);
                 SyncModelMeta();
                 return;
             }
             _effortId = superEffortId;
             if (_host.ActiveSession is { } superRuntime) superRuntime.EffortId = superEffortId;
-            _host.ShowToast($"Agent reasoning effort set to {label} (applies to the next turn)");
+            _host.ShowToast($"Coordinator reasoning effort set to {label} (applies to the next turn)");
             return;
         }
         var runtime = _host.ActiveSession;

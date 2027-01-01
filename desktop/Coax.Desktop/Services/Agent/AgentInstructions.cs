@@ -40,7 +40,7 @@ public static class AgentInstructions
         }
         catch (Exception ex)
         {
-            log?.Invoke("Agent 全局 AGENT.md 读取失败（按无全局约定继续）：" + ex.Message);
+            log?.Invoke("Coordinator 全局 AGENT.md 读取失败（按无全局约定继续）：" + ex.Message);
             return "";
         }
     }

@@ -273,7 +273,7 @@ public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable
 
     public string RunningHeader => $"Running ({Running.Count})";
 
-    public string ReviewHeader => $"Awaiting Super verification ({Review.Count})";
+    public string ReviewHeader => $"Awaiting Coordinator verification ({Review.Count})";
 
     public string PendingHeader => $"Pending ({Pending.Count})";
 

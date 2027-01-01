@@ -944,7 +944,7 @@ public sealed class AgentTools
             if (taskText is not null || scriptText is not null || !string.IsNullOrWhiteSpace(fields?.Precheck) ||
                 fields?.ReuseSession == true || fields?.RunAgent == true)
                 return AgentOutcome.Fail("AUTOMATION_BAD_ARGS",
-                    "Super 目标只支持纯提示词定时作业：不支持 task / script / precheck / reuseSession / runAgent");
+                    "Coordinator 目标只支持纯提示词定时作业：不支持 task / script / precheck / reuseSession / runAgent");
             path = AutomationService.SuperTarget;
         }
         else if (await ResolveWorkspaceAsync(host, workspace).ConfigureAwait(false) is { } resolved)

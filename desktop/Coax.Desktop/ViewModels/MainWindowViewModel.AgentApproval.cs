@@ -178,25 +178,25 @@ public partial class MainWindowViewModel
             "browser" => "Control browser",
             "credential" => "Use credential",
             "sessionDeletion" => "Delete session",
-            _ => "Agent permission request",
+            _ => "Coordinator permission request",
         };
         var description = request.Kind switch
         {
             "commandExecution" => JoinNonEmpty(
                 request.Reason,
                 request.OutsideSandbox ? "This command runs outside the sandbox." : null)
-                ?? "The agent wants to run a command.",
-            "fileChange" => JoinNonEmpty(request.Reason, "The agent wants to modify files.")
-                ?? "The agent wants to modify files.",
+                ?? "The Coordinator wants to run a command.",
+            "fileChange" => JoinNonEmpty(request.Reason, "The Coordinator wants to modify files.")
+                ?? "The Coordinator wants to modify files.",
             "skill" => JoinNonEmpty(request.Server, request.SkillName, request.Detail)
-                ?? "The agent wants to use a skill.",
+                ?? "The Coordinator wants to use a skill.",
             "browser" => JoinNonEmpty(request.Browser, request.Profile, request.Site)
-                ?? "The agent wants to control the browser.",
+                ?? "The Coordinator wants to control the browser.",
             "credential" => JoinNonEmpty(request.Action, request.Subject, request.Detail)
-                ?? "The agent wants to use a credential.",
-            "sessionDeletion" => request.Detail ?? "The agent wants to delete a session.",
+                ?? "The Coordinator wants to use a credential.",
+            "sessionDeletion" => request.Detail ?? "The Coordinator wants to delete a session.",
             _ => JoinNonEmpty(request.ReviewDescription, request.Detail)
-                ?? "The agent requests permission.",
+                ?? "The Coordinator requests permission.",
         };
         var pathText = request.Kind switch
         {

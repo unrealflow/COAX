@@ -499,9 +499,9 @@ public sealed class CoaxCommandRegistry
                 [
                     new("workspace", "string", true, "工作区路径或显示名"),
                     new("task", "string", true,
-                        "由 Super 整理的可执行任务说明（目标 / 范围 / 验收 / 约束）；可引用用户原文但不得只做转发"),
+                        "由 Coordinator 整理的可执行任务说明（目标 / 范围 / 验收 / 约束）；可引用用户原文但不得只做转发"),
                     new("todoId", "string", false,
-                        "绑定该 TODO（仅 Pending / Paused）：认领后由本会话执行，完成后在会话内 todo_complete 提交完成申请，由 Agent 验证后才算完成"),
+                        "绑定该 TODO（仅 Pending / Paused）：认领后由本会话执行，完成后在会话内 todo_complete 提交完成申请，由 Coordinator 验证后才算完成"),
                 ], RequiresApproval: false, Destructive: false),
             async (args, ct) =>
             {
@@ -665,7 +665,7 @@ public sealed class CoaxCommandRegistry
     public static void RegisterAgentP1(CoaxCommandRegistry registry, IAgentCommandHost host)
     {
         registry.Register(
-            new CoaxCommandDescriptor("context.compact", "压缩 Agent 上下文（与自动压缩同一策略）", "context",
+            new CoaxCommandDescriptor("context.compact", "压缩 Coordinator 上下文（与自动压缩同一策略）", "context",
                 [], RequiresApproval: false, Destructive: false),
             async (_, ct) => ToResult(await host.CompactContextAsync(ct).ConfigureAwait(false)));
 
@@ -983,7 +983,7 @@ public sealed class CoaxCommandRegistry
 
         registry.Register(
             new CoaxCommandDescriptor("todo.complete",
-                "确认 TODO 完成（Agent 专用）：对待验证（review）条目按机器检查项优先、" +
+                "确认 TODO 完成（Coordinator 专用）：对待验证（review）条目按机器检查项优先、" +
                 "否则复核执行会话提交的证据，通过才置 Done 并记录验证者；无检查项且无申请返回 TODO_NO_EVIDENCE，" +
                 "检查失败返回 TODO_CHECK_FAILED（退回待处理或按上限阻塞）",
                 "todo",

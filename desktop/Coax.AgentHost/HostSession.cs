@@ -657,7 +657,7 @@ internal sealed class HostSession : IAsyncDisposable
     {
         if (!string.IsNullOrWhiteSpace(system)) return system;
         var builder = new StringBuilder();
-        builder.AppendLine("你是 Coax 桌面端的 Agent：一个全局会话，替用户操作 Coax、跟进 TODO。");
+        builder.AppendLine("你是 Coax 桌面端的 Coordinator：一个全局会话，替用户操作 Coax、跟进 TODO。");
         var instructions = GlobalInstructions.Load(_log);
         if (instructions.Length > 0)
         {

@@ -36,7 +36,7 @@ public sealed class AgentReportWriter
         }
 
         var markdown = new StringBuilder();
-        markdown.Append("# Agent · 会话结果回报\n\n");
+        markdown.Append("# Coordinator · 会话结果回报\n\n");
         markdown.Append("- 工作区：").Append(workspace).Append('\n');
         markdown.Append("- 会话：").Append(turn.Title.Length > 0 ? turn.Title : turn.LocalId).Append('\n');
         if (turn.SessionId.Length > 0) markdown.Append("- sessionId：").Append(turn.SessionId).Append('\n');

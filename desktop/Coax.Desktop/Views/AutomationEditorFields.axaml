@@ -61,7 +61,7 @@
             Command="{Binding UsePrimaryTurnPresetCommand}" HorizontalAlignment="Left"
             IsVisible="{Binding ShowWorkspace}" Margin="0,8,0,0" />
     <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-               Text="Task content is sent to the Agent as a user message; it queues while the Agent is busy and is dispatched 10 minutes after you leave."
+               Text="Task content is sent to the Coordinator as a user message; it queues while the Coordinator is busy and is dispatched 10 minutes after you leave."
                IsVisible="{Binding IsSuperTarget}" />
     <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
                Text="'All workspaces' applies to primary turns only: a successful primary-session turn in any workspace triggers this job."

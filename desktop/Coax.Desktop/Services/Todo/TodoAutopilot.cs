@@ -438,7 +438,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         foreach (var item in pending)
         {
             if (!_store.Complete(item.Id, item.Evidence, item.Handoff, item.Review?.Summary, item.WeakEvidence,
-                    "autopilot", "Super verification disabled (temporary)"))
+                    "autopilot", "Coordinator verification disabled (temporary)"))
             {
                 _host.Log($"[todo] {item.ShortId} 待验证条目收口失败（队列写入被拒）", "todo");
                 continue;
@@ -446,7 +446,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             done++;
         }
         if (done == 0) return;
-        _host.Log($"[todo] {done} 个待验证条目直接落 Done（Super 验证已临时关闭）", "todo");
+        _host.Log($"[todo] {done} 个待验证条目直接落 Done（Coordinator 验证已临时关闭）", "todo");
         Raise();
     }
 
@@ -1301,7 +1301,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ? "调用 MCP 工具 todo_complete（来自 chatacp-todo）提交完成申请；MCP 工具不可用时本项无法完成，请改用 todo_block 说明原因"
             : "优先 MCP 工具 chatacp-todo，其次首回合说明的 TODO 专用通道")
             + (RequireSuperVerification
-                ? "；提交的是完成申请，由 Agent 验证后才算完成"
+                ? "；提交的是完成申请，由 Coordinator 验证后才算完成"
                 : "；宿主复核通过即直接标记完成");
         if (!continuing)
         {
@@ -1359,8 +1359,8 @@ public sealed class TodoAutopilot : IAsyncDisposable
 2. 完成后调用 todo_complete 提交完成申请（id={item.Id}）。{completeChannel}
    {completeBody}
    {(RequireSuperVerification
-       ? "这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Agent 验证」，只有 Agent 确认后才算完成。"
-       : "宿主会先复核证据，通过后本项直接标记 Done（当前已临时关闭 Super 验证）。")}
+       ? "这项申请不会直接标记 Done：宿主先复核证据，通过后条目进入「待 Coordinator 验证」，只有 Coordinator 确认后才算完成。"
+       : "宿主会先复核证据，通过后本项直接标记 Done（当前已临时关闭 Coordinator 验证）。")}
    evidence 要能被宿主复核：
    - 文件类：kind=file + path（相对工作区路径），path 必须真实存在，且在本项开始后被改动；
    - 命令类：kind=command + command + expectExit，命令必须真的能跑通（宿主会重新执行一次）。
@@ -1539,7 +1539,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 ["id"] = id,
                 ["status"] = "review",
                 ["awaitingVerification"] = true,
-                ["message"] = "完成申请已提交，等待 Agent 验证；不要重复提交",
+                ["message"] = "完成申请已提交，等待 Coordinator 验证；不要重复提交",
             };
         // 状态不设限制：Pending / Paused / Blocked / Failed / Cancelled 都接受自报完成，
         // 只有 Done 走上面的 alreadyDone 捷径；证据复核仍会拦住没真做完的项。
@@ -1607,7 +1607,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         // 申请不等于完成：落 Review，由 Agent 的 todo.complete 验证后才转 Done。
         if (!_store.RequestReview(id, evidence, handoff, summary, verification.WeakEvidence, "agent"))
             return Error("TODO_WRITE_FAILED", "完成申请落盘失败（队列可能被隔离或锁超时）");
-        _host.Log($"[todo] {item.ShortId} 提交完成申请，等待 Super 验证（weak={verification.WeakEvidence}）", "todo");
+        _host.Log($"[todo] {item.ShortId} 提交完成申请，等待 Coordinator 验证（weak={verification.WeakEvidence}）", "todo");
         Raise();
         return new JsonObject
         {
@@ -1616,7 +1616,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             ["status"] = "review",
             ["awaitingVerification"] = true,
             ["weakEvidence"] = verification.WeakEvidence,
-            ["message"] = "完成申请已受理；Agent 验证通过后才算 Done",
+            ["message"] = "完成申请已受理；Coordinator 验证通过后才算 Done",
             ["checks"] = checks,
         };
     }
@@ -1632,7 +1632,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
             return Error("TODO_ALREADY_DONE", "该条目已完成");
         if (item.Status == TodoStatus.Review)
             return Error("TODO_AWAITING_VERIFICATION",
-                "该条目已提交完成申请，等待 Agent 验证；如需重做请让用户先点重试");
+                "该条目已提交完成申请，等待 Coordinator 验证；如需重做请让用户先点重试");
         var detail = string.IsNullOrWhiteSpace(need) ? reason : reason + "; needs a human: " + need;
         if (!_store.Block(id, detail, "agent")) return Error("TODO_WRITE_FAILED", "阻塞状态落盘失败");
         _host.Notify(new TodoNotification("TODO needs you", item.ShortId + " " + item.EffectiveTitle + ": " + detail,

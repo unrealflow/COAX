@@ -724,12 +724,12 @@ public partial class MainWindowViewModel
         _agentsConfig.Set(JsonValue.Create(AgentAutoApprove), "agent", "autoApprove");
         if (_agentsConfig.Save())
         {
-            AddAction($"Agent approvals: {AgentAutoApproveText} (written to agents.json)", "setting",
+            AddAction($"Coordinator approvals: {AgentAutoApproveText} (written to agents.json)", "setting",
                 $"agent.autoApprove={AgentAutoApprove}");
         }
         else
         {
-            AddAction("Agent approval setting not saved", "setting", _agentsConfig.SaveFailureText);
+            AddAction("Coordinator approval setting not saved", "setting", _agentsConfig.SaveFailureText);
             AddLog($"agent.autoApprove 未写盘：{_agentsConfig.SaveFailureText}", "setting");
         }
     }

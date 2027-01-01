@@ -25,9 +25,9 @@ public static class AgentCommands
     [
         new(Compact, "Compact the context now: older turns become a summary"),
         new(New, "Start a new conversation (the current one is archived)"),
-        new(History, "Open archived Agent conversations"),
+        new(History, "Open archived Coordinator conversations"),
         new(Stop, "Stop the running turn"),
-        new(Help, "List Agent commands"),
+        new(Help, "List Coordinator commands"),
     ];
 
     /// <summary>整段输入就是一条已登记命令时返回规范名（忽略大小写与首尾空白）；正文另有内容时返回 null。</summary>

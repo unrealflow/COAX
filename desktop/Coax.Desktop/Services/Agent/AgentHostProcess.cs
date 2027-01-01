@@ -126,8 +126,8 @@ public static class AgentHostProcess
         previous?.Dispose();
 
         log?.Invoke(previous is null
-            ? $"Agent 独立进程已启动：pid={replacement.Info.Pid}"
-            : $"Agent 独立进程已重载：pid={replacement.Info.Pid}");
+            ? $"Coordinator 独立进程已启动：pid={replacement.Info.Pid}"
+            : $"Coordinator 独立进程已重载：pid={replacement.Info.Pid}");
         return replacement.Info;
     }
 
@@ -170,7 +170,7 @@ public static class AgentHostProcess
         lock (Gate)
         {
             host = _host ?? throw new AgentHostException(AgentHostFailureKind.StartFailed,
-                "Agent 独立进程已退出：" + info.ExePath);
+                "Coordinator 独立进程已退出：" + info.ExePath);
         }
 
         var channel = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions { SingleReader = true });
@@ -193,7 +193,7 @@ public static class AgentHostProcess
             host.Handlers.TryRemove(id, out _);
             channel.Writer.TryComplete(ex);
             throw new AgentHostException(AgentHostFailureKind.StartFailed,
-                "Agent 独立进程写入失败：" + ex.Message, ex);
+                "Coordinator 独立进程写入失败：" + ex.Message, ex);
         }
 
         try
@@ -267,7 +267,7 @@ public static class AgentHostProcess
         catch (Exception ex)
         {
             throw new AgentHostException(AgentHostFailureKind.StartFailed,
-                "Agent 独立进程启动失败：" + ex.Message, ex);
+                "Coordinator 独立进程启动失败：" + ex.Message, ex);
         }
 
         try
@@ -296,7 +296,7 @@ public static class AgentHostProcess
             Kill(process);
             if (ex is AgentHostException) throw;
             throw new AgentHostException(AgentHostFailureKind.HandshakeFailed,
-                "Agent 独立进程握手失败：" + ex.Message, ex);
+                "Coordinator 独立进程握手失败：" + ex.Message, ex);
         }
     }
 
@@ -313,11 +313,11 @@ public static class AgentHostProcess
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new AgentHostException(AgentHostFailureKind.HandshakeFailed,
-                $"Agent 独立进程握手超时（{HandshakeTimeoutMs} ms）" + host.StderrTail());
+                $"Coordinator 独立进程握手超时（{HandshakeTimeoutMs} ms）" + host.StderrTail());
         }
         if (line is null)
             throw new AgentHostException(AgentHostFailureKind.HandshakeFailed,
-                "Agent 独立进程未输出握手帧即退出" + host.StderrTail());
+                "Coordinator 独立进程未输出握手帧即退出" + host.StderrTail());
 
         var frame = JsonNode.Parse(line) as JsonObject;
         if ((string?)frame?["type"] != "ready")
@@ -501,7 +501,7 @@ public static class AgentHostProcess
             catch (Exception) { /* 管道断开：按退出处理 */ }
             finally
             {
-                var exit = "Agent 独立进程已退出" + StderrTail();
+                var exit = "Coordinator 独立进程已退出" + StderrTail();
                 foreach (var (id, handler) in Handlers)
                 {
                     handler(new JsonObject

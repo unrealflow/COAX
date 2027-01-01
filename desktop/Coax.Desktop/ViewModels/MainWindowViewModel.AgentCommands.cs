@@ -31,7 +31,7 @@ public partial class MainWindowViewModel : IAgentCommandHost
         EnsureSuperRuntime();
         return _superSession is { } session
             ? session.CompactContextAsync(ct)
-            : Task.FromResult(AgentOutcome.Fail("AGENT_DISABLED", "Agent 未启用"));
+            : Task.FromResult(AgentOutcome.Fail("AGENT_DISABLED", "Coordinator 未启用"));
     }
 
     /// <summary>
@@ -283,12 +283,12 @@ public partial class MainWindowViewModel : IAgentCommandHost
                     "目标已写入，但旧工作区的副本删除失败，已回滚"));
             }
             if (moved)
-                AddLog($"Agent 改写作业目标：{job.Id} {job.Workspace} → {targetPath}（审计）", "agent");
+                AddLog($"Coordinator 改写作业目标：{job.Id} {job.Workspace} → {targetPath}（审计）", "agent");
             return Task.FromResult(AgentOutcome.Ok(AgentAutomationCapability.Detail(updated)));
         }
         catch (Exception ex)
         {
-            AddLog("Agent 编辑自动化失败：" + ex.Message, "agent");
+            AddLog("Coordinator 编辑自动化失败：" + ex.Message, "agent");
             return Task.FromResult(AgentOutcome.Fail("AUTOMATION_WRITE_FAILED", ex.Message));
         }
     }
@@ -695,8 +695,8 @@ public partial class MainWindowViewModel : IAgentCommandHost
         if (outcome.Error is null)
         {
             // Super 的完成动作是唯一落 Done 的确认路径：日志写明验证来源与依据。
-            AddLog($"Agent 验证通过并完成 TODO {id}（工作区 {path}）", "agent");
-            AddAction($"Completed TODO {id}", "todo", "Agent verification passed");
+            AddLog($"Coordinator 验证通过并完成 TODO {id}（工作区 {path}）", "agent");
+            AddAction($"Completed TODO {id}", "todo", "Coordinator verification passed");
         }
         // 队列由命令面直接写盘，调度器与 TODO 页需要一次外部变更通知。
         TodoAutopilotForWorkspace(path)?.NotifyExternalChange();
@@ -750,7 +750,7 @@ public partial class MainWindowViewModel : IAgentCommandHost
         if (ResolveTodoStore(workspace) is not { } store)
             return AgentOutcome.Fail("WORKSPACE_NOT_FOUND", "工作区不存在：" + workspace);
         if (store.Get(id) is null) return AgentOutcome.Fail("TODO_UNKNOWN_ID", "TODO 不存在：" + id);
-        if (!store.Pause(id, string.IsNullOrWhiteSpace(reason) ? "Paused by the Agent" : reason.Trim()))
+        if (!store.Pause(id, string.IsNullOrWhiteSpace(reason) ? "Paused by the Coordinator" : reason.Trim()))
             return AgentOutcome.Fail("TODO_WRITE_FAILED", "暂停失败");
         return AgentOutcome.Ok(TodoJson(store.Get(id)!));
     }

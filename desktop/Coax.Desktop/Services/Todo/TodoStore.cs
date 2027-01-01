@@ -406,7 +406,7 @@ public sealed class TodoStore
             item.Status = TodoStatus.Pending;
             item.EndedAt = null;
             // 原因在条目的原因行可见（下次认领时 Claim 会清掉）。
-            item.BlockedReason = "Super verification rejected: " + reason;
+            item.BlockedReason = "Coordinator verification rejected: " + reason;
             item.UpdatedAt = now;
             var review = item.Review ?? new TodoReviewRequest { RequestedAt = now };
             review.State = TodoReviewState.Rejected;

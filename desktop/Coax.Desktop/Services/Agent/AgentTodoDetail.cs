@@ -62,7 +62,7 @@ internal static class AgentTodoDetail
         var reviewing = item.Status == TodoStatus.Review;
         if (item.Checks.Count == 0 && !reviewing)
             return AgentOutcome.Fail("TODO_NO_EVIDENCE",
-                "该 TODO 没有机器检查项，也没有执行会话提交的完成申请：Super 不能只凭自述标完成；" +
+                "该 TODO 没有机器检查项，也没有执行会话提交的完成申请：Coordinator 不能只凭自述标完成；" +
                 "先用 todo.edit 补 checksJson，或让执行会话先 todo_complete 提交证据");
 
         var verifier = new TodoEvidenceVerifier(workspacePath, settings, log, approveExecution);
@@ -96,10 +96,10 @@ internal static class AgentTodoDetail
                 // 驳回要走可继续处理的路径：计数落盘，达到上限才 Block，否则退回 Pending 并留下原因。
                 var failures = store.NoteVerificationFailure(id, verification.Failures);
                 if (failures >= Math.Max(1, settings().MaxVerificationFailures))
-                    store.Block(id, "Agent verification failed " + failures + " times in a row", "agent");
+                    store.Block(id, "Coordinator verification failed " + failures + " times in a row", "agent");
                 else
                     store.RejectReview(id, detail, "agent");
-                log?.Invoke($"[todo] Super 验证未通过 {item.ShortId}（{failures} 次）：{detail}");
+                log?.Invoke($"[todo] Coordinator 验证未通过 {item.ShortId}（{failures} 次）：{detail}");
             }
             return new AgentOutcome(
                 new JsonObject
@@ -121,7 +121,7 @@ internal static class AgentTodoDetail
             return new AgentOutcome(
                 new JsonObject { ["id"] = id, ["checks"] = checks },
                 "TODO_WRITE_FAILED", "完成状态落盘失败（队列可能被隔离或锁超时）");
-        log?.Invoke($"[todo] {item.ShortId} 由 Agent 验证通过（checks={verification.Checks.Count}）");
+        log?.Invoke($"[todo] {item.ShortId} 由 Coordinator 验证通过（checks={verification.Checks.Count}）");
 
         return AgentOutcome.Ok(new JsonObject
         {

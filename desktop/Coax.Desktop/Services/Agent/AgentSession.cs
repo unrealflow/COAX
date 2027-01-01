@@ -143,7 +143,7 @@ public sealed partial class AgentSession
     private bool HostReady => _transport is not null || AgentHostProcess.Available;
 
     private const string MissingHostText =
-        "Agent 必须通过独立进程运行：未找到 Coax.AgentHost（应用目录 / 开发产物 / COAX_AGENT_HOST_EXE）";
+        "Coordinator 必须通过独立进程运行：未找到 Coax.AgentHost（应用目录 / 开发产物 / COAX_AGENT_HOST_EXE）";
 
     /// <summary>独立进程缺失（与「模型未配置」分开显示，便于定位是构建产物问题）。</summary>
     public bool HostMissing => _hostMissing;
@@ -347,8 +347,8 @@ public sealed partial class AgentSession
                 await AppendSystemAsync(_hostMissing
                     ? MissingHostText + "。用 build.ps1 编出独立进程后重试。"
                     : _missingCredentials
-                        ? "Agent 模型未配置或缺少凭据：在 agents.json 里选择可用模型。"
-                        : "Agent 模型不可用：模型目录为空。");
+                        ? "Coordinator 模型未配置或缺少凭据：在 agents.json 里选择可用模型。"
+                        : "Coordinator 模型不可用：模型目录为空。");
                 modelUnavailable = true;
                 return false;
             }
@@ -367,7 +367,7 @@ public sealed partial class AgentSession
             {
                 // 回合槽已在入口用 TryBeginTurn 原子占用；这里只同步 UI 状态，不再写 Busy。
                 _runtime.StatusPill = "Running";
-                _runtime.StatusText = "Agent · " + ModelName;
+                _runtime.StatusText = "Coordinator · " + ModelName;
                 _runtime.StatusState = "running";
                 // 不清空 TurnUsage：上一回合的用量要一直显示到本回合首个 usage 上报。
             });
@@ -395,7 +395,7 @@ public sealed partial class AgentSession
                     }
                     catch (AgentHostException ex)
                     {
-                        var reason = $"Agent 独立进程不可用（{ex.Kind}）：{ex.Message}";
+                        var reason = $"Coordinator 独立进程不可用（{ex.Kind}）：{ex.Message}";
                         failure = reason;
                         await AppendSystemAsync(reason);
                         return true;
@@ -417,7 +417,7 @@ public sealed partial class AgentSession
                 // 回合边界：配合宿主的「模型调用 #n」日志，判断缓存命中率下降发生在哪一次调用。
                 _headers.BeginTurn(_turns.Count + 1);
                 var identity = _headers.Snapshot();
-                _log?.Invoke($"Agent 回合开始：历史回合={_turns.Count}，session={identity.SessionId}");
+                _log?.Invoke($"Coordinator 回合开始：历史回合={_turns.Count}，session={identity.SessionId}");
                 var request = new AgentWire.TurnRequest(
                     Id: Guid.NewGuid().ToString("N"),
                     Model: ToEndpoint(_model!),
@@ -544,11 +544,11 @@ public sealed partial class AgentSession
                                     "reconnecting" => "Reconnecting…",
                                     _ => "Compacting context…",
                                 };
-                                await _ui.InvokeAsync(() => _runtime.StatusText = "Agent · " + text);
+                                await _ui.InvokeAsync(() => _runtime.StatusText = "Coordinator · " + text);
                             }
                             else if (kind == "compacted" && message.Length > 0 && message != "ok")
                             {
-                                _log?.Invoke("Agent 上下文压缩：" + message);
+                                _log?.Invoke("Coordinator 上下文压缩：" + message);
                             }
                             break;
                         }
@@ -580,7 +580,7 @@ public sealed partial class AgentSession
                                 }
                                 catch (Exception ex)
                                 {
-                                    _log?.Invoke("Agent 权限请求处理失败：" + ex.Message);
+                                    _log?.Invoke("Coordinator 权限请求处理失败：" + ex.Message);
                                     decision = "cancel";
                                 }
                             }
@@ -620,7 +620,7 @@ public sealed partial class AgentSession
             {
                 failure = ex.Message;
                 await _ui.InvokeAsync(() => _runtime.Rows.Add(new ErrorRow(ex.Message)));
-                _log?.Invoke("Agent 回合失败：" + ex.Message);
+                _log?.Invoke("Coordinator 回合失败：" + ex.Message);
             }
             return true;
         }
@@ -645,20 +645,20 @@ public sealed partial class AgentSession
                     {
                         _runtime.StatusPill = "Ready";
                         _runtime.StatusText = modelUnavailable
-                            ? "Agent 模型未配置"
-                            : (Available ? "Agent · " + ModelName : "Agent · Model not configured");
+                            ? "Coordinator 模型未配置"
+                            : (Available ? "Coordinator · " + ModelName : "Coordinator · Model not configured");
                         _runtime.StatusState = "ready";
                     }
                     else if (failure is null)
                     {
                         _runtime.StatusPill = "Ready";
-                        _runtime.StatusText = Available ? "Agent · " + ModelName : "Agent · Model not configured";
+                        _runtime.StatusText = Available ? "Coordinator · " + ModelName : "Coordinator · Model not configured";
                         _runtime.StatusState = "ready";
                     }
                     else
                     {
                         _runtime.StatusPill = "Error";
-                        _runtime.StatusText = "Agent · Turn failed";
+                        _runtime.StatusText = "Coordinator · Turn failed";
                         _runtime.StatusState = "error";
                     }
                 });
@@ -760,7 +760,7 @@ public sealed partial class AgentSession
         }
         catch (Exception ex)
         {
-            _log?.Invoke("Agent 历史对话归档失败：" + ex.Message);
+            _log?.Invoke("Coordinator 历史对话归档失败：" + ex.Message);
         }
     }
 
@@ -815,7 +815,7 @@ public sealed partial class AgentSession
             _runtime.TurnUsage = null;
             _runtime.UsageText = "";
             _runtime.StatusPill = "Ready";
-            _runtime.StatusText = Available ? "Agent · Global session" : "Agent · Model not configured";
+            _runtime.StatusText = Available ? "Coordinator · Global session" : "Coordinator · Model not configured";
             _runtime.StatusState = "ready";
         });
     }
@@ -876,7 +876,7 @@ public sealed partial class AgentSession
             }
             catch (FormatException)
             {
-                _log?.Invoke("Agent 附图跳过：base64 无效 " + image.Label);
+                _log?.Invoke("Coordinator 附图跳过：base64 无效 " + image.Label);
                 continue;
             }
             if (bytes.Length == 0) continue;
@@ -994,7 +994,7 @@ public sealed partial class AgentSession
     /// </summary>
     private void CaptureUsage(long prompt, long output, long? cached, long? creation, string? modelId, long apiMs)
     {
-        var model = string.IsNullOrWhiteSpace(modelId) ? "Agent" : modelId!;
+        var model = string.IsNullOrWhiteSpace(modelId) ? "Coordinator" : modelId!;
 
         lock (_usageGate)
         {
@@ -1167,7 +1167,7 @@ public sealed partial class AgentSession
         var snapshot = _store.LoadSnapshot();
         _agentSessionJson = snapshot.AgentSessionJson;
         if (!string.IsNullOrWhiteSpace(_agentSessionJson))
-            _log?.Invoke($"Agent 会话已恢复：{snapshot.Turns.Count} 个回合，后续回合由宿主续接会话 {_agentSessionJson}");
+            _log?.Invoke($"Coordinator 会话已恢复：{snapshot.Turns.Count} 个回合，后续回合由宿主续接会话 {_agentSessionJson}");
         _compactions.AddRange(snapshot.Compactions.OrderBy(c => c.ToAt).ThenBy(c => c.At));
         var turns = AgentStore.TrimTurns(snapshot.Turns);
         var compactionIndex = 0;
@@ -1248,7 +1248,7 @@ public sealed partial class AgentSession
         _compactLog.Write($"restore turns={turns.Count} compactions={_compactions.Count}" +
                           (_compactions.Count > 0 ? $" lastTo={_compactions[^1].ToAt:O}" : " lastTo=-"));
         _runtime.StatusPill = "Ready";
-        _runtime.StatusText = _configured ? "Agent · Global session" : "Agent · Model not configured";
+        _runtime.StatusText = _configured ? "Coordinator · Global session" : "Coordinator · Model not configured";
         _runtime.StatusState = "ready";
 
         // 恢复后输入栏环 / hover 面板显示最后一回合 + 保留回合的会话累计。
@@ -1305,7 +1305,7 @@ public sealed partial class AgentSession
         var creation = usage.Session?.CacheCreationTokens;
         var calls = usage.Session?.ModelCalls ?? 1;
         var apiMs = usage.Session?.ApiDurationMs ?? 0;
-        var model = string.IsNullOrWhiteSpace(usage.ModelId) ? "Agent" : usage.ModelId!;
+        var model = string.IsNullOrWhiteSpace(usage.ModelId) ? "Coordinator" : usage.ModelId!;
         lock (_usageGate)
         {
             _sessionInput += input;
@@ -1404,7 +1404,7 @@ public sealed partial class AgentSession
             if (model is null)
             {
                 _compactLog.Write("fail stage=model-missing");
-                return AgentOutcome.Fail("MODEL_UNAVAILABLE", "Agent 模型不可用");
+                return AgentOutcome.Fail("MODEL_UNAVAILABLE", "Coordinator 模型不可用");
             }
             if (_turns.Count == 0 || string.IsNullOrWhiteSpace(_agentSessionJson))
             {
@@ -1448,7 +1448,7 @@ public sealed partial class AgentSession
                     case "status":
                         if ((string?)frame["kind"] == "compacted" &&
                             (string?)frame["message"] is { Length: > 0 } status && status != "ok")
-                            _log?.Invoke("Agent 上下文压缩：" + status);
+                            _log?.Invoke("Coordinator 上下文压缩：" + status);
                         break;
                 }
             }
@@ -1478,14 +1478,14 @@ public sealed partial class AgentSession
                 _runtime.Rows.Insert(cardIndex, new CompactionRow(
                     created.TokensBefore, created.TokensAfter, created.ElapsedMs,
                     pending: false, summary: created.Summary));
-                _runtime.StatusText = Available ? "Agent · " + ModelName : "Agent · Model not configured";
+                _runtime.StatusText = Available ? "Coordinator · " + ModelName : "Coordinator · Model not configured";
                 _changed?.Invoke();
             }).ConfigureAwait(false);
 
             await PersistSnapshotAsync().ConfigureAwait(false);
             _compactLog.Write($"done before={tokensBefore} after={tokensAfter} turns={_turns.Count} " +
                               $"cardIdx={cardIndex} compactions={_compactions.Count}");
-            _log?.Invoke($"Agent 上下文已压缩：{tokensBefore} → {tokensAfter} tokens");
+            _log?.Invoke($"Coordinator 上下文已压缩：{tokensBefore} → {tokensAfter} tokens");
             return AgentOutcome.Ok(new JsonObject
             {
                 ["summary"] = summary,
@@ -1503,7 +1503,7 @@ public sealed partial class AgentSession
         catch (Exception ex)
         {
             _compactLog.Write($"fail stage=transport {ex.GetType().Name}: {ex.Message}");
-            _log?.Invoke("Agent 上下文压缩失败：" + ex.Message);
+            _log?.Invoke("Coordinator 上下文压缩失败：" + ex.Message);
             return AgentOutcome.Fail("COMPACTION_FAILED", ex.Message);
         }
         finally
@@ -1610,7 +1610,7 @@ public sealed partial class AgentSession
         }
         else
         {
-            _log?.Invoke("Agent " + message);
+            _log?.Invoke("Coordinator " + message);
         }
     }
 

@@ -138,7 +138,7 @@ internal static class AgentAutomationCapability
         if (AutomationService.IsSuperTarget(nextWorkspace) &&
             (task is not null || script is not null || precheck is not null || reuseSession || runAgent))
             return (null, "AUTOMATION_BAD_ARGS",
-                "Super 目标只支持纯提示词定时作业：不支持 task / script / precheck / reuseSession / runAgent");
+                "Coordinator 目标只支持纯提示词定时作业：不支持 task / script / precheck / reuseSession / runAgent");
 
         if (AutomationService.ValidateCrossWorkspaceScript(nextWorkspace, script) is { } scriptError)
             return (null, "AUTOMATION_BAD_SCRIPT_PATH", scriptError);

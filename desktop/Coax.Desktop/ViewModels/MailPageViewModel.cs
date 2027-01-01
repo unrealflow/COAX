@@ -81,7 +81,7 @@ public sealed class MailRuleRow
         {
             MailTarget.Session => "Session · " + rule.Target.Workspace,
             MailTarget.Todo => "TODO · " + rule.Target.Workspace,
-            _ => "Agent",
+            _ => "Coordinator",
         };
         PolicyText = rule.AutoRun ? "Auto run" : "Queue for approval";
         LimitText = rule.MaxPerHour > 0 ? rule.MaxPerHour + "/h" : "";

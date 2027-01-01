@@ -88,7 +88,7 @@ public sealed partial class SettingsFilterState : ObservableObject
 
         const string run = "Runtime toggles";
         var approvalVisible = M(run, "运行开关", "Approval mode", "Approval", "Ask every time", "Auto-approve", "批准档位", "批准模式", "每次询问", "自动批准", "approvalMode", "--always-approve");
-        var agentAutoApproveVisible = M(run, "Agent auto-approve", "Agent approvals", "Agent 审批", "Super 审批", "自动同意", "agent.autoApprove", "Auto-approve all requests");
+        var agentAutoApproveVisible = M(run, "Coordinator auto-approve", "Coordinator approvals", "Agent auto-approve", "Agent approvals", "Agent 审批", "Super 审批", "自动同意", "agent.autoApprove", "Auto-approve all requests");
         var writeGuardVisible = M(run, "Write guard", "写守卫", "拒绝过期写入", "Reject stale writes", "writeGuard", "stale-write");
         var motionVisible = M(run, "UI motion", "界面动效", "动效", "动画", "Motion", "Animations", "MotionPolicy");
         var autoContinueVisible = M(run, "Auto-continue", "自动继续", "auto-continue", "maxConsecutive");

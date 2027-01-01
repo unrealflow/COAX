@@ -70,11 +70,11 @@ public sealed partial class MainWindowViewModel
             Id = "super",
             RailAutomationId = "superRailBtn",
             RowAutomationId = "superEntryBtn",
-            Name = "Agent",
+            Name = "Coordinator",
             IconKey = "IconSparkles",
             Command = ActivateAgentCommand,
-            ToolTip = "Agent: global session (create sessions, follow up on TODOs, operate Coax)",
-            A11yName = "Agent",
+            ToolTip = "Coordinator: global session (create sessions, follow up on TODOs, operate Coax)",
+            A11yName = "Coordinator",
         };
         _navMail = new NavEntry
         {

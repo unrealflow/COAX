@@ -79,7 +79,7 @@ public sealed partial class TodoRowViewModel : ObservableObject
         {
             TodoStatus.Running => $"Turn {Math.Max(turn, 1)} · {Ago(item.StartedAt ?? item.UpdatedAt)}",
             TodoStatus.Paused => "Paused · resumes on next takeover",
-            TodoStatus.Review => "Awaiting Super verification · requested " +
+            TodoStatus.Review => "Awaiting Coordinator verification · requested " +
                                  Ago(item.Review?.RequestedAt ?? item.UpdatedAt),
             TodoStatus.Done => "Done · " + Ago(item.EndedAt ?? item.UpdatedAt),
             TodoStatus.Blocked or TodoStatus.Failed => "Needs you · " + Ago(item.EndedAt ?? item.UpdatedAt),
@@ -382,7 +382,7 @@ public sealed partial class TodoRowViewModel : ObservableObject
             {
                 TodoReviewState.Requested =>
                     "Completion requested by " + (review.RequestedBy ?? "agent") + " · " +
-                    Ago(review.RequestedAt) + " · awaiting Super verification",
+                    Ago(review.RequestedAt) + " · awaiting Coordinator verification",
                 TodoReviewState.Rejected =>
                     "Verification rejected by " + (review.DecidedBy ?? "agent") + ": " + review.Note,
                 _ => "Verified by " + (review.DecidedBy ?? "agent") + " · " +

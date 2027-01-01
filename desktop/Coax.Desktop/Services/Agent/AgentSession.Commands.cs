@@ -28,7 +28,7 @@ public sealed partial class AgentSession
     {
         var command = AgentCommands.Match("/" + (name ?? "").Trim().TrimStart('/'));
         if (command is null)
-            return AgentOutcome.Fail("UNKNOWN_COMMAND", "unknown Agent command: /" + name);
+            return AgentOutcome.Fail("UNKNOWN_COMMAND", "unknown Coordinator command: /" + name);
 
         AgentOutcome outcome;
         try
@@ -40,7 +40,7 @@ public sealed partial class AgentSession
                 AgentCommands.History => HistoryCommand(),
                 AgentCommands.Stop => StopCommand(),
                 AgentCommands.Help => await HelpCommandAsync().ConfigureAwait(true),
-                _ => AgentOutcome.Fail("UNKNOWN_COMMAND", "unknown Agent command: /" + command),
+                _ => AgentOutcome.Fail("UNKNOWN_COMMAND", "unknown Coordinator command: /" + command),
             };
         }
         catch (Exception ex)
@@ -59,10 +59,10 @@ public sealed partial class AgentSession
         if (!_configured)
             return AgentOutcome.Fail(_hostMissing ? "AGENT_HOST_MISSING" : "AGENT_MODEL_MISSING",
                 _hostMissing
-                    ? "the Agent host process is missing; rebuild with build.ps1"
-                    : "no model is configured for the Agent");
+                    ? "the Coordinator host process is missing; rebuild with build.ps1"
+                    : "no model is configured for the Coordinator");
         var statusBefore = _runtime.StatusText;
-        await _ui.InvokeAsync(() => _runtime.StatusText = "Agent · Compacting context…").ConfigureAwait(true);
+        await _ui.InvokeAsync(() => _runtime.StatusText = "Coordinator · Compacting context…").ConfigureAwait(true);
         var outcome = await CompactContextAsync(ct).ConfigureAwait(true);
         if (outcome.Error is { } error)
         {
@@ -120,7 +120,7 @@ public sealed partial class AgentSession
     /// <summary>/help：命令清单落在会话流里（与其它系统行同一渲染路径），并说明命令不发模型。</summary>
     private async Task<AgentOutcome> HelpCommandAsync()
     {
-        var text = new StringBuilder("Agent commands (run locally, never sent to the model):");
+        var text = new StringBuilder("Coordinator commands (run locally, never sent to the model):");
         foreach (var command in AgentCommands.All)
             text.Append('\n').Append('/').Append(command.Name).Append(" — ").Append(command.Description);
         await NoticeAsync(text.ToString()).ConfigureAwait(true);

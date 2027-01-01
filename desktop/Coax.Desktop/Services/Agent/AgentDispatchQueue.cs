@@ -72,7 +72,7 @@ public sealed class AgentDispatchQueue
             _onDrop?.Invoke(oldest, $"延迟队列已满（上限 {MaxItems}）");
         }
         Save();
-        _log?.Invoke($"[automation] Super 目标作业 {item.JobId} 已入延迟队列（共 {_items.Count} 条）");
+        _log?.Invoke($"[automation] Coordinator 目标作业 {item.JobId} 已入延迟队列（共 {_items.Count} 条）");
     }
 
     /// <summary>派发成功后出队。</summary>

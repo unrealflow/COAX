@@ -56,19 +56,19 @@ public partial class MainWindowViewModel
 
         EnsureSuperRuntime();
         if (_superSession is not { } session || !session.Available)
-            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "Agent model not configured");
+            return new CronSuperDispatch(CronSuperOutcome.Unavailable, "Coordinator model not configured");
         if (_superRuntime is { Busy: true } || session.Busy)
-            return EnqueueSuperDispatch(job, "Agent is running a turn");
+            return EnqueueSuperDispatch(job, "Coordinator is running a turn");
 
         var prepared = (job.Prompt ?? "").Trim();
         if (await session.SendAsync(prepared).ConfigureAwait(true))
         {
-            AddLog($"cron {job.Id} 已派发给 Agent（{prepared.Length} 字）", "automation");
+            AddLog($"cron {job.Id} 已派发给 Coordinator（{prepared.Length} 字）", "automation");
             await PushSuperCardAsync(job).ConfigureAwait(true);
             return new CronSuperDispatch(CronSuperOutcome.Sent);
         }
         // SendAsync 也可能因刚开回合 / 模型装配失败返回 false：一律排队，下个 tick 或回合结束再试。
-        return EnqueueSuperDispatch(job, "Agent did not accept yet");
+        return EnqueueSuperDispatch(job, "Coordinator did not accept yet");
     }
 
     /// <summary>
@@ -80,7 +80,7 @@ public partial class MainWindowViewModel
         if (job.Channels is not { Count: > 0 }) return;
         var answer = _superRuntime is { } runtime ? TurnAnswerSegment.Of(runtime.Rows, "") : "";
         var body = answer;
-        if (string.IsNullOrWhiteSpace(body)) body = "(the Super turn produced no text)";
+        if (string.IsNullOrWhiteSpace(body)) body = "(the Coordinator turn produced no text)";
         try
         {
             var result = await AutomationService.PushCardAsync(job, FeishuCardStatus.Info, body).ConfigureAwait(true);
@@ -99,7 +99,7 @@ public partial class MainWindowViewModel
         if (_superDispatchQueue is not { } queue)
             return new CronSuperDispatch(CronSuperOutcome.Unavailable, "delayed queue not ready");
         queue.Enqueue(job.Id, job.Name, job.Prompt);
-        AddLog($"cron {job.Id} {reason}，已排队等 Agent 空闲（共 {queue.Count} 条）", "automation");
+        AddLog($"cron {job.Id} {reason}，已排队等 Coordinator 空闲（共 {queue.Count} 条）", "automation");
         return new CronSuperDispatch(CronSuperOutcome.Queued, reason);
     }
 
@@ -150,7 +150,7 @@ public partial class MainWindowViewModel
                 return;
             }
             queue.Remove(item.JobId);
-            AddLog($"延迟派发 {item.JobId} 已发给 Agent（队列剩余 {queue.Count} 条）", "automation");
+            AddLog($"延迟派发 {item.JobId} 已发给 Coordinator（队列剩余 {queue.Count} 条）", "automation");
             if (job is not null) await PushSuperCardAsync(job).ConfigureAwait(true);
         }
         catch (Exception ex)

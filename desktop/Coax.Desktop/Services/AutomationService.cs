@@ -638,7 +638,7 @@ public sealed class AutomationService : IAsyncDisposable
     {
         if (SuperTurn is not { } hook)
         {
-            RecordSkip(job, "Agent channel not ready (no window host)");
+            RecordSkip(job, "Coordinator channel not ready (no window host)");
             return;
         }
         try
@@ -647,19 +647,19 @@ public sealed class AutomationService : IAsyncDisposable
             switch (result.Outcome)
             {
                 case CronSuperOutcome.Sent:
-                    LogOwners($"[automation] cron {job.Id} 到点 → Agent 已开回合");
+                    LogOwners($"[automation] cron {job.Id} 到点 → Coordinator 已开回合");
                     break;
                 case CronSuperOutcome.Queued:
-                    LogOwners($"[automation] cron {job.Id} 到点 → Agent 忙，已排队");
+                    LogOwners($"[automation] cron {job.Id} 到点 → Coordinator 忙，已排队");
                     break;
                 default:
-                    RecordSkip(job, result.Reason ?? "Agent is not ready");
+                    RecordSkip(job, result.Reason ?? "Coordinator is not ready");
                     break;
             }
         }
         catch (Exception ex)
         {
-            RecordSkip(job, "Agent dispatch failed: " + ex.GetType().Name);
+            RecordSkip(job, "Coordinator dispatch failed: " + ex.GetType().Name);
         }
     }
 
