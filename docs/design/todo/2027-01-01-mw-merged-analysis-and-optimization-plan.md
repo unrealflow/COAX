@@ -387,3 +387,10 @@ COAX 主从工作区是**宿主层固定两角色（Master/Worker）的本地协
 - `docs/design/todo/2027-01-01-cursor-multi-agent-vs-coax-master-worker.md`
 - `docs/design/todo/2027-01-01-openbot-multi-bot-collaboration.md`（已合入 main `54cf22a`；依据 OpenBot commit `042aaf61ea143cf5bb8299d813d549e659956258`）
 - 本文档（合并定稿）：`docs/design/todo/2027-01-01-mw-merged-analysis-and-optimization-plan.md`
+
+## 8. 验收补记（2027-01-01，第一批优化落地）
+
+- **状态更新**：正文中标注「本轮实施中/待验收」的 O1、O3 基础版已经由 dev0 实现、Master 验收并线性合入 `main`（`d838866 feat: 主从完成通知补充变更证据并加固删除路径安全`）。正文保留提交时的规划口径，实施状态以本节为准。
+- **O1 已实施基础版**：新增 `Services/MasterWorker/WorkerEvidence.cs`，Worker 回合结束后后台只读采集其目录自身的 git 证据（分支 / HEAD / 最近提交 / 工作树变更文件与 numstat / diffstat / 最近提交变更；1.5 s 总预算，非 git、目录缺失、远端工作区快速降级为 `available=false` 并带原因）；`WorkerNotice` 新增可选 `evidence` 与 `acceptanceHint`，JSON 向后兼容旧通知；自动注入 Master 的文本追加「变更证据」与「验收提示」；现有 pending/ack、wait.cursor、自动注入、worker_wait 立即返回语义不变。taskId/revision/expectedResult 结构化任务字段仍为后续待办。
+- **O3 已实施基础版**：`MasterWorkerStore.TryResolveSafeWorkerDirectory` / `IsSafeWorkerDirectory` 对 `worker_delete` 与 `purge` 做路径归一化、`.wci/worktrees` 严格包含校验、拒绝 `..` 与符号链接/重解析点；保留「仅删空目录」承诺与 Worker 槽位释放语义。清理租约/持有集/symlink 安全体积/上限等完整原语仍为后续待办。
+- **验收证据**：`build.ps1 -Dev -Fast -NoKill` 0 警告 / 0 错误；`probe.ps1 shot master-worker -NoBuild -Full` `total=33 passed=33 failed=0`（90.8 s，含新增 `MW6b/evidence-and-legacy`、`MW12h/delete-path-safety` 与 `MW0`）；探针前后真实 `.wci/master-worker.json` SHA256 一致（`2679E117…`）。未验证项：真实鼠标右键转换、浅色主题、SSH 远端、真实 agent 空目录行为仍待补；本轮未跑 `fold` 探针。

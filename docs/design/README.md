@@ -1,13 +1,13 @@
 # docs/design 索引
 
-> 最后整理：2027-01-01。目录按状态划分，191 篇文档：待实现 6 篇、已完成 164 篇、废弃 21 篇。
+> 最后整理：2027-01-01。目录按状态划分，193 篇文档：待实现 8 篇、已完成 164 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 6 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 8 |
 | `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 164 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
@@ -16,10 +16,12 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构 P2、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（6）
+## 2. 待实现（8）
 
 | 文件 | 主题 | 备注 |
 |---|---|---|
+| `todo/2027-01-01-mw-merged-analysis-and-optimization-plan.md` | Cursor + OpenBot + COAX 基线合并定稿的统一分析与优化路线 O1–O18：完成通知证据化与验收提示、槽位环境元数据、清理安全原语、来源可信标记与 Worker 最小权限、Stop/Resume/Reassign/Archive/Restore 控制面、持久 FIFO 队列、通知聚合、共享任务历史与有界上下文等；含采纳/不采纳理由与参考证据 | 合并分析定稿（只改文档，未改源码/未跑探针）；O1/O3 已由 dev0 第一批提交落地，其余待办 |
+| `todo/2027-01-01-openbot-multi-bot-collaboration.md` | OpenBot（`openbot-hub/openbot` 0.99.0 @ `042aaf6`）多 bot 协作机制：共享频道 + `ChannelTask` 任务所有权/revision/状态机、显式委派/移交/回复/结果回流与来源可信标记、共享历史与有界上下文包、bot 间消息/文件、FIFO 持久队列与重启恢复、Stop/Resume/Reassign/Archive/Restore、隔离/并发/通知；与 Cursor、COAX 逐维对照并给出优先级建议 | 调研与对比 TODO，只读临时浅克隆取证，未运行 OpenBot |
 | `todo/2027-01-01-cursor-multi-agent-vs-coax-master-worker.md` | 基于官方 REA skill 分析 Cursor 3.37.9 的多 agent 工作模式（会话内 subagent/Task、Projects/Team 协作层、worktree 生命周期治理）并与 COAX Master-Worker 对比；按价值/成本给出改进排序：完成通知证据化、槽位环境元数据、清理租约与路径安全、调度语义与进度/需关注通知、真实 git worktree 与管理上限/界面 | 调研与对比 TODO，只读取证，未改源码；证据标 CONFIRMED/INFERRED/UNKNOWN；REA 对巨型 bundle 为部分图，另有只读静态核对 |
 | `todo/2027-01-01-coax-master-worker-baseline.md` | COAX Master-Worker 设计与实现基线：槽位/空目录绑定、身份注入、六个 MCP 工具、worker_wait 默认立即返回、通知双通道（pending/ack 与 wait.cursor）、权限与资源边界、验收合并现状；缺口候选（Worker 继承 primary 权限面、无真实 git worktree、无任务队列、SSH 下 chatacp-master 不可用、无任务面板等） | 基线梳理（只读代码与既有文档，未构建/未跑探针）；作为改进与对比参照 |
 | `todo/2026-12-29-mail-service-mcp-todo.md` | 邮箱拆独立进程 `Coax.MailService`：MCP 服务端（stdio + Streamable HTTP，协议基线 2025-11-25 / 兼容 2025-06-18），桌面面板与 Super 工具桥经 MCP 接入，第三方 agent 按 token / scope 接入；面板现有功能全保留；凭据首版即 DPAPI 加密 | 只定契约与拆分，未落代码；`BACKLOG.md` §2.27 登记入口 |
