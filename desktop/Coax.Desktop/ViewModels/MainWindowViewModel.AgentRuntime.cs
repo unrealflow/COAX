@@ -567,17 +567,36 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     }
 
     /// <summary>
-    /// 「新会话」的上下文分流：Super 表面开一段新的全局 Super 对话；工作区表面沿用原来的建会话。
+    /// 「新会话」的上下文分流：Super 表面开一段新的全局 Super 对话；工作区表面原地替换当前会话。
     /// 导航「新建会话」/ 页头 / Ctrl+N 共用这一处，类型只由当前 Chat 表面决定。
     /// </summary>
     internal async Task NewSessionInContextAsync()
     {
         if (!_superSurfaceActive)
         {
-            await CreateSessionAsync(null).ConfigureAwait(true);
+            await ReplaceActiveSessionInPlaceAsync().ConfigureAwait(true);
             return;
         }
         await StartAgentConversationAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 工作区「新会话」：原地用新对话替换当前会话（标签位置 / LocalId / 槽位不变，旧会话完整关闭）。
+    /// 当前没有活动会话时退回普通新建；新会话起不来时保留原会话。
+    /// </summary>
+    private async Task ReplaceActiveSessionInPlaceAsync()
+    {
+        var workspace = _state;
+        if (workspace.ActiveSession is not { } current)
+        {
+            await CreateSessionAsync(null, workspace: workspace).ConfigureAwait(true);
+            return;
+        }
+        StartTrace.Mark($"session.new.replace local={current.LocalId} slot={current.SlotRole}:{current.SlotName}");
+        var replaced = await CreateSessionRuntimeAsync(null, null, null, current, workspace,
+            agentPreset: null, explicitSlot: null, activate: true, replaceWithNewSession: true).ConfigureAwait(true);
+        if (replaced is null)
+            AddLog($"原地新建会话失败，保留当前会话 {current.LocalId}", "agent");
     }
 
     /// <summary>Agent 表面「新会话」：仍是同一个全局 Agent 会话，换一段空对话；不碰工作区与会话列表。</summary>

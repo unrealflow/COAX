@@ -161,6 +161,7 @@ public partial class MainWindow
         var autoDev1Local = "";
         var reopenedLocal = "";
         var normalLocal = "";
+        var extraLocal = "";
         var seededSummaryDirs = new List<string>();
         var fullEvidence = Environment.GetEnvironmentVariable("COAX_PROBE_FAST") != "1";
         async Task EvidenceAsync(string suffix)
@@ -1276,7 +1277,8 @@ public partial class MainWindow
             vm.ProbeActivate(masterLocal);
             var masterCloseReq = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(masterLocal));
             var masterClosedOk = await MwWaitAsync(() => vm.ProbeRowCount(masterLocal) < 0 &&
-                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false, 15000);
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false &&
+                vm.ProbeActiveLocalId.Length == 0, 15000);
             var masterSlotAfterClose = MasterWorkerStore.FindSlotByName(probeWs, "master");
             await Dispatcher.UIThread.InvokeAsync(() => { _ = vm.ProbeOpenSessionByIdAsync(masterSessionId); });
             var reopenedMasterLocal = await vm.ProbeWaitSessionByAgentIdAsync(probeWs, masterSessionId, 60000);
@@ -1307,7 +1309,8 @@ public partial class MainWindow
             vm.ProbeActivate(masterLocal);
             var preRestartMasterClose = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(masterLocal));
             var preRestartMasterGone = await MwWaitAsync(() => vm.ProbeRowCount(masterLocal) < 0 &&
-                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false, 15000);
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false &&
+                vm.ProbeActiveLocalId.Length == 0, 15000);
             var noMasterNotice = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
             {
                 ["worker"] = "dev0",
@@ -1730,7 +1733,287 @@ public partial class MainWindow
                 $"noCfg='{Shorten(noCfgCreate.Structured.ToJsonString(), 120)}' " +
                 $"slots=[{string.Join(',', slotsAfterNoCfg)}] sessions={sessionsAfterNoCfg}");
             Save();
-            File.WriteAllText(linksConfigPath, "{\"directories\":[\"shared\"]}", new UTF8Encoding(false));
+            // MW16 / MW16a 故意不提供 worktree-links.json：Master 原地替换不受配置影响，Worker 原地替换被拒绝并保留旧会话。
+            if (File.Exists(linksConfigPath)) File.Delete(linksConfigPath);
+            // ── MW16：New session（页头按钮 / Ctrl+N 共用命令）原地替换当前 Master，仍为 Master 槽 ──
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(masterLocal));
+            SessionRuntime? oldMasterRuntime = null;
+            var masterBeforeReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                oldMasterRuntime = state?.Sessions.FirstOrDefault(r => r.LocalId == masterLocal);
+                if (oldMasterRuntime is not null) oldMasterRuntime.Title = "旧 Master 标题";
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = oldMasterRuntime?.LocalId ?? "",
+                    SessionId = oldMasterRuntime?.SessionId ?? "",
+                    Alive = oldMasterRuntime?.Session?.IsAlive == true,
+                    Rows = oldMasterRuntime?.Rows.Count ?? -1,
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    SlotCount = cfg.Slots.Count,
+                    DevCount = MasterWorkerStore.CountDevDirectories(probeWs),
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.NewSessionCommand.ExecuteAsync(null));
+            await vm.ProbeWaitReadyAsync(60000);
+            var oldMasterClosed = await MwWaitAsync(() => oldMasterRuntime?.Session?.IsAlive == false, 10000);
+            var masterAfterReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == masterLocal);
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = r?.LocalId ?? "",
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                    Rows = r?.Rows.Count ?? -1,
+                    Title = r?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    OldDetached = oldMasterRuntime is not null && state is not null &&
+                                  !state.Sessions.Contains(oldMasterRuntime),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    SlotCount = cfg.Slots.Count,
+                    DevCount = MasterWorkerStore.CountDevDirectories(probeWs),
+                };
+            });
+            var newMasterSlot = MasterWorkerStore.FindSlotByName(probeWs, "master");
+            var newMasterInfo = vm.ProbeSessionSlotInfo(probeWs, masterLocal);
+            var newMasterBadge = vm.ProbeSlotBadgeOf(masterLocal);
+            var newMasterServers = vm.ProbeMcpServersOf(probeWs, "master").Select(s => s.Name).ToList();
+            var rawMasterReplace = "主从探针：原地替换 Master 首条消息 [mock-stop:end_turn]";
+            var masterReplaceCount = MasterWorkerStore.CountDevDirectories(probeWs);
+            var expectedMasterReplace = $"你作为Master管理.wci/worktrees下共{masterReplaceCount}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawMasterReplace;
+            var masterReplaceSend = await vm.ProbeSendAsync(rawMasterReplace);
+            var masterReplaceUsers = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var masterReplaceAgent = vm.ProbeSessionAgentText(probeWs, masterLocal);
+            var masterSlotAfterReplaceSend = MasterWorkerStore.FindSlotByName(probeWs, "master");
+            Check("MW16/master-inplace-new-session",
+                !File.Exists(linksConfigPath) &&
+                masterBeforeReplace.Alive && masterBeforeReplace.SessionId.Length > 0 &&
+                masterBeforeReplace.Sessions == masterAfterReplace.Sessions &&
+                masterBeforeReplace.Tabs == masterAfterReplace.Tabs &&
+                masterBeforeReplace.TabIds == masterAfterReplace.TabIds &&
+                masterBeforeReplace.SlotCount == masterAfterReplace.SlotCount &&
+                masterBeforeReplace.SlotNames == masterAfterReplace.SlotNames &&
+                masterBeforeReplace.DevCount == masterAfterReplace.DevCount &&
+                masterAfterReplace.Local == masterBeforeReplace.Local &&
+                masterAfterReplace.Active == masterBeforeReplace.Local &&
+                masterAfterReplace.SessionId.Length > 0 &&
+                masterAfterReplace.SessionId != masterBeforeReplace.SessionId &&
+                masterAfterReplace.Alive && masterAfterReplace.Rows == 0 &&
+                masterAfterReplace.Title == masterAfterReplace.Local &&
+                masterAfterReplace.OldDetached && oldMasterClosed &&
+                newMasterSlot is { Role: "master" } &&
+                newMasterSlot.SessionLocalId == masterAfterReplace.Local &&
+                newMasterSlot.SessionAgentId == masterAfterReplace.SessionId &&
+                !newMasterSlot.FirstPromptInjected &&
+                newMasterInfo.Contains("role=master") && newMasterInfo.Contains("slot=master") &&
+                newMasterInfo.Contains($"exec={probeWs}") && newMasterInfo.Contains($"sessionCwd={probeWs}") &&
+                newMasterBadge == "Master" && newMasterServers.Contains("chatacp-master") &&
+                masterReplaceSend == SendDispatchResult.Sent &&
+                masterReplaceAgent == expectedMasterReplace &&
+                masterReplaceUsers.Count == 1 && masterReplaceUsers[0] == expectedMasterReplace &&
+                masterSlotAfterReplaceSend is { FirstPromptInjected: true },
+                $"before=(local='{masterBeforeReplace.Local}',id='{masterBeforeReplace.SessionId}',rows={masterBeforeReplace.Rows},sessions={masterBeforeReplace.Sessions},tabs={masterBeforeReplace.Tabs},slots=[{masterBeforeReplace.SlotNames}],dev={masterBeforeReplace.DevCount}) " +
+                $"after=(local='{masterAfterReplace.Local}',id='{masterAfterReplace.SessionId}',alive={masterAfterReplace.Alive},rows={masterAfterReplace.Rows},title='{masterAfterReplace.Title}',active='{masterAfterReplace.Active}',sessions={masterAfterReplace.Sessions},tabs={masterAfterReplace.Tabs},oldDetached={masterAfterReplace.OldDetached},oldClosed={oldMasterClosed}) " +
+                $"slot=(role={newMasterSlot?.Role},local='{newMasterSlot?.SessionLocalId}',agent='{newMasterSlot?.SessionAgentId}',first={newMasterSlot?.FirstPromptInjected}) " +
+                $"info='{Shorten(newMasterInfo, 150)}' badge='{newMasterBadge}' servers=[{string.Join(',', newMasterServers)}] " +
+                $"send={masterReplaceSend} eq={masterReplaceAgent == expectedMasterReplace} users={masterReplaceUsers.Count} " +
+                $"last='{Shorten(masterReplaceUsers.LastOrDefault() ?? "", 110)}' firstAfter={masterSlotAfterReplaceSend?.FirstPromptInjected}");
+            Save();
+
+            // ── MW16a：缺配置时 Worker 原地替换失败，保留旧 Worker（不关闭、不丢槽位、不产生新会话）并提示配置路径与写法 ──
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(workerLocal));
+            SessionRuntime? keptWorkerRuntime = null;
+            var workerNoCfgBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                keptWorkerRuntime = state?.Sessions.FirstOrDefault(r => r.LocalId == workerLocal);
+                if (keptWorkerRuntime is not null) keptWorkerRuntime.Title = "缺配置保留的 Worker";
+                var cfg = MasterWorkerStore.Load(probeWs);
+                var slot = cfg.Slots.FirstOrDefault(s => s.Name == "dev0");
+                return new
+                {
+                    Local = keptWorkerRuntime?.LocalId ?? "",
+                    SessionId = keptWorkerRuntime?.SessionId ?? "",
+                    Alive = keptWorkerRuntime?.Session?.IsAlive == true,
+                    Rows = keptWorkerRuntime?.Rows.Count ?? -1,
+                    Title = keptWorkerRuntime?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    Slot = slot is null ? "" : $"{slot.Role}:{slot.SessionLocalId}:{slot.SessionAgentId}:{slot.FirstPromptInjected}:{slot.State}",
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.NewSessionCommand.ExecuteAsync(null));
+            var workerNoCfgToasts = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeToastTexts());
+            var workerNoCfgAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == workerLocal);
+                var cfg = MasterWorkerStore.Load(probeWs);
+                var slot = cfg.Slots.FirstOrDefault(s => s.Name == "dev0");
+                return new
+                {
+                    Local = r?.LocalId ?? "",
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                    Rows = r?.Rows.Count ?? -1,
+                    Title = r?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    SameRuntime = keptWorkerRuntime is not null && ReferenceEquals(r, keptWorkerRuntime),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    Slot = slot is null ? "" : $"{slot.Role}:{slot.SessionLocalId}:{slot.SessionAgentId}:{slot.FirstPromptInjected}:{slot.State}",
+                };
+            });
+            var workerNoCfgLog = vm.ProbeLogsContaining("原地新建 Worker 会话失败", 3);
+            var workerNoCfgToast = workerNoCfgToasts.FirstOrDefault(t =>
+                t.Contains(".wci/worktree-links.json", StringComparison.Ordinal)) ?? "";
+            Check("MW16a/worker-inplace-missing-config-keeps-worker",
+                !File.Exists(linksConfigPath) &&
+                workerNoCfgBefore.Alive && workerNoCfgBefore.SessionId.Length > 0 &&
+                workerNoCfgAfter.SameRuntime && workerNoCfgAfter.Alive &&
+                workerNoCfgAfter.Local == workerNoCfgBefore.Local &&
+                workerNoCfgAfter.SessionId == workerNoCfgBefore.SessionId &&
+                workerNoCfgAfter.Rows == workerNoCfgBefore.Rows &&
+                workerNoCfgAfter.Title == workerNoCfgBefore.Title &&
+                workerNoCfgAfter.Active == workerNoCfgBefore.Local &&
+                workerNoCfgAfter.Sessions == workerNoCfgBefore.Sessions &&
+                workerNoCfgAfter.Tabs == workerNoCfgBefore.Tabs &&
+                workerNoCfgAfter.TabIds == workerNoCfgBefore.TabIds &&
+                workerNoCfgAfter.SlotNames == workerNoCfgBefore.SlotNames &&
+                workerNoCfgAfter.Slot == workerNoCfgBefore.Slot &&
+                workerNoCfgToast.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                workerNoCfgToast.Contains(linksConfigPath, StringComparison.OrdinalIgnoreCase) &&
+                workerNoCfgToast.Contains("directories", StringComparison.Ordinal) &&
+                workerNoCfgLog.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                workerNoCfgLog.Contains("directories", StringComparison.Ordinal),
+                $"before=(local='{workerNoCfgBefore.Local}',id='{workerNoCfgBefore.SessionId}',alive={workerNoCfgBefore.Alive},rows={workerNoCfgBefore.Rows},title='{workerNoCfgBefore.Title}',active='{workerNoCfgBefore.Active}',sessions={workerNoCfgBefore.Sessions},tabs={workerNoCfgBefore.Tabs},slot='{workerNoCfgBefore.Slot}') " +
+                $"after=(local='{workerNoCfgAfter.Local}',id='{workerNoCfgAfter.SessionId}',alive={workerNoCfgAfter.Alive},rows={workerNoCfgAfter.Rows},title='{workerNoCfgAfter.Title}',active='{workerNoCfgAfter.Active}',sameRuntime={workerNoCfgAfter.SameRuntime},sessions={workerNoCfgAfter.Sessions},tabs={workerNoCfgAfter.Tabs},slot='{workerNoCfgAfter.Slot}') " +
+                $"toast='{Shorten(workerNoCfgToast, 180)}' log='{Shorten(workerNoCfgLog, 180)}'");
+            Save();
+
+            // ── MW16b：Worker devN 原地替换（配置有效）：仍在同一 devN 槽位 / 目录，按最新配置刷新槽位链接，仍是 Worker 注入 ──
+            var linkedRefreshMaster = Path.Combine(probeWs, "linked-refresh");
+            Directory.CreateDirectory(linkedRefreshMaster);
+            File.WriteAllText(Path.Combine(linkedRefreshMaster, "refresh.txt"), "refresh-ok");
+            File.WriteAllText(linksConfigPath,
+                "{\"directories\":[\"shared\",\"linked-refresh\"]}", new UTF8Encoding(false));
+            var dev0LinkedRefresh = Path.Combine(dev0, "linked-refresh");
+            var dev0LinkedRefreshBefore = Directory.Exists(dev0LinkedRefresh) ||
+                                          MwJunctionTarget(dev0LinkedRefresh).Length > 0;
+            var dev0StaleAssets = Path.Combine(dev0, "assets", "cache");
+            var dev0StaleAssetsBefore = Directory.Exists(dev0StaleAssets) ||
+                                        MwJunctionTarget(dev0StaleAssets).Length > 0;
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(workerLocal));
+            SessionRuntime? oldWorkerRuntime = null;
+            var workerBeforeReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                oldWorkerRuntime = state?.Sessions.FirstOrDefault(r => r.LocalId == workerLocal);
+                if (oldWorkerRuntime is not null) oldWorkerRuntime.Title = "旧 Worker 标题";
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = oldWorkerRuntime?.LocalId ?? "",
+                    SessionId = oldWorkerRuntime?.SessionId ?? "",
+                    Alive = oldWorkerRuntime?.Session?.IsAlive == true,
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    SlotCount = cfg.Slots.Count,
+                    DevCount = MasterWorkerStore.CountDevDirectories(probeWs),
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.NewSessionCommand.ExecuteAsync(null));
+            await vm.ProbeWaitReadyAsync(60000);
+            var oldWorkerClosed = await MwWaitAsync(() => oldWorkerRuntime?.Session?.IsAlive == false, 10000);
+            var workerAfterReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == workerLocal);
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = r?.LocalId ?? "",
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                    Rows = r?.Rows.Count ?? -1,
+                    Title = r?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    OldDetached = oldWorkerRuntime is not null && state is not null &&
+                                  !state.Sessions.Contains(oldWorkerRuntime),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotNames = string.Join(",", cfg.Slots.Select(s => s.Name)),
+                    SlotCount = cfg.Slots.Count,
+                    DevCount = MasterWorkerStore.CountDevDirectories(probeWs),
+                };
+            });
+            var newWorkerSlot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var newWorkerInfo = vm.ProbeSessionSlotInfo(probeWs, workerLocal);
+            var newWorkerBadge = vm.ProbeSlotBadgeOf(workerLocal);
+            var rawWorkerReplace = "主从探针：原地替换 Worker 首条消息 [mock-stop:end_turn]";
+            var expectedWorkerReplace = $"你是Worker在项目{displayName}的dev0工作区工作\n\n" + rawWorkerReplace;
+            var workerReplaceSend = await vm.ProbeSendAsync(rawWorkerReplace);
+            var workerReplaceUsers = vm.ProbeRowsOf(probeWs, workerLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var workerReplaceAgent = vm.ProbeSessionAgentText(probeWs, workerLocal);
+            var workerSlotAfterReplaceSend = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            Check("MW16b/worker-inplace-new-session",
+                workerBeforeReplace.Alive && workerBeforeReplace.SessionId.Length > 0 &&
+                workerBeforeReplace.Sessions == workerAfterReplace.Sessions &&
+                workerBeforeReplace.Tabs == workerAfterReplace.Tabs &&
+                workerBeforeReplace.TabIds == workerAfterReplace.TabIds &&
+                workerBeforeReplace.SlotCount == workerAfterReplace.SlotCount &&
+                workerBeforeReplace.SlotNames == workerAfterReplace.SlotNames &&
+                workerBeforeReplace.DevCount == workerAfterReplace.DevCount &&
+                workerAfterReplace.Local == workerBeforeReplace.Local &&
+                workerAfterReplace.Active == workerBeforeReplace.Local &&
+                workerAfterReplace.SessionId.Length > 0 &&
+                workerAfterReplace.SessionId != workerBeforeReplace.SessionId &&
+                workerAfterReplace.Alive && workerAfterReplace.Rows == 0 &&
+                workerAfterReplace.Title == workerAfterReplace.Local &&
+                workerAfterReplace.OldDetached && oldWorkerClosed &&
+                newWorkerSlot is { Role: "worker" } &&
+                newWorkerSlot.SessionLocalId == workerAfterReplace.Local &&
+                newWorkerSlot.SessionAgentId == workerAfterReplace.SessionId &&
+                !newWorkerSlot.FirstPromptInjected &&
+                newWorkerInfo.Contains("role=worker") && newWorkerInfo.Contains("slot=dev0") &&
+                newWorkerInfo.Contains($"exec={dev0}") && newWorkerInfo.Contains($"sessionCwd={dev0}") &&
+                newWorkerBadge == "dev0" &&
+                !dev0LinkedRefreshBefore &&
+                MwSamePath(MwJunctionTarget(dev0LinkedRefresh), linkedRefreshMaster) &&
+                File.Exists(Path.Combine(dev0LinkedRefresh, "refresh.txt")) &&
+                dev0StaleAssetsBefore && !Directory.Exists(dev0StaleAssets) &&
+                workerReplaceSend == SendDispatchResult.Sent &&
+                workerReplaceAgent == expectedWorkerReplace &&
+                workerReplaceUsers.Count == 1 && workerReplaceUsers[0] == expectedWorkerReplace &&
+                workerSlotAfterReplaceSend is { FirstPromptInjected: true },
+                $"before=(local='{workerBeforeReplace.Local}',id='{workerBeforeReplace.SessionId}',sessions={workerBeforeReplace.Sessions},tabs={workerBeforeReplace.Tabs},slots=[{workerBeforeReplace.SlotNames}],dev={workerBeforeReplace.DevCount}) " +
+                $"after=(local='{workerAfterReplace.Local}',id='{workerAfterReplace.SessionId}',alive={workerAfterReplace.Alive},rows={workerAfterReplace.Rows},title='{workerAfterReplace.Title}',active='{workerAfterReplace.Active}',sessions={workerAfterReplace.Sessions},tabs={workerAfterReplace.Tabs},oldDetached={workerAfterReplace.OldDetached},oldClosed={oldWorkerClosed}) " +
+                $"slot=(role={newWorkerSlot?.Role},local='{newWorkerSlot?.SessionLocalId}',agent='{newWorkerSlot?.SessionAgentId}',first={newWorkerSlot?.FirstPromptInjected}) " +
+                $"info='{Shorten(newWorkerInfo, 150)}' badge='{newWorkerBadge}' " +
+                $"links=(newBefore={dev0LinkedRefreshBefore},target='{MwJunctionTarget(dev0LinkedRefresh)}',refreshExists={File.Exists(Path.Combine(dev0LinkedRefresh, "refresh.txt"))},staleBefore={dev0StaleAssetsBefore},staleGone={!Directory.Exists(dev0StaleAssets)}) " +
+                $"send={workerReplaceSend} eq={workerReplaceAgent == expectedWorkerReplace} users={workerReplaceUsers.Count} " +
+                $"last='{Shorten(workerReplaceUsers.LastOrDefault() ?? "", 110)}' firstAfter={workerSlotAfterReplaceSend?.FirstPromptInjected}");
+            Save();
 
             // ── MW13：退出主从模式后新会话回到普通工作区根目录 ──
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -1760,6 +2043,219 @@ public partial class MainWindow
             var railOff = await ProbeMwRailAsync(vm, probeWs, false);
             Check("MW13b/visual-restored", visualOff.Ok && railOff.Ok, visualOff.Detail + " | " + railOff.Detail);
             Save();
+
+            // ── MW16c：普通会话原地替换（无 worktree-links.json 配置也不受影响），仍为工作区根目录普通会话（无槽位 / 无注入） ──
+            if (File.Exists(linksConfigPath)) File.Delete(linksConfigPath);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(normalLocal));
+            var ordinarySeed = "普通探针：原地替换前旧会话消息 [mock-stop:end_turn]";
+            var ordinarySeedSend = await vm.ProbeSendAsync(ordinarySeed);
+            SessionRuntime? oldNormalRuntime = null;
+            var normalBeforeReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                oldNormalRuntime = state?.Sessions.FirstOrDefault(r => r.LocalId == normalLocal);
+                if (oldNormalRuntime is not null) oldNormalRuntime.Title = "旧普通会话标题";
+                var cfg = MasterWorkerStore.Load(probeWs);
+                var slotSig = string.Join("|", cfg.Slots.Select(s =>
+                    $"{s.Name}:{s.Role}:{s.SessionLocalId}:{s.SessionAgentId}:{s.FirstPromptInjected}"));
+                return new
+                {
+                    Local = oldNormalRuntime?.LocalId ?? "",
+                    SessionId = oldNormalRuntime?.SessionId ?? "",
+                    Alive = oldNormalRuntime?.Session?.IsAlive == true,
+                    Rows = oldNormalRuntime?.Rows.Count ?? -1,
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotSig = slotSig,
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.NewSessionCommand.ExecuteAsync(null));
+            await vm.ProbeWaitReadyAsync(60000);
+            var oldNormalClosed = await MwWaitAsync(() => oldNormalRuntime?.Session?.IsAlive == false, 10000);
+            var normalAfterReplace = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == normalLocal);
+                var cfg = MasterWorkerStore.Load(probeWs);
+                var slotSig = string.Join("|", cfg.Slots.Select(s =>
+                    $"{s.Name}:{s.Role}:{s.SessionLocalId}:{s.SessionAgentId}:{s.FirstPromptInjected}"));
+                return new
+                {
+                    Local = r?.LocalId ?? "",
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                    Rows = r?.Rows.Count ?? -1,
+                    Title = r?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    OldDetached = oldNormalRuntime is not null && state is not null &&
+                                  !state.Sessions.Contains(oldNormalRuntime),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    SlotSig = slotSig,
+                };
+            });
+            var normalNewInfo = vm.ProbeSessionSlotInfo(probeWs, normalLocal);
+            var normalNewBadge = vm.ProbeSlotBadgeOf(normalLocal);
+            var rawNormalReplace = "普通探针：原地替换后首条消息 [mock-stop:end_turn]";
+            var normalReplaceSend = await vm.ProbeSendAsync(rawNormalReplace);
+            var normalReplaceUsers = vm.ProbeRowsOf(probeWs, normalLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var normalReplaceAgent = vm.ProbeSessionAgentText(probeWs, normalLocal);
+            Check("MW16c/normal-inplace-new-session",
+                !File.Exists(linksConfigPath) &&
+                ordinarySeedSend == SendDispatchResult.Sent && normalBeforeReplace.Rows > 0 &&
+                normalBeforeReplace.Alive && normalBeforeReplace.SessionId.Length > 0 &&
+                normalBeforeReplace.Sessions == normalAfterReplace.Sessions &&
+                normalBeforeReplace.Tabs == normalAfterReplace.Tabs &&
+                normalBeforeReplace.TabIds == normalAfterReplace.TabIds &&
+                normalBeforeReplace.SlotSig == normalAfterReplace.SlotSig &&
+                normalAfterReplace.Local == normalBeforeReplace.Local &&
+                normalAfterReplace.Active == normalBeforeReplace.Local &&
+                normalAfterReplace.SessionId.Length > 0 &&
+                normalAfterReplace.SessionId != normalBeforeReplace.SessionId &&
+                normalAfterReplace.Alive && normalAfterReplace.Rows == 0 &&
+                normalAfterReplace.Title == normalAfterReplace.Local &&
+                normalAfterReplace.OldDetached && oldNormalClosed &&
+                normalNewInfo.Contains("role= ") && normalNewInfo.Contains("slot= ") &&
+                normalNewInfo.Contains($"exec={probeWs}") && normalNewInfo.Contains($"sessionCwd={probeWs}") &&
+                normalNewBadge.Length == 0 &&
+                normalReplaceSend == SendDispatchResult.Sent &&
+                normalReplaceAgent == rawNormalReplace &&
+                normalReplaceUsers.Count == 1 && normalReplaceUsers[0] == rawNormalReplace,
+                $"seed={ordinarySeedSend}/rows={normalBeforeReplace.Rows} before=(local='{normalBeforeReplace.Local}',id='{normalBeforeReplace.SessionId}',sessions={normalBeforeReplace.Sessions},tabs={normalBeforeReplace.Tabs},slots='{Shorten(normalBeforeReplace.SlotSig, 100)}') " +
+                $"after=(local='{normalAfterReplace.Local}',id='{normalAfterReplace.SessionId}',alive={normalAfterReplace.Alive},rows={normalAfterReplace.Rows},title='{normalAfterReplace.Title}',active='{normalAfterReplace.Active}',sessions={normalAfterReplace.Sessions},tabs={normalAfterReplace.Tabs},oldDetached={normalAfterReplace.OldDetached},oldClosed={oldNormalClosed}) " +
+                $"info='{Shorten(normalNewInfo, 140)}' badge='{normalNewBadge}' slotSame={normalBeforeReplace.SlotSig == normalAfterReplace.SlotSig} " +
+                $"send={normalReplaceSend} eq={normalReplaceAgent == rawNormalReplace} users={normalReplaceUsers.Count} last='{Shorten(normalReplaceUsers.LastOrDefault() ?? "", 100)}'");
+            Save();
+
+            // ── MW16d：双击工作区 / LaunchAgentCommand 仍是新开额外会话（不替换当前会话） ──
+            var extraBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == normalLocal);
+                return new
+                {
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.LaunchAgentCommand.Execute(FindRow(vm)));
+            var extraAdded = await MwWaitAsync(() =>
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count == extraBefore.Sessions + 1 &&
+                vm.ProbeActiveLocalId.Length > 0 && vm.ProbeActiveLocalId != normalLocal, 30000);
+            if (extraAdded) await vm.ProbeWaitReadyAsync(60000);
+            extraLocal = vm.ProbeActiveLocalId;
+            var extraInfo = extraAdded ? vm.ProbeSessionSlotInfo(probeWs, extraLocal) : "<not-added>";
+            var extraAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var oldNormal = state?.Sessions.FirstOrDefault(x => x.LocalId == normalLocal);
+                return new
+                {
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    OldNormalId = oldNormal?.SessionId ?? "",
+                    OldNormalAlive = oldNormal?.Session?.IsAlive == true,
+                };
+            });
+            Check("MW16d/workspace-launch-adds",
+                extraAdded && extraLocal.Length > 0 && extraLocal != normalLocal &&
+                extraAfter.Sessions == extraBefore.Sessions + 1 &&
+                extraAfter.Tabs == extraBefore.Tabs + 1 &&
+                extraAfter.TabIds.Contains(extraLocal, StringComparison.Ordinal) &&
+                extraAfter.TabIds.Contains(normalLocal, StringComparison.Ordinal) &&
+                extraAfter.OldNormalId == extraBefore.SessionId && extraAfter.OldNormalAlive &&
+                extraInfo.Contains("role= ") && extraInfo.Contains("slot= ") &&
+                extraInfo.Contains($"exec={probeWs}") && extraInfo.Contains($"sessionCwd={probeWs}"),
+                $"before=(sessions={extraBefore.Sessions},tabs={extraBefore.Tabs},normalId='{extraBefore.SessionId}',alive={extraBefore.Alive}) " +
+                $"added={extraAdded} extra='{extraLocal}' after=(sessions={extraAfter.Sessions},tabs={extraAfter.Tabs},tabIds=[{extraAfter.TabIds}],normalId='{extraAfter.OldNormalId}',normalAlive={extraAfter.OldNormalAlive}) " +
+                $"info='{Shorten(extraInfo, 140)}'");
+            Save();
+            if (extraAdded && extraLocal.Length > 0)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(extraLocal));
+                await MwWaitAsync(() => vm.ProbeRowCount(extraLocal) < 0 &&
+                    vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == extraLocal) == false, 15000);
+            }
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(normalLocal));
+
+            // ── MW17：原地新会话启动失败（无效 agent 预设）时保留原会话，不出现双会话或丢会话 ──
+            SessionRuntime? failOldRuntime = null;
+            var failBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                failOldRuntime = state?.Sessions.FirstOrDefault(r => r.LocalId == normalLocal);
+                if (failOldRuntime is not null) failOldRuntime.Title = "失败时保留的原会话";
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = failOldRuntime?.LocalId ?? "",
+                    SessionId = failOldRuntime?.SessionId ?? "",
+                    Alive = failOldRuntime?.Session?.IsAlive == true,
+                    Rows = failOldRuntime?.Rows.Count ?? -1,
+                    Title = failOldRuntime?.TrajectoryTitle ?? "",
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    Preset = state?.SelectedAgent,
+                };
+            });
+            var badPreset = new AgentPreset("probe-bad", "Probe Bad Agent",
+                Path.Combine(Path.GetTempPath(), "coax-no-such-agent-" + tag + ".exe"),
+                [], new Dictionary<string, string>(), []);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (vm.ProbeWorkspaceAt(probeWs) is { } state) state.SelectedAgent = badPreset;
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.NewSessionCommand.ExecuteAsync(null));
+            await Task.Delay(300);
+            var failAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var state = vm.ProbeWorkspaceAt(probeWs);
+                var r = state?.Sessions.FirstOrDefault(x => x.LocalId == normalLocal);
+                var cfg = MasterWorkerStore.Load(probeWs);
+                return new
+                {
+                    Local = r?.LocalId ?? "",
+                    SessionId = r?.SessionId ?? "",
+                    Alive = r?.Session?.IsAlive == true,
+                    Rows = r?.Rows.Count ?? -1,
+                    Title = r?.TrajectoryTitle ?? "",
+                    Active = state?.ActiveSession?.LocalId ?? "",
+                    SameRuntime = failOldRuntime is not null && ReferenceEquals(r, failOldRuntime),
+                    Sessions = state?.Sessions.Count ?? -1,
+                    Tabs = vm.SessionTabs.Count,
+                    TabIds = string.Join(",", vm.SessionTabs.Select(t => t.LocalId)),
+                    PresetId = vm.SelectedAgent?.Id ?? "",
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (failBefore.Preset is { } preset && vm.ProbeWorkspaceAt(probeWs) is { } state)
+                    state.SelectedAgent = preset;
+            });
+            var failToast = toastWatch.Snapshot().Any(t => t.Contains("New session failed", StringComparison.Ordinal));
+            var failLog = vm.ProbeLogsContaining("原地新建会话失败", 3);
+            Check("MW17/inplace-new-failure-keeps-original",
+                failBefore.Alive && failBefore.SessionId.Length > 0 && failBefore.Rows > 0 &&
+                failAfter.SameRuntime && failAfter.Alive &&
+                failAfter.Local == failBefore.Local && failAfter.SessionId == failBefore.SessionId &&
+                failAfter.Active == failBefore.Local && failAfter.Rows == failBefore.Rows &&
+                failAfter.Title == failBefore.Title &&
+                failAfter.Sessions == failBefore.Sessions && failAfter.Tabs == failBefore.Tabs &&
+                failAfter.TabIds == failBefore.TabIds &&
+                failAfter.PresetId == (failBefore.Preset?.Id ?? "") &&
+                failToast && failLog.Contains("原地新建会话失败", StringComparison.Ordinal),
+                $"before=(local='{failBefore.Local}',id='{failBefore.SessionId}',alive={failBefore.Alive},rows={failBefore.Rows},title='{failBefore.Title}',sessions={failBefore.Sessions},tabs={failBefore.Tabs},preset='{failBefore.Preset?.Id}') " +
+                $"after=(local='{failAfter.Local}',id='{failAfter.SessionId}',alive={failAfter.Alive},rows={failAfter.Rows},title='{failAfter.Title}',active='{failAfter.Active}',sameRuntime={failAfter.SameRuntime},sessions={failAfter.Sessions},tabs={failAfter.Tabs},preset='{failAfter.PresetId}') " +
+                $"toast={failToast} log='{Shorten(failLog, 140)}'");
+            Save();
         }
         catch (Exception ex)
         {
@@ -1786,7 +2282,7 @@ public partial class MainWindow
             CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-final.master-worker.json");
             CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-final.notifications.jsonl");
-            foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal })
+            foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal, extraLocal })
             {
                 if (string.IsNullOrEmpty(local) || _vm is not { } closing || closing.ProbeRowCount(local) < 0) continue;
                 try

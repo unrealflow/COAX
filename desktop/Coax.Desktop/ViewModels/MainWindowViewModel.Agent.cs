@@ -731,16 +731,18 @@ public partial class MainWindowViewModel
     private async Task<SessionRuntime?> CreateSessionRuntimeAsync(string? loadSessionId, string? title = null,
         string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
         AgentPreset? agentPreset = null, MasterWorkerSlot? explicitSlot = null, bool activate = true,
-        bool workerLinksPrepared = false)
+        bool workerLinksPrepared = false, bool replaceWithNewSession = false)
     {
         // Registering a session mutates bound UI state; marshal background callers to the UI thread first.
         if (!_ui.CheckAccess())
         {
             return await _ui.InvokeAsync(() => CreateSessionRuntimeAsync(loadSessionId, title, autoRunPrompt,
-                replacing, workspace, agentPreset, explicitSlot, activate, workerLinksPrepared)).ConfigureAwait(false);
+                replacing, workspace, agentPreset, explicitSlot, activate, workerLinksPrepared,
+                replaceWithNewSession)).ConfigureAwait(false);
         }
         var targetWorkspace = workspace ?? _state;
         var root = MasterWorkerStore.NormalizeRoot(targetWorkspace.Cwd);
+        var freshReplacement = replaceWithNewSession && replacing is not null && loadSessionId is null;
         var slot = explicitSlot;
         var reservedByUs = false;
         if (slot is null)
@@ -748,16 +750,21 @@ public partial class MainWindowViewModel
             slot = ResolveMasterWorkerSlotForSession(targetWorkspace, loadSessionId, replacing, out reservedByUs);
         }
 
-        // 每次新建 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建。
+        // 每次新建 / 原地替换 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建。
         var isNewWorkerSession = slot is { Role: "worker" } && slot.Name.Length > 0 &&
                                  string.IsNullOrEmpty(loadSessionId) && replacing is null;
-        if (isNewWorkerSession && !workerLinksPrepared)
+        var isFreshWorkerReplacement = freshReplacement && slot is { Role: "worker" } && slot.Name.Length > 0;
+        if ((isNewWorkerSession || isFreshWorkerReplacement) && !workerLinksPrepared)
         {
             var links = WorktreeLinks.EnsureWorkerSlot(root, slot!);
             if (!links.Ok)
             {
-                if (reservedByUs) MasterWorkerStore.ReleaseUnboundSlot(root, slot!.Name);
-                AddLog($"[masterworker] 新建 Worker 会话失败：{links.Message}", "masterworker");
+                // 原地替换失败时原槽位仍属于旧 Worker，不得释放原槽位绑定。
+                if (reservedByUs && !isFreshWorkerReplacement)
+                    MasterWorkerStore.ReleaseUnboundSlot(root, slot!.Name);
+                AddLog(isFreshWorkerReplacement
+                    ? $"[masterworker] 原地新建 Worker 会话失败：{links.Message}"
+                    : $"[masterworker] 新建 Worker 会话失败：{links.Message}", "masterworker");
                 ShowToast(links.Message);
                 return null;
             }
@@ -769,16 +776,28 @@ public partial class MainWindowViewModel
             MasterWorkerStore.EnsureSlotDirectory(root, slot);
             boundDirectory = MasterWorkerStore.AbsoluteDirectory(root, slot);
         }
+        // 原地新对话沿用原槽位；若新会话在绑定之后才失败，按快照回滚槽位绑定，不丢原会话槽位。
+        var oldSlotSnapshot = freshReplacement && slot is not null && slot.Name.Length > 0
+            ? MasterWorkerStore.FindSlotByName(root, slot.Name)
+            : null;
+        var slotBoundByNew = false;
         var runtime = await SessionController.CreateAsync(SessionHost, targetWorkspace, loadSessionId, title, autoRunPrompt,
             replacing, agentPreset, sessionControllers: _sessionControllers,
             boundDirectory: boundDirectory, slotName: slot?.Name, slotRole: slot?.Role,
             activate: activate,
             onSessionIdentitySet: slot is null
                 ? null
-                : r => MasterWorkerStore.BindSlotSession(root, slot.Name, r.LocalId, r.SessionId))
+                : r =>
+                {
+                    MasterWorkerStore.BindSlotSession(root, slot.Name, r.LocalId, r.SessionId);
+                    if (freshReplacement) slotBoundByNew = true;
+                },
+            replaceWithNewSession: replaceWithNewSession)
             .ConfigureAwait(true);
         if (runtime is not null) return runtime;
-        if (slot is not null && reservedByUs)
+        if (freshReplacement && slotBoundByNew && oldSlotSnapshot is not null)
+            MasterWorkerStore.RestoreSlotSnapshot(root, oldSlotSnapshot);
+        if (slot is not null && reservedByUs && !freshReplacement)
             MasterWorkerStore.ReleaseUnboundSlot(root, slot.Name);
         return null;
     }
@@ -837,6 +856,58 @@ public partial class MainWindowViewModel
             AddLog($"会话已恢复（原 agent 配置）：{fresh.TrajectoryTitle}", "agent");
         });
     }
+
+    /// <summary>
+    /// 原地新对话替换成功：旧会话是另一条会话，完整关闭（session/close、释放租约与进程、清理句柄 / 行集合），
+    /// 不把旧队列与续跑计数带进新对话；槽位绑定已由新会话接续，不在这里释放槽位。
+    /// </summary>
+    public async Task RetireReplacedForNewSessionAsync(WorkspaceState workspace, SessionRuntime old,
+        SessionRuntime fresh)
+    {
+        await _ui.InvokeAsync(() =>
+        {
+            old.Queue.Clear();
+            old.AutoContinues = 0;
+            old.Rehydrating = false;
+        });
+        await TeardownSessionRuntimeAsync(old, workspace, "replaceNew", "SESSION_REPLACED").ConfigureAwait(false);
+        Post(() =>
+        {
+            if (!ReferenceEquals(workspace, _state)) return;
+            RefreshQueued();
+            RefreshSessionTabs();
+            AddLog($"已原地新建会话（原会话 {old.SessionId} 已关闭）", "agent");
+        });
+    }
+
+    /// <summary>原地新对话替换失败：原会话按原位恢复，保持原来的会话流 / 队列 / 可用状态。</summary>
+    public Task RestoreReplacedForNewSessionFailedAsync(WorkspaceState workspace, SessionRuntime old,
+        int index, Exception error) =>
+        _ui.InvokeAsync(() =>
+        {
+            old.Rehydrating = false;
+            if (!workspace.Sessions.Contains(old))
+            {
+                workspace.Sessions.Insert(Math.Clamp(index, 0, workspace.Sessions.Count), old);
+            }
+            workspace.ActiveSession = old;
+            if (ReferenceEquals(workspace, _state))
+            {
+                _session = old.Session;
+                _dismissedSpectators.Clear();
+                SelectedSpectatorId = null;
+                ProjectSessionSurface(old);
+                SessionViewChanged?.Invoke(old);
+                RefreshSessionTabs();
+                AddLog($"原地新建会话失败，保留原会话 {old.SessionId}：{error.Message}", "agent");
+                ShowToast("New session failed; kept the current session");
+            }
+            else
+            {
+                RefreshSessionTabsFor(workspace);
+                AgentsChanged?.Invoke();
+            }
+        });
 
     /// <summary>
     /// C-15：恢复成功、旧 runtime 被新连接替换后的收尾：释放进程额度、停 / 释放旧连接、摘行，

@@ -196,18 +196,24 @@ public sealed class SessionController
         SessionRuntime? replacing = null, AgentPreset? agentPreset = null,
         IReadOnlyDictionary<string, string>? extraEnv = null, Coax.Desktop.SessionControllerFactory? sessionControllers = null,
         string? boundDirectory = null, string? slotName = null, string? slotRole = null, bool activate = true,
-        Action<SessionRuntime>? onSessionIdentitySet = null)
+        Action<SessionRuntime>? onSessionIdentitySet = null, bool replaceWithNewSession = false)
     {
-        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd} bound={boundDirectory ?? "-"} slot={slotName ?? "-"}");
+        var freshReplacement = replaceWithNewSession && replacing is not null && loadSessionId is null;
+        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} fresh={(freshReplacement ? 1 : 0)} ws={workspace.Cwd} bound={boundDirectory ?? "-"} slot={slotName ?? "-"}");
         var executionDir = !string.IsNullOrWhiteSpace(boundDirectory)
             ? boundDirectory!
-            : replacing?.ExecutionCwd is { Length: > 0 } inherited
-                ? inherited
-                : workspace.Cwd;
+            : freshReplacement
+                ? workspace.Cwd
+                : replacing?.ExecutionCwd is { Length: > 0 } inherited
+                    ? inherited
+                    : workspace.Cwd;
         // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
         // 后台工作区建会话时不能读页头当前值（那是另一个工作区的选择）。
         // 自动驾驶显式带 preset：与页头选择无关，也不回写页头。
-        var preset = agentPreset ?? replacing?.AgentPreset ?? workspace.SelectedAgent ?? host.CurrentAgentPreset;
+        var preset = agentPreset
+                     ?? (freshReplacement ? null : replacing?.AgentPreset)
+                     ?? workspace.SelectedAgent
+                     ?? host.CurrentAgentPreset;
         // 客户端级硬上限：所有驻留工作区的会话一起算，先回收空闲会话，仍无位置就不起进程。
         // 不在这里 ConfigureAwait(false)：紧接着要改会话列表与活动会话，必须留在 UI 线程。
         if (!await host.EnforceSessionCapAsync(needSlot: true))
@@ -225,9 +231,11 @@ public sealed class SessionController
         }
 
         host.RememberAgentPreset(workspace, preset);
-        // 恢复沿用原启动配置（模型 / 强度 / 参数 / 环境 / 能力位）；只有新建会话才读当前界面。
-        var profile = replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
-                      ?? host.BuildLaunchProfile(workspace, preset);
+        // 恢复沿用原启动配置（模型 / 强度 / 参数 / 环境 / 能力位）；新建会话（含原地替换的新对话）读当前界面。
+        var profile = freshReplacement
+            ? host.BuildLaunchProfile(workspace, preset)
+            : replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
+              ?? host.BuildLaunchProfile(workspace, preset);
         if (extraEnv is { Count: > 0 }) profile = profile.WithExtraEnv(extraEnv);
         if (!string.Equals(profile.Cwd, executionDir, StringComparison.OrdinalIgnoreCase))
             profile = profile.WithCwd(executionDir);
@@ -237,14 +245,14 @@ public sealed class SessionController
             Workspace = workspace,
             Session = new GrokSession(profile),
             AgentName = preset?.DisplayName ?? host.AgentText,
-            Title = title ?? replacing?.Title ?? "",
+            Title = freshReplacement ? title ?? "" : title ?? replacing?.Title ?? "",
             AgentPreset = preset,
             LaunchProfile = profile,
             ProcessLease = lease,
             SlotRole = slotRole ?? replacing?.SlotRole ?? "",
             SlotName = slotName ?? replacing?.SlotName ?? "",
             BoundDirectory = executionDir,
-            SuppressActivation = !activate || replacing?.SuppressActivation == true,
+            SuppressActivation = !activate || (!freshReplacement && replacing?.SuppressActivation == true),
         };
         // 载入路径先登记目标身份；新建会话等 session/new 返回后再落定。
         if (loadSessionId is { Length: > 0 } initialLoad)
@@ -364,14 +372,20 @@ public sealed class SessionController
             }
 
             // 恢复成功才退役旧项：新连接已经可用，排队消息与续跑计数迁到新会话。
+            // 原地新对话替换：旧会话是另一个会话，完整关闭释放进程与句柄，不迁移旧队列。
             if (replacing is not null)
-                await host.RetireReplacedRuntimeAsync(workspace, replacing, runtime).ConfigureAwait(true);
+            {
+                if (freshReplacement)
+                    await host.RetireReplacedForNewSessionAsync(workspace, replacing, runtime).ConfigureAwait(true);
+                else
+                    await host.RetireReplacedRuntimeAsync(workspace, replacing, runtime).ConfigureAwait(true);
+            }
             return runtime;
         }
         catch (Exception ex)
         {
             await CleanupFailedRuntimeAsync(host, workspace, runtime, loadSessionId, replacing, replaceIndex,
-                ex, replayNotice).ConfigureAwait(false);
+                ex, replayNotice, freshReplacement).ConfigureAwait(false);
             return null;
         }
     }
@@ -382,7 +396,7 @@ public sealed class SessionController
     /// </summary>
     private static async Task CleanupFailedRuntimeAsync(ISessionControllerHost host, WorkspaceState workspace,
         SessionRuntime runtime, string? loadSessionId, SessionRuntime? replacing, int replaceIndex,
-        Exception ex, SystemRow? replayNotice)
+        Exception ex, SystemRow? replayNotice, bool freshReplacement = false)
     {
         try { host.UnhookSession(runtime); } catch (Exception) { /* 会话可能尚未挂接 */ }
         // 失败回滚边界（设计 2026-12-18 §8）：只关闭本次 session/new 成功新建的会话；
@@ -400,7 +414,13 @@ public sealed class SessionController
         await host.DetachFailedRuntimeAsync(workspace, runtime).ConfigureAwait(false);
         host.OnSessionStartFailed(workspace, runtime, ex, replayNotice);
         if (replacing is not null)
-            await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
+        {
+            if (freshReplacement)
+                await host.RestoreReplacedForNewSessionFailedAsync(workspace, replacing, replaceIndex, ex)
+                    .ConfigureAwait(false);
+            else
+                await host.RestoreReclaimedRuntimeAsync(workspace, replacing, replaceIndex, ex).ConfigureAwait(false);
+        }
     }
     /// <summary>
     /// 启动失败回滚：仅当本次 session/new 已返回 sessionId 时向 leader 发 session/close，

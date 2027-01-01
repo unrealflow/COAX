@@ -217,6 +217,13 @@ public interface ISessionLifecycleHost
     /// <summary>恢复成功：旧进程收尾、排队消息与续跑计数迁入新会话。</summary>
     Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh);
 
+    /// <summary>原地新对话替换成功：旧会话是另一条会话，完整关闭进程 / 句柄，不迁移旧队列与续跑计数。</summary>
+    Task RetireReplacedForNewSessionAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh);
+
+    /// <summary>原地新对话替换失败：原会话按原位恢复且保持可用状态，不标记为恢复失败。</summary>
+    Task RestoreReplacedForNewSessionFailedAsync(WorkspaceState workspace, SessionRuntime old, int index,
+        Exception error);
+
     /// <summary>刷新计费信息。</summary>
     Task RefreshBillingAsync(GrokSession session);
 

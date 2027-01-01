@@ -302,9 +302,8 @@ public partial class MainWindowViewModel
         switch (name)
         {
             case "New session":
-                // Super 表面按当前上下文开 Super 对话；工作区表面保持原「重启当前会话」语义。
-                if (_superSurfaceActive) _ = StartAgentConversationAsync();
-                else _ = RestartAsync(null);
+                // 与页头 New session / Ctrl+N 同一入口：Super 表面开新对话，工作区表面原地替换当前会话。
+                _ = NewSessionInContextAsync();
                 break;
             case "Restart agent": _ = RestartAsync(null); break;
             case "Session history": ToggleHistory(); break;

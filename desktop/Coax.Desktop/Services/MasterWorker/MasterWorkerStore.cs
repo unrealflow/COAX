@@ -530,6 +530,25 @@ public static class MasterWorkerStore
         }
     }
 
+    /// <summary>按快照回滚槽位绑定（原地新对话创建在绑定之后失败时恢复原会话的槽位状态）。</summary>
+    public static void RestoreSlotSnapshot(string workspace, MasterWorkerSlot snapshot)
+    {
+        lock (GateFor(workspace))
+        {
+            var config = LoadCore(workspace);
+            var slot = config.Slots.FirstOrDefault(s => string.Equals(s.Name, snapshot.Name, StringComparison.Ordinal));
+            if (slot is null) return;
+            slot.SessionLocalId = snapshot.SessionLocalId;
+            slot.SessionAgentId = snapshot.SessionAgentId;
+            slot.FirstPromptInjected = snapshot.FirstPromptInjected;
+            slot.State = snapshot.State;
+            slot.LastError = snapshot.LastError;
+            slot.LastSummary = snapshot.LastSummary;
+            slot.UpdatedAt = snapshot.UpdatedAt;
+            SaveCore(workspace, config);
+        }
+    }
+
     /// <summary>保留了槽位但会话创建失败：释放起始占用（保留 master 槽条目）。</summary>
     public static void ReleaseUnboundSlot(string workspace, string slotName)
     {

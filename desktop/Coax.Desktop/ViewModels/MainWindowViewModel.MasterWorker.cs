@@ -611,6 +611,8 @@ public partial class MainWindowViewModel
     {
         if (runtime.SlotRole != "worker" || runtime.Workspace is null) return;
         var state = runtime.Workspace;
+        // 已被原地替换 / 关闭的旧会话迟到收尾：不写槽位状态，也不给新会话补通知。
+        if (!state.Sessions.Contains(runtime)) return;
         var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
         if (MasterWorkerStore.IsProbeProtected(root) || !MasterWorkerStore.IsEnabled(root)) return;
         if (_deletingWorkers.Contains(WorkerKey(root, runtime.SlotName))) return;
@@ -666,6 +668,12 @@ public partial class MainWindowViewModel
                 if (MasterWorkerStore.IsProbeProtected(root) || !MasterWorkerStore.IsEnabled(root)) return;
                 if (_deletingWorkers.Contains(WorkerKey(root, slotName))) return;
                 if (MasterWorkerStore.FindSlotByName(root, slotName) is not { Role: "worker" }) return;
+                // 槽位已被原地替换的新会话接续：旧会话的迟到收尾不得覆盖新绑定。
+                if (!state.Sessions.Any(r => r.SlotRole == "worker" &&
+                        string.Equals(r.SlotName, slotName, StringComparison.Ordinal) &&
+                        string.Equals(r.SessionId, sessionId, StringComparison.Ordinal) &&
+                        r.Session?.IsAlive == true))
+                    return;
                 MasterWorkerStore.UpdateSlotState(root, slotName,
                     status == "failed" ? "error" : "listening", error, shortSummary, updateSummary: true);
                 var notice = MasterWorkerCoordinator.For(root).Enqueue(new WorkerNotice

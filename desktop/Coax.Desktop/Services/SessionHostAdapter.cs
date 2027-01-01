@@ -91,6 +91,10 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh) => _vm.RetireReplacedRuntimeAsync(workspace, old, fresh);
 
+    public Task RetireReplacedForNewSessionAsync(WorkspaceState workspace, SessionRuntime old, SessionRuntime fresh) => _vm.RetireReplacedForNewSessionAsync(workspace, old, fresh);
+
+    public Task RestoreReplacedForNewSessionFailedAsync(WorkspaceState workspace, SessionRuntime old, int index, Exception error) => _vm.RestoreReplacedForNewSessionFailedAsync(workspace, old, index, error);
+
     public Task RefreshBillingAsync(GrokSession session) => _vm.RefreshBillingAsync(session);
 
     public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => _vm.RefreshHistoryIfOpenAsync(workspace);

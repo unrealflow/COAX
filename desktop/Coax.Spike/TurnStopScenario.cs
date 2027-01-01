@@ -349,6 +349,10 @@ public static class TurnStopScenario
             SystemRow? replayNotice) { }
         public Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old,
             SessionRuntime fresh) => Task.CompletedTask;
+        public Task RetireReplacedForNewSessionAsync(WorkspaceState workspace, SessionRuntime old,
+            SessionRuntime fresh) => Task.CompletedTask;
+        public Task RestoreReplacedForNewSessionFailedAsync(WorkspaceState workspace, SessionRuntime old, int index,
+            Exception error) => Task.CompletedTask;
         public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => Task.CompletedTask;
         public void InsertAttachedPathIfRequested() { }
         public void PostAgentLog(string message) { }
@@ -438,6 +442,10 @@ public static class TurnStopScenario
             SystemRow? replayNotice) => throw Unsupported();
         public Task RetireReplacedRuntimeAsync(WorkspaceState workspace, SessionRuntime old,
             SessionRuntime fresh) => throw Unsupported();
+        public Task RetireReplacedForNewSessionAsync(WorkspaceState workspace, SessionRuntime old,
+            SessionRuntime fresh) => throw Unsupported();
+        public Task RestoreReplacedForNewSessionFailedAsync(WorkspaceState workspace, SessionRuntime old, int index,
+            Exception error) => throw Unsupported();
         public Task RefreshHistoryIfOpenAsync(WorkspaceState workspace) => throw Unsupported();
         public void InsertAttachedPathIfRequested() => throw Unsupported();
         public void PostAgentLog(string message) => throw Unsupported();
