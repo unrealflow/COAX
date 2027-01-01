@@ -689,9 +689,9 @@ public sealed class McpBridge : IAsyncDisposable
                 ("message", "string", "发送的文本", true),
                 ("wait", "boolean", "true = 等这一轮结束并返回摘要（默认 false）", false),
                 ("timeoutMs", "number", "wait 超时毫秒", false))),
-            ("worker_wait", "等待下一条 Worker 完成通知（长轮询）。", Schema(
-                ("worker", "string", "只等指定 Worker（可选；缺省任一）", false),
-                ("timeoutMs", "number", "超时毫秒（默认 60000）", false))),
+            ("worker_wait", "取一条尚未读取的 Worker 完成通知。默认立即返回（masterWorker.workerWaitImmediate=true）：有未读通知立即取到并消费一次，没有则返回 {ok:false,timeout:true,immediate:true}，不阻塞等待；Worker 完成通知始终由宿主自动注入 Master，无需调用本工具空等。关闭该设置后恢复长轮询。", Schema(
+                ("worker", "string", "只取指定 Worker（可选；缺省任一）", false),
+                ("timeoutMs", "number", "长轮询超时毫秒（仅关闭立即返回时生效，默认 60000）", false))),
             ("worker_cancel", "取消指定 Worker 正在执行的回合。", Schema(
                 ("worker", "string", "Worker 名（dev0）或会话 id", true),
                 ("force", "boolean", "强制取消（默认 false）", false))),

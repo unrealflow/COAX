@@ -633,6 +633,29 @@ public partial class MainWindowViewModel
             "setting", saved ? $"ui.motion={MotionEnabled}" : _agentsConfig.SaveFailureText);
     }
 
+    /// <summary>worker_wait 立即返回（默认开启），持久化到 agents.json 的 masterWorker.workerWaitImmediate。</summary>
+    [ObservableProperty]
+    private bool _workerWaitImmediate = true;
+
+    public string WorkerWaitImmediateText => SettingsText.WorkerWaitImmediate(WorkerWaitImmediate);
+
+    partial void OnWorkerWaitImmediateChanged(bool value) =>
+        OnPropertyChanged(nameof(WorkerWaitImmediateText));
+
+    [RelayCommand]
+    private void ToggleWorkerWaitImmediate()
+    {
+        WorkerWaitImmediate = !WorkerWaitImmediate;
+        _agentsConfig.Set(JsonValue.Create(WorkerWaitImmediate), "masterWorker", "workerWaitImmediate");
+        var saved = _agentsConfig.Save();
+        if (!saved)
+            AddLog($"worker_wait 立即返回设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        AddAction(saved
+                ? $"Instant worker_wait: {(WorkerWaitImmediate ? "On" : "Off")} (written to agents.json)"
+                : "Instant worker_wait setting not saved",
+            "setting", saved ? $"masterWorker.workerWaitImmediate={WorkerWaitImmediate}" : _agentsConfig.SaveFailureText);
+    }
+
     public string AutoContinueText =>
         SettingsText.AutoContinue(AutoContinueEnabled, _autoContinueConfig.GetInt("maxConsecutive"));
 

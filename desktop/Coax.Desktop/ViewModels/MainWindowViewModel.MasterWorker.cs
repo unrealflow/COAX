@@ -557,7 +557,16 @@ public partial class MainWindowViewModel
             if (slot is null) return MasterWorkerError("WORKER_NOT_FOUND", "没有这个 Worker：" + workerRef);
             match = n => string.Equals(n.Worker, slot.Name, StringComparison.Ordinal);
         }
-        var notice = await MasterWorkerCoordinator.For(root).WaitAsync(match, timeoutMs, ct).ConfigureAwait(false);
+        var coordinator = MasterWorkerCoordinator.For(root);
+        if (WorkerWaitImmediate)
+        {
+            // 默认立即返回：不等待、不轮询；已有未读通知立即取一条（消费一次），否则直接说明未阻塞。
+            // 宿主注入始终走 pending/ack，与本游标及本开关互不影响。
+            var ready = await coordinator.WaitAsync(match, 0, ct).ConfigureAwait(false);
+            if (ready is not null) return ready.ToJson();
+            return new JsonObject { ["ok"] = false, ["timeout"] = true, ["immediate"] = true };
+        }
+        var notice = await coordinator.WaitAsync(match, timeoutMs, ct).ConfigureAwait(false);
         if (notice is null) return new JsonObject { ["ok"] = false, ["timeout"] = true };
         return notice.ToJson();
     }

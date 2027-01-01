@@ -17,6 +17,7 @@ public sealed partial class SettingsFilterState : ObservableObject
     [ObservableProperty] private bool _agentAutoApproveVisible;
     [ObservableProperty] private bool _writeGuardVisible;
     [ObservableProperty] private bool _motionVisible;
+    [ObservableProperty] private bool _workerWaitImmediateVisible;
     [ObservableProperty] private bool _autoContinueVisible;
     [ObservableProperty] private bool _primaryCreateLockVisible;
     [ObservableProperty] private bool _terminalSnapshotVisible;
@@ -91,6 +92,7 @@ public sealed partial class SettingsFilterState : ObservableObject
         var agentAutoApproveVisible = M(run, "Coordinator auto-approve", "Coordinator approvals", "Agent auto-approve", "Agent approvals", "Agent 审批", "Super 审批", "自动同意", "agent.autoApprove", "Auto-approve all requests");
         var writeGuardVisible = M(run, "Write guard", "写守卫", "拒绝过期写入", "Reject stale writes", "writeGuard", "stale-write");
         var motionVisible = M(run, "UI motion", "界面动效", "动效", "动画", "Motion", "Animations", "MotionPolicy");
+        var workerWaitImmediateVisible = M(run, "Instant worker_wait", "worker_wait", "即时返回", "立即返回", "workerWaitImmediate", "masterWorker.workerWaitImmediate");
         var autoContinueVisible = M(run, "Auto-continue", "自动继续", "auto-continue", "maxConsecutive");
         var primaryCreateLockVisible = M(run, "Prevent the main session from creating parallel sessions", "禁止主会话新建并行会话", "主会话新建", "禁止主会话", "primary 创建锁", "Primary session creation", "workers.primaryCreateLock");
         var terminalSnapshotVisible = M(run, "Agent reads terminal", "agent 读终端", "读取当前终端", "Read current terminal", "terminal.snapshot", "terminal_snapshot");
@@ -99,7 +101,8 @@ public sealed partial class SettingsFilterState : ObservableObject
         var shellIntegrationVisible = M(run, "Terminal command history", "终端命令历史", "命令历史", "Command history", "terminal.history", "OSC 133");
         var agentConfigVisible = M(run, "Agent config", "Agent 配置", "自定义 agent", "agents.json", "Custom agent", "Edit");
         var runDocsVisible = M(run, "Docs", "说明", "restarts the session", "Computer use", "Read current terminal", "Terminal command history");
-        var runSectionVisible = approvalVisible || agentAutoApproveVisible || writeGuardVisible || motionVisible || autoContinueVisible
+        var runSectionVisible = approvalVisible || agentAutoApproveVisible || writeGuardVisible || motionVisible
+                                || workerWaitImmediateVisible || autoContinueVisible
                                 || primaryCreateLockVisible || terminalSnapshotVisible || computerUseVisible
                                 || computerUseConsentVisible || shellIntegrationVisible || agentConfigVisible
                                 || runDocsVisible;
@@ -161,6 +164,7 @@ public sealed partial class SettingsFilterState : ObservableObject
         if (AgentAutoApproveVisible != agentAutoApproveVisible) AgentAutoApproveVisible = agentAutoApproveVisible;
         if (WriteGuardVisible != writeGuardVisible) WriteGuardVisible = writeGuardVisible;
         if (MotionVisible != motionVisible) MotionVisible = motionVisible;
+        if (WorkerWaitImmediateVisible != workerWaitImmediateVisible) WorkerWaitImmediateVisible = workerWaitImmediateVisible;
         if (AutoContinueVisible != autoContinueVisible) AutoContinueVisible = autoContinueVisible;
         if (PrimaryCreateLockVisible != primaryCreateLockVisible) PrimaryCreateLockVisible = primaryCreateLockVisible;
         if (TerminalSnapshotVisible != terminalSnapshotVisible) TerminalSnapshotVisible = terminalSnapshotVisible;

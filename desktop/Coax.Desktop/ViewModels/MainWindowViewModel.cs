@@ -689,6 +689,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         ShowThinking = _agentsConfig.GetBool("ui", "showThinking") ?? true;
         // 界面动效：COAX 自有开关，默认开启，不跟随系统；读回 ui.motion（缺省开）。
         MotionEnabled = _agentsConfig.GetBool("ui", "motion") ?? true;
+        // worker_wait 立即返回开关（默认开启）：完成通知由宿主自动注入 Master，不靠 Master 空等。
+        WorkerWaitImmediate = _agentsConfig.GetBool("masterWorker", "workerWaitImmediate") ?? true;
         // Super agent 审批自动同意（默认开：不再逐条弹审批卡；可在设置页关闭回到逐条询问）。
         AgentAutoApprove = _agentsConfig.GetBool("agent", "autoApprove") ?? true;
 

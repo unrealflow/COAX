@@ -147,6 +147,7 @@ public partial class MainWindow
         }
 
         var original = vm.Cwd;
+        var originalWorkerWaitImmediate = vm.WorkerWaitImmediate;
         var tag = Guid.NewGuid().ToString("N")[..8];
         var probeWs = Path.Combine(Path.GetTempPath(), "coax-mw-" + tag);
         var worktrees = Path.Combine(probeWs, ".wci", "worktrees");
@@ -666,41 +667,105 @@ public partial class MainWindow
                 var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
                 return count >= 2 && status.EndsWith("|False|False", StringComparison.Ordinal);
             }, 60000);
+            var waitImmediateDefault = vm.WorkerWaitImmediate;
+            var wait1Start = Environment.TickCount64;
             var wait1 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
             {
                 ["worker"] = "dev0", ["timeoutMs"] = 3000,
             });
+            var wait1Ms = Environment.TickCount64 - wait1Start;
+            var wait2Start = Environment.TickCount64;
             var wait2 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
             {
                 ["worker"] = "dev0", ["timeoutMs"] = 3000,
             });
+            var wait2Ms = Environment.TickCount64 - wait2Start;
+            var wait3Start = Environment.TickCount64;
             var wait3 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
             {
                 ["worker"] = "dev0", ["timeoutMs"] = 400,
             });
+            var wait3Ms = Environment.TickCount64 - wait3Start;
             var seq1 = wait1.Structured["seq"] is JsonValue sv1 && sv1.TryGetValue<long>(out var s1v) ? s1v : -1;
             var seq2 = wait2.Structured["seq"] is JsonValue sv2 && sv2.TryGetValue<long>(out var s2v) ? s2v : -1;
             var cursorExists = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "wait.cursor"));
             Check("MW7/worker-second-wait",
+                waitImmediateDefault &&
                 send2.IsError == false && send2.Structured["ok"]?.GetValue<bool>() == true &&
                 send2.Structured["timedOut"]?.GetValue<bool>() == false &&
                 workerUserRows2.Count == 2 && workerUserRows2[1] == rawWorker2 &&
                 vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2 &&
-                wait1.Structured["ok"]?.GetValue<bool>() == true &&
+                wait1Ms < 500 && wait1.Structured["ok"]?.GetValue<bool>() == true &&
                 wait1.Structured["worker"]?.GetValue<string>() == "dev0" &&
                 wait1.Structured["status"]?.GetValue<string>() == "completed" &&
-                wait2.Structured["ok"]?.GetValue<bool>() == true &&
+                wait2Ms < 500 && wait2.Structured["ok"]?.GetValue<bool>() == true &&
                 wait2.Structured["status"]?.GetValue<string>() == "completed" &&
                 seq2 > seq1 && seq1 > 0 &&
+                wait3Ms < 500 &&
+                wait3.Structured["ok"]?.GetValue<bool>() == false &&
                 wait3.Structured["timeout"]?.GetValue<bool>() == true &&
+                wait3.Structured["immediate"]?.GetValue<bool>() == true &&
                 cursorExists,
                 $"sendOk={send2.Structured["ok"]} timedOut={send2.Structured["timedOut"]} " +
                 $"workerUsers={workerUserRows2.Count} secondEq={(workerUserRows2.Count > 1 && workerUserRows2[1] == rawWorker2)} " +
                 $"agentEq={vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2} " +
                 $"actualW2='{Shorten(workerUserRows2.LastOrDefault() ?? "", 100)}' " +
-                $"wait1Ok={wait1.Structured["ok"]} wait1Worker={wait1.Structured["worker"]} wait1Status={wait1.Structured["status"]} " +
-                $"wait2Ok={wait2.Structured["ok"]} wait2Status={wait2.Structured["status"]} " +
-                $"seq1={seq1} seq2={seq2} wait3='{Shorten(wait3.Structured.ToJsonString(), 80)}' cursor={cursorExists}");
+                $"wait1={(wait1Ms, wait1.Structured["ok"], wait1.Structured["worker"], wait1.Structured["status"])} " +
+                $"wait2={(wait2Ms, wait2.Structured["ok"], wait2.Structured["status"])} " +
+                $"seq1={seq1} seq2={seq2} wait3Ms={wait3Ms} wait3='{Shorten(wait3.Structured.ToJsonString(), 80)}' " +
+                $"cursor={cursorExists} defaultImmediate={waitImmediateDefault}");
+            Save();
+
+            // ── MW7c：立即返回开关默认开启；OFF 恢复长轮询并写盘，再切回 ON ──
+            var agentsConfigPath = Coax.AgentProtocol.SharedConfig.Agents.FilePath;
+            bool? ReadWorkerWaitImmediateSetting()
+            {
+                try
+                {
+                    return JsonNode.Parse(File.ReadAllText(agentsConfigPath))?["masterWorker"]?["workerWaitImmediate"]
+                        ?.GetValue<bool>();
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+            async Task SetWorkerWaitImmediateAsync(bool enabled)
+            {
+                if (vm.WorkerWaitImmediate != enabled)
+                    await Dispatcher.UIThread.InvokeAsync(() => vm.ToggleWorkerWaitImmediateCommand.Execute(null));
+                await Task.Delay(160);
+            }
+            await SetWorkerWaitImmediateAsync(false);
+            var offState = vm.WorkerWaitImmediate;
+            var offWritten = ReadWorkerWaitImmediateSetting();
+            var pollStart = Environment.TickCount64;
+            var poll = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 300,
+            });
+            var pollMs = Environment.TickCount64 - pollStart;
+            await SetWorkerWaitImmediateAsync(true);
+            var onState = vm.WorkerWaitImmediate;
+            var onWritten = ReadWorkerWaitImmediateSetting();
+            var fastStart = Environment.TickCount64;
+            var fast = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 3000,
+            });
+            var fastMs = Environment.TickCount64 - fastStart;
+            Check("MW7c/worker-wait-switch",
+                waitImmediateDefault && !offState && offWritten == false &&
+                pollMs >= 250 && poll.Structured["ok"]?.GetValue<bool>() == false &&
+                poll.Structured["timeout"]?.GetValue<bool>() == true &&
+                poll.Structured["immediate"] is null &&
+                onState && onWritten == true &&
+                fastMs < 500 && fast.Structured["ok"]?.GetValue<bool>() == false &&
+                fast.Structured["timeout"]?.GetValue<bool>() == true &&
+                fast.Structured["immediate"]?.GetValue<bool>() == true,
+                $"default={waitImmediateDefault} off={(offState, offWritten)} pollMs={pollMs} " +
+                $"poll='{Shorten(poll.Structured.ToJsonString(), 90)}' on={(onState, onWritten)} fastMs={fastMs} " +
+                $"fast='{Shorten(fast.Structured.ToJsonString(), 90)}'");
             Save();
 
             // ── MW7b：Worker 忙碌时第二条消息入队；wait=true 等队列里的这条真正完成 ──
@@ -1206,6 +1271,15 @@ public partial class MainWindow
             toastWatch?.Dispose();
             if (feishu is not null) feishu.Dispose();
             try { FeishuChannelStore.Delete("probe-mw"); } catch (Exception) { /* 隔离 home */ }
+            try
+            {
+                if (_vm is { } restoreVm && restoreVm.WorkerWaitImmediate != originalWorkerWaitImmediate)
+                    await Dispatcher.UIThread.InvokeAsync(() => restoreVm.ToggleWorkerWaitImmediateCommand.Execute(null));
+            }
+            catch (Exception)
+            {
+                // 恢复开关失败不影响清理。
+            }
 
             CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-final.master-worker.json");
             CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),

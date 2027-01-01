@@ -3093,6 +3093,20 @@
                             ToolTip.Tip="COAX's own motion switch (default on, independent of the system setting); saved to agents.json" />
                 </Grid>
                 <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
+                      IsVisible="{Binding SettingsVisibility.WorkerWaitImmediateVisible}">
+                  <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
+                             Text="Instant worker_wait" TextWrapping="Wrap" />
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Classes="settingValue" Text="{Binding WorkerWaitImmediateText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="toolKind" Text="Returns immediately; completions are injected automatically (masterWorker.workerWaitImmediate · agents.json)" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <CheckBox Grid.Column="2" Classes="popCheck" Content="On"
+                            IsChecked="{Binding WorkerWaitImmediate, Mode=OneWay}"
+                            Command="{Binding ToggleWorkerWaitImmediateCommand}"
+                            ToolTip.Tip="worker_wait returns immediately instead of long-polling (default on); Worker completion notices are still injected into Master automatically. Off restores the long poll. Saved to agents.json" />
+                </Grid>
+                <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
                       IsVisible="{Binding SettingsVisibility.AutoContinueVisible}">
                   <TextBlock Grid.Column="0" Classes="fieldDesc" VerticalAlignment="Center"
                              Text="Auto-continue" TextWrapping="Wrap" />

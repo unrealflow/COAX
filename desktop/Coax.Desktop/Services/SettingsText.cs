@@ -12,6 +12,9 @@ public static class SettingsText
 
     public static string Motion(bool enabled) => enabled ? "On" : "Off";
 
+    public static string WorkerWaitImmediate(bool enabled) =>
+        enabled ? "On (returns immediately)" : "Off (long-poll up to timeout)";
+
     public static string AutoContinue(bool enabled, int? maxConsecutive) =>
         !enabled ? "Off" : maxConsecutive is { } max ? $"On (max {max} in a row)" : "On";
 
