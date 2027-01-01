@@ -99,8 +99,9 @@ public partial class MainWindowViewModel
         if (runtime.Controller is not { } controller) return SendDispatchResult.Rejected;
         // 主从工作区：首次用户消息（及 Master 的 dev* 数量变化后的首条用户消息）前置身份提示；
         // 注入后的完整文本就是实际发往 agent 的文本，OnSendBegin 原样显示（不隐蔽）。
-        // 宿主注入通知（revisionEligible=false）不触发身份注入。
-        if (revisionEligible)
+        // 宿主注入通知（revisionEligible=false）与 "/" 开头的斜杠命令（去前导空白后）不触发身份注入，
+        // 也不消耗首次注入状态 / 改写 Master 的数量变化基线。
+        if (revisionEligible && !IsSlashCommandText(text))
             text = ApplyMasterWorkerInjection(runtime, text);
 #if COAX_PROBE
         runtime.ProbeLastAgentText = text;

@@ -350,14 +350,38 @@ switch ($Command) {
         # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-agent-<8位hex> 等）补一次。
         if ($Scenario -in @('todo-bound', 'mainpanel', 'todo-aggregate', 'todo', 'master-worker')) {
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
-            foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
-                         Where-Object { $_.Name -match '^coax-(?:agent|mainpanel|todoagg2?|tododel|mw)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
-                # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
-                $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
-                if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-                Write-Output ("CLEANUP probe-workspace {0}" -f $probeFull)
-                try { Remove-Item -LiteralPath $probeFull -Recurse -Force -ErrorAction Stop }
-                catch { Write-Output ("CLEANUP-FAILED {0} :: {1}" -f $probeFull, $_.Exception.Message) }
+            # master-worker 只清理本轮报告记录的工作区：其他工作树可能同时在跑同名场景，
+            # 按前缀全局删除会误删仍在使用的 coax-mwp-*（旧版 coax-mw-*）临时工作区。
+            if ($Scenario -eq 'master-worker') {
+                $reportPath = Join-Path $Dir '91-master-worker.probe.txt'
+                $own = @()
+                if (Test-Path -LiteralPath $reportPath) {
+                    $startLine = Get-Content -LiteralPath $reportPath -TotalCount 8 -ErrorAction SilentlyContinue |
+                        Where-Object { $_ -match 'probeWorkspace=' } | Select-Object -First 1
+                    if ($startLine -and $startLine -match 'probeWorkspace=(\S+)') {
+                        $own += $Matches[1]
+                    }
+                }
+                foreach ($candidate in $own) {
+                    $probeFull = [IO.Path]::GetFullPath($candidate).TrimEnd('\')
+                    if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    if ($probeFull -notmatch '\\coax-mwp-[0-9a-f]{8}$') { continue }
+                    if (-not (Test-Path -LiteralPath $probeFull)) { continue }
+                    Write-Output ("CLEANUP probe-workspace {0}" -f $probeFull)
+                    try { Remove-Item -LiteralPath $probeFull -Recurse -Force -ErrorAction Stop }
+                    catch { Write-Output ("CLEANUP-FAILED {0} :: {1}" -f $probeFull, $_.Exception.Message) }
+                }
+            }
+            else {
+                foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
+                             Where-Object { $_.Name -match '^coax-(?:agent|mainpanel|todoagg2?|tododel)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
+                    # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
+                    $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
+                    if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    Write-Output ("CLEANUP probe-workspace {0}" -f $probeFull)
+                    try { Remove-Item -LiteralPath $probeFull -Recurse -Force -ErrorAction Stop }
+                    catch { Write-Output ("CLEANUP-FAILED {0} :: {1}" -f $probeFull, $_.Exception.Message) }
+                }
             }
         }
         Write-Output ("PROBE-WALL {0:N1}s scenario={1} fast={2} dir={3} exit={4}" -f

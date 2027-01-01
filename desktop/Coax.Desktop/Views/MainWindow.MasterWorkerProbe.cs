@@ -150,7 +150,9 @@ public partial class MainWindow
         var original = vm.Cwd;
         var originalWorkerWaitImmediate = vm.WorkerWaitImmediate;
         var tag = Guid.NewGuid().ToString("N")[..8];
-        var probeWs = Path.Combine(Path.GetTempPath(), "coax-mw-" + tag);
+        // 前缀避开旧版 probe.ps1 的全局清理规则（^coax-mw-<8hex>$）：多个工作树并行跑探针时
+        // 旧脚本退出会顺带删掉其他进程仍在使用的 coax-mw-* 临时工作区。
+        var probeWs = Path.Combine(Path.GetTempPath(), "coax-mwp-" + tag);
         var worktrees = Path.Combine(probeWs, ".wci", "worktrees");
         var dev0 = Path.Combine(worktrees, "dev0");
         var dev1 = Path.Combine(worktrees, "dev1");
@@ -700,10 +702,43 @@ public partial class MainWindow
                 $"last3='{Shorten(masterLast3, 80)}' count3={cfgAfterMaster3.MasterContextCount}");
             Save();
 
-            // ── MW6：Worker 发送（wait=true）、首条注入、完成通知（Master / toast / 飞书） ──
+            // ── MW6：Worker 首条消息是斜杠命令时不注入、不消耗首次注入；随后普通消息才注入并完成通知 ──
             feishu = MwFeishuServer.Start();
             FeishuChannelStore.Upsert(new FeishuChannel("probe-mw", Webhook: feishu.Url, Enabled: true));
             toastWatch = ToastWatcher.Start(vm);
+            var rawWorkerSlash = "/compact [mock-stop:end_turn]";
+            var slashWorkerSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = rawWorkerSlash,
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var workerSlashUsers = vm.ProbeRowsOf(probeWs, workerLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var workerSlashAgent = vm.ProbeSessionAgentText(probeWs, workerLocal);
+            var dev0SlotAfterSlash = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var slashWait = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 3000,
+            });
+            Check("MW6/worker-slash-first-no-inject",
+                slashWorkerSend.IsError == false && slashWorkerSend.Structured["ok"]?.GetValue<bool>() == true &&
+                slashWorkerSend.Structured["state"]?.GetValue<string>() == "listening" &&
+                workerSlashUsers.Count == 1 && workerSlashUsers[0] == rawWorkerSlash &&
+                workerSlashAgent == rawWorkerSlash &&
+                dev0SlotAfterSlash is { Role: "worker", FirstPromptInjected: false } &&
+                slashWait.Structured["ok"]?.GetValue<bool>() == true &&
+                slashWait.Structured["status"]?.GetValue<string>() == "completed" &&
+                !workerSlashUsers.Any(t => t.Contains("你是Worker在项目", StringComparison.Ordinal)),
+                $"send='{Shorten(slashWorkerSend.Structured.ToJsonString(), 120)}' " +
+                $"users={workerSlashUsers.Count} userEq={workerSlashUsers.FirstOrDefault() == rawWorkerSlash} " +
+                $"agentEq={workerSlashAgent == rawWorkerSlash} first={dev0SlotAfterSlash?.FirstPromptInjected} " +
+                $"wait='{Shorten(slashWait.Structured.ToJsonString(), 90)}'");
+            Save();
+            var masterNoticeCountBefore6 = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker ", StringComparison.Ordinal));
+
             var rawWorker1 = "Worker 探针：在 dev0 里完成一轮真实输出";
             var expectedWorker1 = $"你是Worker在项目{displayName}的dev0工作区工作\n\n{rawWorker1}";
             var send1 = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
@@ -726,9 +761,11 @@ public partial class MainWindow
             await MwWaitAsync(() =>
             {
                 var rows = vm.ProbeRowsOf(probeWs, masterLocal);
-                var hasNotice = rows.Any(r => r.Kind == "user" && r.Text.StartsWith(notice1Prefix, StringComparison.Ordinal));
+                var noticeCount = rows.Count(r => r.Kind == "user" &&
+                    r.Text.StartsWith("[Worker ", StringComparison.Ordinal));
                 var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
-                return hasNotice && status.EndsWith("|False|False", StringComparison.Ordinal);
+                return noticeCount > masterNoticeCountBefore6 &&
+                       status.EndsWith("|False|False", StringComparison.Ordinal);
             }, 60000);
             var masterNotices1 = vm.ProbeRowsOf(probeWs, masterLocal)
                 .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker ", StringComparison.Ordinal))
@@ -736,14 +773,16 @@ public partial class MainWindow
             var notice1 = masterNotices1.LastOrDefault() ?? "";
             var masterTurnSeq = vm.ProbeUserTurnSeq(probeWs, masterLocal);
             var toastHit1 = toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 completed", StringComparison.Ordinal));
-            var feishuBodies1 = await feishu.WaitForBodiesAsync(1, 6000);
+            var feishuBodies1 = await MwWaitFeishuBodiesAsync(feishu, "completed", 6000);
             var feishuBody1 = feishuBodies1.LastOrDefault() ?? "";
             var jsonl1 = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
                 ? File.ReadAllText(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
                 : "";
             var ackPath = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
             var ack1 = File.Exists(ackPath) ? File.ReadAllText(ackPath).Trim() : "";
-            var mw6UserEq = workerUserRows1.Count == 1 && workerUserRows1[0] == expectedWorker1;
+            var mw6UserEq = workerUserRows1.Count == 2 &&
+                            workerUserRows1[0] == rawWorkerSlash &&
+                            workerUserRows1[1] == expectedWorker1;
             var mw6AgentEq = vm.ProbeSessionAgentText(probeWs, workerLocal) == expectedWorker1;
             var mw6Feishu = feishuBody1.Contains("interactive", StringComparison.Ordinal) &&
                             feishuBody1.Contains("Coax Worker", StringComparison.Ordinal) &&
@@ -775,11 +814,12 @@ public partial class MainWindow
                 toastHit1 && mw6Feishu &&
                 jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) &&
                 jsonl1.Contains("\"status\":\"completed\"", StringComparison.Ordinal) &&
-                ack1 == "1",
+                ack1 == "2",
                 $"sendOk={send1.Structured["ok"]} delivered={send1.Structured["delivered"]} queued={send1.Structured["queued"]} " +
                 $"timedOut={send1.Structured["timedOut"]} state={send1.Structured["state"]} summary='{Shorten(workerSummary, 60)}' " +
                 $"userEq={mw6UserEq} agentEq={mw6AgentEq} expectedW='{Shorten(expectedWorker1, 100)}' " +
-                $"actualW='{Shorten(workerUserRows1.FirstOrDefault() ?? "", 100)}' actualAgent='{Shorten(vm.ProbeSessionAgentText(probeWs, workerLocal), 100)}' " +
+                $"workers='{Shorten(string.Join(" || ", workerUserRows1.Select(t => Shorten(t, 60))), 180)}' " +
+                $"actualAgent='{Shorten(vm.ProbeSessionAgentText(probeWs, workerLocal), 100)}' " +
                 $"assistant={workerAssistant1.Count} slot=({dev0SlotAfter1?.State},first={dev0SlotAfter1?.FirstPromptInjected},summaryEq={dev0SlotAfter1?.LastSummary == workerSummary},err='{dev0SlotAfter1?.LastError}') " +
                 $"entries={dev0EntriesAfter1} notes={mockNotesInDev0} noticeOk={mw6Notice} jsonEvidence={mw6JsonEvidence} notice='{Shorten(notice1, 200)}' turnSeq={masterTurnSeq} " +
                 $"toast={toastHit1} feishu={feishuBodies1.Count} feishuOk={mw6Feishu} feishuTail='{Shorten(feishuBody1.Length > 160 ? feishuBody1[^160..] : feishuBody1, 160)}' " +
@@ -788,6 +828,51 @@ public partial class MainWindow
             CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-completed.notifications.jsonl");
             await EvidenceAsync("completed-notice");
+
+            // ── MW6aa：dev* 数量变化后，Master 的斜杠命令不注入、不触发重注入判断，也不改写基线 ──
+            var slashCountDir = Path.Combine(worktrees, "devslash");
+            Directory.CreateDirectory(slashCountDir);
+            var countWithSlashDir = MasterWorkerStore.CountDevDirectories(probeWs);
+            var rawSlashAfterCount = "  /compact [mock-stop:end_turn]";
+            var dispatchSlashCount = await vm.ProbeSendAsync(rawSlashAfterCount);
+            await MwWaitAsync(() => vm.ProbeSessionStatusOf(probeWs, masterLocal)
+                .EndsWith("|False|False", StringComparison.Ordinal), 10000);
+            var cfgAfterSlashCount = MasterWorkerStore.Load(probeWs);
+            var slashCountAgent = vm.ProbeSessionAgentText(probeWs, masterLocal);
+            var slashCountLastUser = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            var rawReinject = "主从探针：slash 后数量变化正常重注入 [mock-stop:end_turn]";
+            var expectedReinject =
+                $"你作为Master管理.wci/worktrees下共{countWithSlashDir}个工作区\n" +
+                "优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n" +
+                "不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" +
+                rawReinject;
+            var dispatchReinject = await vm.ProbeSendAsync(rawReinject);
+            await MwWaitAsync(() => vm.ProbeSessionStatusOf(probeWs, masterLocal)
+                .EndsWith("|False|False", StringComparison.Ordinal), 10000);
+            var cfgAfterReinject = MasterWorkerStore.Load(probeWs);
+            var reinjectAgent = vm.ProbeSessionAgentText(probeWs, masterLocal);
+            var reinjectLastUser = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            Check("MW6aa/master-slash-keeps-count",
+                countWithSlashDir == 2 &&
+                dispatchSlashCount == SendDispatchResult.Sent &&
+                slashCountAgent == rawSlashAfterCount &&
+                slashCountLastUser == rawSlashAfterCount &&
+                cfgAfterSlashCount.MasterContextCount == 1 &&
+                dispatchReinject == SendDispatchResult.Sent &&
+                reinjectAgent == expectedReinject &&
+                reinjectLastUser == expectedReinject &&
+                cfgAfterReinject.MasterContextCount == countWithSlashDir,
+                $"count={countWithSlashDir} slashDispatch={dispatchSlashCount} " +
+                $"slashAgentEq={slashCountAgent == rawSlashAfterCount} slashUserEq={slashCountLastUser == rawSlashAfterCount} " +
+                $"ctxAfterSlash={cfgAfterSlashCount.MasterContextCount} " +
+                $"reinjectDispatch={dispatchReinject} reinjectAgentEq={reinjectAgent == expectedReinject} " +
+                $"reinjectUserEq={reinjectLastUser == expectedReinject} ctxAfterReinject={cfgAfterReinject.MasterContextCount} " +
+                $"actual='{Shorten(reinjectAgent, 120)}'");
+            Save();
+            try { Directory.Delete(slashCountDir, false); } catch (Exception) { /* 清理失败不影响断言 */ }
+            MasterWorkerStore.UpdateMasterContextCount(probeWs, MasterWorkerStore.CountDevDirectories(probeWs));
 
             // ── MW6b：变更证据采集（git 可用 / 非 git 降级 / 文本与 JSON / 旧通知兼容） ──
             var evRepo = Path.Combine(Path.GetTempPath(), "coax-mw-evidence-" + tag);
@@ -916,7 +1001,7 @@ public partial class MainWindow
                 var rows = vm.ProbeRowsOf(probeWs, masterLocal);
                 var count = rows.Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker ", StringComparison.Ordinal));
                 var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
-                return count >= 2 && status.EndsWith("|False|False", StringComparison.Ordinal);
+                return count >= 3 && status.EndsWith("|False|False", StringComparison.Ordinal);
             }, 60000);
             var waitImmediateDefault = vm.WorkerWaitImmediate;
             var wait1Start = Environment.TickCount64;
@@ -944,7 +1029,8 @@ public partial class MainWindow
                 waitImmediateDefault &&
                 send2.IsError == false && send2.Structured["ok"]?.GetValue<bool>() == true &&
                 send2.Structured["timedOut"]?.GetValue<bool>() == false &&
-                workerUserRows2.Count == 2 && workerUserRows2[1] == rawWorker2 &&
+                workerUserRows2.Count == 3 && workerUserRows2[1] == expectedWorker1 &&
+                workerUserRows2[2] == rawWorker2 &&
                 vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2 &&
                 wait1Ms < 500 && wait1.Structured["ok"]?.GetValue<bool>() == true &&
                 wait1.Structured["worker"]?.GetValue<string>() == "dev0" &&
@@ -958,7 +1044,7 @@ public partial class MainWindow
                 wait3.Structured["immediate"]?.GetValue<bool>() == true &&
                 cursorExists,
                 $"sendOk={send2.Structured["ok"]} timedOut={send2.Structured["timedOut"]} " +
-                $"workerUsers={workerUserRows2.Count} secondEq={(workerUserRows2.Count > 1 && workerUserRows2[1] == rawWorker2)} " +
+                $"workerUsers={workerUserRows2.Count} secondEq={(workerUserRows2.Count > 2 && workerUserRows2[2] == rawWorker2)} " +
                 $"agentEq={vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2} " +
                 $"actualW2='{Shorten(workerUserRows2.LastOrDefault() ?? "", 100)}' " +
                 $"wait1={(wait1Ms, wait1.Structured["ok"], wait1.Structured["worker"], wait1.Structured["status"])} " +
@@ -1085,7 +1171,7 @@ public partial class MainWindow
                 .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 cancelled]", StringComparison.Ordinal))
                 .Select(r => r.Text).LastOrDefault() ?? "";
             var toastCancel = toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 cancelled", StringComparison.Ordinal));
-            var feishuBodiesCancel = await feishu.WaitForBodiesAsync(3, 6000);
+            var feishuBodiesCancel = await MwWaitFeishuBodiesAsync(feishu, "cancelled", 6000);
             var feishuCancel = feishuBodiesCancel.LastOrDefault() ?? "";
             Check("MW8/cancel",
                 cancelSend.Structured["state"]?.GetValue<string>() == "running" &&
@@ -1126,7 +1212,7 @@ public partial class MainWindow
             var listFail = await MwToolAsync(vm, probeWs, "worker_list", new JsonObject());
             var dev0FailEntry = (listFail.Structured["workers"] as JsonArray ?? [])
                 .OfType<JsonObject>().FirstOrDefault(w => (string?)w["name"] == "dev0");
-            var feishuBodiesFail = await feishu.WaitForBodiesAsync(4, 6000);
+            var feishuBodiesFail = await MwWaitFeishuBodiesAsync(feishu, "failed", 6000);
             var feishuFail = feishuBodiesFail.LastOrDefault() ?? "";
             Check("MW9/failed",
                 failSend.IsError == false &&
@@ -1367,7 +1453,31 @@ public partial class MainWindow
             masterLocal = restartMasterLocal;
             workerLocal = restartWorkerSlot?.SessionLocalId ?? workerLocal;
 
-            // ── MW12e：重启后新建的 Master 首条用户消息必带工作区数量注入（不因前任 Master 注入过而跳过） ──
+            // ── MW12e：重启后新建的 Master 首条消息是斜杠命令时不注入、不消耗首次注入；下一条普通消息才注入 ──
+            var rawRestartSlash = "  /compact [mock-stop:end_turn]";
+            var ctxBeforeRestartSlash = MasterWorkerStore.Load(probeWs).MasterContextCount;
+            var dispatchRestartSlash = await vm.ProbeSendAsync(rawRestartSlash);
+            await MwWaitAsync(() => vm.ProbeSessionStatusOf(probeWs, restartMasterLocal)
+                .EndsWith("|False|False", StringComparison.Ordinal), 10000);
+            var restartSlashRows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
+            var restartSlashUsers = restartSlashRows.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var cfgAfterRestartSlash = MasterWorkerStore.Load(probeWs);
+            var restartSlotAfterSlash = cfgAfterRestartSlash.Slots.FirstOrDefault(s => s.Name == "master");
+            var restartSlashAgent = vm.ProbeSessionAgentText(probeWs, restartMasterLocal);
+            Check("MW12e/slash-first-no-inject",
+                dispatchRestartSlash == SendDispatchResult.Sent &&
+                restartSlashAgent == rawRestartSlash &&
+                restartSlashUsers.Count >= 1 && restartSlashUsers[^1] == rawRestartSlash &&
+                restartSlotAfterSlash is { Role: "master", FirstPromptInjected: false } &&
+                cfgAfterRestartSlash.MasterContextCount == ctxBeforeRestartSlash &&
+                !restartSlashUsers.Any(t => t.Contains("你作为Master管理", StringComparison.Ordinal)),
+                $"dispatch={dispatchRestartSlash} agentEq={restartSlashAgent == rawRestartSlash} " +
+                $"agent='{Shorten(restartSlashAgent, 100)}' lastUserEq={restartSlashUsers.LastOrDefault() == rawRestartSlash} " +
+                $"firstInjected={restartSlotAfterSlash?.FirstPromptInjected} " +
+                $"ctx={ctxBeforeRestartSlash}->{cfgAfterRestartSlash.MasterContextCount} users={restartSlashUsers.Count}");
+            Save();
+
+            // ── MW12e2：斜杠后普通首条用户消息必带工作区数量注入（不因前任 Master 注入过而跳过） ──
             var rawRestartMaster = "主从探针：重启后新 Master 首条消息 [mock-stop:end_turn]";
             var countForRestartMaster = MasterWorkerStore.CountDevDirectories(probeWs);
             var expectedRestartMaster = $"你作为Master管理.wci/worktrees下共{countForRestartMaster}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawRestartMaster;
@@ -2352,6 +2462,21 @@ public partial class MainWindow
                 (deleted is "deleted" or "absent"),
                 $"cwd='{_vm?.Cwd}' probeWsDir='{deleted}'");
             Save();
+        }
+    }
+
+    private static async Task<IReadOnlyList<string>> MwWaitFeishuBodiesAsync(
+        MwFeishuServer? server, string needle, int timeoutMs)
+    {
+        if (server is null) return [];
+        var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        IReadOnlyList<string> bodies = [];
+        while (true)
+        {
+            bodies = await server.WaitForBodiesAsync(0, 0);
+            if (bodies.Count > 0 && bodies[^1].Contains(needle, StringComparison.Ordinal)) return bodies;
+            if (Environment.TickCount64 >= deadline) return bodies;
+            await Task.Delay(50);
         }
     }
 

@@ -859,6 +859,15 @@ public sealed class GrokSession : IAsyncDisposable
                     NoteForeignSession(note.SessionId, note.Kind);
                     return;
                 }
+                // live 压缩通知走 `_x.ai/session_notification`（协议文档：auto-compact），
+                // 与档案里的 `_x.ai/session/update` 共用下游更新链路，避免被通知分支静默忽略。
+                if (GrokUpdate.ParseCompactionNotification(parameters) is { } compaction)
+                {
+                    _transcript.AddUpdate(compaction);
+                    _state.TrackSessionConfig(compaction);
+                    Safe(() => Update?.Invoke(compaction), "Update");
+                    return;
+                }
                 Safe(() => SessionNotification?.Invoke(note), "SessionNotification");
                 return;
             }

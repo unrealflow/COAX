@@ -112,6 +112,10 @@ public partial class MainWindowViewModel
         return allocated;
     }
 
+    /// <summary>去除前导空白后以 "/" 开头的文本按斜杠命令处理，不参与主从身份注入。</summary>
+    private static bool IsSlashCommandText(string text) =>
+        text.TrimStart().StartsWith("/", StringComparison.Ordinal);
+
     /// <summary>
     /// 首次 / 重注入身份提示：Master 按 .wci/worktrees 下现存 dev* 目录数判断变化；
     /// Worker 仅首次发送注入。注入文本拼在用户消息前，会话流原样显示 agent 实际收到的文本。

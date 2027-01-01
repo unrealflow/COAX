@@ -133,6 +133,24 @@ public sealed record GrokUpdate(
         return new GrokUpdate(kind, raw, sessionId, text, tool, commands, update, meta, compaction, subagent);
     }
 
+    /// <summary>
+    /// 把 <c>_x.ai/session_notification</c> 承载的压缩事件归一成更新（live 与磁盘档案的方法名不同）：
+    /// Grok 协议文档标明 <c>x.ai/session_notification</c> 负责 auto-compact，落盘后
+    /// <c>updates.jsonl</c> 记为 <c>_x.ai/session/update</c>。其它通知返回 null。
+    /// </summary>
+    public static GrokUpdate? ParseCompactionNotification(JsonObject parameters)
+    {
+        var update = Json.Obj(parameters["update"]) ?? new JsonObject();
+        var raw = Json.StrOf(update, "sessionUpdate") ?? Json.StrOf(parameters, "sessionUpdate");
+        if (raw is not (GrokProtocol.UpdateKind.AutoCompactCompleted
+            or GrokProtocol.UpdateKind.CompactionCheckpoint))
+            return null;
+        var parsed = Parse(parameters);
+        return parsed.Kind is GrokUpdateKind.AutoCompactCompleted or GrokUpdateKind.CompactionCheckpoint
+            ? parsed
+            : null;
+    }
+
     public static GrokUpdateKind ToKind(string raw) => raw switch
     {
         GrokProtocol.UpdateKind.AgentMessageChunk => GrokUpdateKind.AgentMessageChunk,
