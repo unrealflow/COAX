@@ -591,11 +591,11 @@ public partial class MainWindowViewModel
 
     public string WriteGuardText => SettingsText.WriteGuard(WriteGuardEnabled);
 
-    /// <summary>界面动效（G5）：跟随系统「显示动画」；关掉后过渡落终态，装饰循环动效不再启动。</summary>
+    /// <summary>界面动效（G5）：COAX 自己的开关（默认开启，不跟随系统），持久化到 agents.json 的 ui.motion。</summary>
     [ObservableProperty]
     private bool _motionEnabled = MotionPolicy.Enabled;
 
-    public string MotionText => SettingsText.Motion(MotionEnabled, MotionPolicy.SystemAllows);
+    public string MotionText => SettingsText.Motion(MotionEnabled);
 
     /// <summary>给窗口的 noMotion 类：样式层据此取消过渡。</summary>
     public bool MotionOff => !MotionEnabled;
@@ -609,10 +609,7 @@ public partial class MainWindowViewModel
         OnPropertyChanged(nameof(MotionOff));
     }
 
-    /// <summary>
-    /// G5：系统「显示动画」变更后回填生效值。同步期间不写 UserOverride，
-    /// 避免把「跟随系统」（null）改成显式覆盖。
-    /// </summary>
+    /// <summary>策略层被外部改动（例如探针直接改 MotionPolicy）后回填设置项，不回写 UserOverride。</summary>
     internal void SyncMotionFromPolicy()
     {
         var effective = MotionPolicy.Enabled;
@@ -623,7 +620,18 @@ public partial class MainWindowViewModel
     }
 
     [RelayCommand]
-    private void ToggleMotion() => MotionEnabled = !MotionEnabled;
+    private void ToggleMotion()
+    {
+        MotionEnabled = !MotionEnabled;
+        _agentsConfig.Set(JsonValue.Create(MotionEnabled), "ui", "motion");
+        var saved = _agentsConfig.Save();
+        if (!saved)
+            AddLog($"界面动效设置未写盘：{_agentsConfig.SaveFailureText}", "setting");
+        AddAction(saved
+                ? $"UI motion: {(MotionEnabled ? "On" : "Off")} (written to agents.json)"
+                : "UI motion setting not saved",
+            "setting", saved ? $"ui.motion={MotionEnabled}" : _agentsConfig.SaveFailureText);
+    }
 
     public string AutoContinueText =>
         SettingsText.AutoContinue(AutoContinueEnabled, _autoContinueConfig.GetInt("maxConsecutive"));

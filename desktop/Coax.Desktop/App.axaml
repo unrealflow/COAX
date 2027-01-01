@@ -7,6 +7,7 @@
              xmlns:views="using:Coax.Desktop.Views"
              xmlns:semi="https://irihi.tech/semi"
              xmlns:sys="using:System"
+             xmlns:media="using:Avalonia.Media"
              x:Class="Coax.Desktop.App"
              RequestedThemeVariant="Dark">
   <Application.Resources>
@@ -70,6 +71,10 @@
       <sys:TimeSpan x:Key="CoaxMotionFast">0:0:0.12</sys:TimeSpan>
       <sys:TimeSpan x:Key="CoaxMotionBase">0:0:0.16</sys:TimeSpan>
       <sys:TimeSpan x:Key="CoaxMotionSlow">0:0:0.2</sys:TimeSpan>
+      <!-- 等宽数字（tnum）：状态栏 / 用量胶囊 / 计数徽标等数值读数共用这一份特性集合。 -->
+      <media:FontFeatureCollection x:Key="CoaxTabularNums">
+        <media:FontFeature Tag="tnum" Value="1" />
+      </media:FontFeatureCollection>
       <ResourceDictionary.MergedDictionaries>
         <!-- lucide 图标几何（生成物，与 ChatACP 图标同源）。 -->
         <ResourceInclude Source="avares://Coax.Desktop/Themes/CoaxIcons.axaml" />
@@ -130,7 +135,7 @@
          这里不再叠一层 BoxShadow：2px 环 + 1px 光晕会把 28px 图标钮压成 3px 粗框。
          主动 opt-out 的类（Button.optionBtn 把 FocusAdorner 置空）仍用各自的 :focus-visible 描边。 -->
 
-    <!-- 动效关闭（系统「显示动画」关 / 设置里「界面动效」关）：命令菜单与导航浮层
+    <!-- 动效关闭（设置里「界面动效」关，COAX 自有开关）：命令菜单与导航浮层
          此前不在 noMotion 名单里，关掉动效后仍会播 0.14 s 进场。 -->
     <Style Selector=".noMotion Border.chMenu">
       <Setter Property="Transitions" Value="{x:Null}" />
@@ -219,10 +224,101 @@
       <Setter Property="Background" Value="{DynamicResource CoaxRowHoverBg}" />
     </Style>
 
-    <!-- 按压缩放：Semi 的按钮不做 scale 变换（RenderTransform 默认 none），这里只兜第三方控件。
-         COAX 的动效只有 0.12/0.16/0.2 三档，按下不额外缩放。 -->
+    <!-- 按压缩放：Semi 的按钮不做 scale 变换（RenderTransform 默认 none），这里只兜第三方控件。 -->
     <Style Selector="Button:pressed:pointerover, RepeatButton:pressed:pointerover, ToggleButton:pressed:pointerover">
       <Setter Property="RenderTransform" Value="none" />
+    </Style>
+
+    <!-- 交互动效（借鉴 UMD 的动效 token 纪律与守拙鼠标的「点击回弹」）：
+         状态切换统一走 CoaxMotionFast（120ms + cubic-bezier(.16,1,.3,1)），
+         按压回弹挂在上面那条兜底规则之后，避免被 none 压掉（此前 iconBtn / sendBtn 的 0.94 缩放因此失效）。
+         只过渡实际变化的属性：底色 / 前景 / 描边 / 透明度 / 按压变换。 -->
+    <Style Selector="Button.iconBtn, Button.sendBtn, Button.tool, Button.railBtn, Button.fileMenuBtn, Button.menuItem, Button.chMenuItem, Button.rowBtn, Button.crumbBtn, Button.ftRow, Button.diffNavItem">
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Background" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <BrushTransition Property="Foreground" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <BrushTransition Property="BorderBrush" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <DoubleTransition Property="Opacity" Duration="{StaticResource CoaxMotionFast}">
+            <DoubleTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </DoubleTransition.Easing>
+          </DoubleTransition>
+          <TransformOperationsTransition Property="RenderTransform" Duration="{StaticResource CoaxMotionFast}">
+            <TransformOperationsTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </TransformOperationsTransition.Easing>
+          </TransformOperationsTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+    <!-- 列表行（Border）没有前景属性，只过渡底色与描边。 -->
+    <Style Selector="Border.listRow">
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Background" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <BrushTransition Property="BorderBrush" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+        </Transitions>
+      </Setter>
+      </Style>
+    <!-- 页内基元的 hover 底色落在模板 ContentPresenter 上（PagePanels / CoaxControls 的 :pointerover
+         规则写的是 /template/ ContentPresenter），过渡要挂在真正变化的那层。 -->
+    <Style Selector="Button.tool /template/ ContentPresenter, Button.iconBtn /template/ ContentPresenter, Button.rowAction /template/ ContentPresenter, Button.rowIconBtn /template/ ContentPresenter, Button.statusPill /template/ ContentPresenter, ListBox.filterBox ListBoxItem /template/ ContentPresenter">
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Background" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <BrushTransition Property="BorderBrush" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+          <BrushTransition Property="Foreground" Duration="{StaticResource CoaxMotionFast}">
+            <BrushTransition.Easing>
+              <SplineEasing X1="0.16" Y1="1" X2="0.3" Y2="1" />
+            </BrushTransition.Easing>
+          </BrushTransition>
+        </Transitions>
+      </Setter>
+    </Style>
+    <!-- 按压回弹：图标钮 / 发送键沿用 0.94，页面工具钮取更克制的 0.97；松手按同一缓动回弹。 -->
+    <Style Selector="Button.iconBtn:pressed, Button.sendBtn:pressed">
+      <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+      <Setter Property="RenderTransform" Value="scale(0.94)" />
+    </Style>
+    <Style Selector="Button.tool:pressed">
+      <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+      <Setter Property="RenderTransform" Value="scale(0.97)" />
+    </Style>
+    <!-- 动效关闭（系统 / 设置）：上面的过渡与按压回弹全部停掉，直接落终态。 -->
+    <Style Selector=".noMotion Button, .noMotion Border, .noMotion ListBoxItem">
+      <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+    <Style Selector=".noMotion Button /template/ ContentPresenter">
+      <Setter Property="Transitions" Value="{x:Null}" />
     </Style>
   </Application.Styles>
 

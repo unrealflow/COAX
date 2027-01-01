@@ -3062,12 +3062,12 @@
                              Text="UI motion" TextWrapping="Wrap" />
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Classes="settingValue" Text="{Binding MotionText}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Classes="toolKind" Text="This run only" TextWrapping="Wrap" />
+                    <TextBlock Classes="toolKind" Text="Saved to agents.json (ui.motion)" TextWrapping="Wrap" />
                   </StackPanel>
                   <CheckBox Grid.Column="2" Classes="popCheck" Content="On"
                             IsChecked="{Binding MotionEnabled, Mode=OneWay}"
                             Command="{Binding ToggleMotionCommand}"
-                            ToolTip.Tip="Follows the system animation setting; this run only (MotionPolicy)" />
+                            ToolTip.Tip="COAX's own motion switch (default on, independent of the system setting); saved to agents.json" />
                 </Grid>
                 <Grid ColumnDefinitions="110,*,Auto" ColumnSpacing="{StaticResource CoaxSpaceMd}"
                       IsVisible="{Binding SettingsVisibility.AutoContinueVisible}">
@@ -3179,7 +3179,7 @@
                   <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
                              Text="With 'agent reads terminal' on, the agent can read the current terminal tab through a read-only snapshot (20,000 characters per read, not cached). 'Terminal command history' records user commands and exit codes; off by default, applies to new terminal tabs." />
                   <TextBlock Classes="fieldDesc" TextWrapping="Wrap"
-                             Text="Switching approval mode or the write guard restarts the session; UI motion applies to this run only." />
+                             Text="Switching approval mode or the write guard restarts the session; UI motion has its own switch (default on) and is saved to agents.json." />
                 </StackPanel>
               </StackPanel>
             </Border>

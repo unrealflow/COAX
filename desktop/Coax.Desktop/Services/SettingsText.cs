@@ -10,8 +10,7 @@ public static class SettingsText
 
     public static string WriteGuard(bool enabled) => enabled ? "On (reject stale writes)" : "Off";
 
-    public static string Motion(bool enabled, bool systemAllows) =>
-        systemAllows ? (enabled ? "On (follow system)" : "Off") : "Off (disabled by system settings)";
+    public static string Motion(bool enabled) => enabled ? "On" : "Off";
 
     public static string AutoContinue(bool enabled, int? maxConsecutive) =>
         !enabled ? "Off" : maxConsecutive is { } max ? $"On (max {max} in a row)" : "On";

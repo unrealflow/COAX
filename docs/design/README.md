@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2026-12-31。目录按状态划分，184 篇文档：待实现 4 篇、已完成 159 篇、废弃 21 篇。
+> 最后整理：2027-01-01。目录按状态划分，186 篇文档：待实现 4 篇、已完成 161 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -37,10 +37,12 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（159）
+## 3. 已完成（161）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `2027-01-01-pages-share-chat-column-width.md` | Automation / TODO / Notification / Mailbox 四页内容列直接复用 Chat 面板内容宽度：新增 `ChatColumnMetrics`（上限 920、两侧留白合计 32，按 `TextScale.Factor` 缩放），`PageColumn` 移除固定 896 与 32/16 断点，`CoaxChatColumnMaxWidth` 资源与 Chat 列宽共用同一口径 | 实施完成：`build.ps1 -Dev -Fast` 0/0；`probe.ps1 shot mainpanel -Full` 17/17；本机文字缩放 1.25 下四页内容列均 `[20,0 1120x858]`（中栏 1160，`min(920×1.25, 1160−32×1.25)=1120`），窄中栏 436 时 Chat 列宽 396 同式 |
+| `2027-01-01-skill-driven-visual-polish.md` | 参考 6 个开源设计 Skill 精修 COAX 视觉：动效时长收敛到 `CoaxMotionFast/Base/Slow` 令牌、补全按钮/列表 hover 过渡并修复被全局 `none` 压掉的 iconBtn/sendBtn 按压回弹、四页空态与图标块去嵌套描边、数值读数启用 `tnum`、TODO 页头统计改为自适应 `Grid Auto,*` 并缩短为 `review`；按用户要求把界面动效改为 COAX 自有开关（默认开、不跟随系统、写 `agents.json` 的 `ui.motion`） | 实施完成：`build.ps1 -Dev -Fast` 0/0；`probe.ps1 shot mainpanel -Full` 19/19（`final` 目录，`png=10 err-bytes=0`），回读 `motion=True tnum=True toolTrans=5 iconBtnTrans=5 listRowTrans=2` 与 `[MP14] ui.motion` 落盘往返；窄窗 1024 页头不重叠； hover/press 瞬时帧未目视，`tnum` 字形效果未做像素对照 |
 | `2026-12-31-builtin-light-dark-themes.md` | 内置 Light / Dark 默认主题：主题弹层与设置页顶部固定 Light/Dark 入选并写回保留 id（`coax-light` / `coax-dark`）；`ShellTheme.Resolve()` 对内置 id 纯内存短路（不枚举 theme-packs、不读 theme.css、不探测 VSCode 宿主主题）；无效 `uiTheme` 回退内置 Dark；日志区分内置 / 宿主 / 外部包 | 实施完成（根目录，待真机点击复核）：`build.ps1 -Dev -Fast` 0/0；隔离 home mock 启动 Dark/Light 各 `err.txt` 0 B；像素采样 Light 页头 `255,255,255`、侧栏 `238,238,238`、输入壳 `243,243,243`、最暗正文 `31,35,40`；Light trace 仅 `theme.resolve.builtin`、无 packs/host/load；弹层点击与切换耗时未实测 |
 | `2026-12-31-super-agent-permission-policy.md` | Super Agent 审批策略按「立即生效的高风险」重定矩阵：文档级写入 / 可逆本地配置不弹卡，延后执行代码改挂执行点（R4）；`CommandApprovalPolicy` 统一判定；`todo.complete` / `automation.enable` / `automation.run` 执行点授权；`TodoEvidenceVerifier` 注入授权回调 | 已完成：`build.ps1 -Dev -Fast` 0/0；`permission-policy` 探针 24/24（场景 A–D）；改前旧二进制未重跑；MCP `todo_complete` 无审批面时返回 `PERMISSION_REQUIRED`（本轮已在 `2026-12-31-todo-complete-ssh.md` 补接 autoApprove / 审批卡） |
 | `2026-12-31-page-surfaces-visual-refresh.md` | TODO / Automation / Notification Channels / Mailbox 四页视觉重做：共享 `PagePanels` 基元（页头、玻璃内容面、列表行三态、状态徽章、空/加载/错误态、卡片编辑器）；新增 `PageBackdrop` 铺 workersUiTheme 壁纸+洗色，四页玻璃走 `BackdropGlass` + chromeOpacity；补齐 `CoaxDanger` 族与半透明玻璃令牌 | 实施完成：`build.ps1 -Dev -Fast` 0/0；主面板探针暗/亮/有壁纸/低参数/opacity0/workers 六组 16/16 通过；`PageWallpaperLayer op` 0.75→0.25、玻璃 `frost blur=16→0`、chromeOpacity 0.55→0 像素 58,50,73→97,71,110、workersUiTheme 切浅色包四页变浅；内置 Light/Dark 对比度 AA（正文 11.3/14.88，次要 6.27/5.47）；性能对比与部分交互/状态截图未验证 |

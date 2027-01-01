@@ -149,6 +149,61 @@ public partial class MainWindow
                 $"[{id}/glass] host={hostName} artOpacity={glass.ArtOpacity:0.##} blur={glass.BlurRadius:0.##} frost={glass.FrostProbe}"));
     }
 
+    // 页面样式取证：回读本轮新增的交互过渡 / 等宽数字 / 去嵌套边框是否真的命中（选择器失配是静默的）。
+    private void AddPageStyleInfo(List<string> lines, string id, string hostName)
+    {
+        if (FindNamed<ContentControl>(hostName) is not { } host)
+        {
+            lines.Add($"[{id}/style] host={hostName} <null>");
+            return;
+        }
+        var descendants = host.GetVisualDescendants().ToList();
+        var borders = descendants.OfType<Border>().ToList();
+        var buttons = descendants.OfType<Button>().ToList();
+        var meta = descendants.OfType<TextBlock>()
+            .FirstOrDefault(t => t.Classes.Contains("meta") && t.FontFeatures is { Count: > 0 });
+        var tool = buttons.FirstOrDefault(b => b.Classes.Contains("tool"));
+        var iconBtn = buttons.FirstOrDefault(b => b.Classes.Contains("iconBtn"));
+        var listRow = borders.FirstOrDefault(b => b.Classes.Contains("listRow"));
+        var emptyBox = borders.FirstOrDefault(b => b.Classes.Contains("emptyBox"));
+        var emptyIcon = borders.FirstOrDefault(b => b.Classes.Contains("emptyIcon"));
+        var rowIcon = borders.FirstOrDefault(b => b.Classes.Contains("rowIcon"));
+        var tnum = meta?.FontFeatures?.Any(f => f.Tag == "tnum" && f.Value == 1) == true;
+        var emptyBoxBorder = emptyBox is null ? "-" : emptyBox.BorderThickness.Left.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var emptyIconBorder = emptyIcon is null ? "-" : emptyIcon.BorderThickness.Left.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var rowIconBorder = rowIcon is null ? "-" : rowIcon.BorderThickness.Left.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        lines.Add(FormattableString.Invariant(
+            $"[{id}/style] host={hostName} noMotion={Classes.Contains("noMotion")} motion={MotionPolicy.Enabled} tnum={tnum} toolTrans={tool?.Transitions?.Count ?? -1} iconBtnTrans={iconBtn?.Transitions?.Count ?? -1} listRowTrans={listRow?.Transitions?.Count ?? -1} emptyBoxBorder={emptyBoxBorder} emptyIconBorder={emptyIconBorder} rowIconBorder={rowIconBorder}"));
+    }
+
+    // 动效开启态回读：设置关闭动效时窗口带 noMotion，过渡按设计清空；
+    // 这里切到开态确认选择器真的把过渡挂上，读完还原原状态。
+    private async Task AddMotionStyleInfoAsync(List<string> lines, string id, string hostName)
+    {
+        if (_vm is null || FindNamed<ContentControl>(hostName) is not { } host)
+        {
+            lines.Add($"[{id}/style.motion] host={hostName} <null>");
+            return;
+        }
+        var wasEnabled = _vm.MotionEnabled;
+        if (!wasEnabled)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => _vm.MotionEnabled = true);
+            await Task.Delay(150);
+        }
+        var descendants = host.GetVisualDescendants().ToList();
+        var tool = descendants.OfType<Button>().FirstOrDefault(b => b.Classes.Contains("tool"));
+        var iconBtn = descendants.OfType<Button>().FirstOrDefault(b => b.Classes.Contains("iconBtn"));
+        var listRow = descendants.OfType<Border>().FirstOrDefault(b => b.Classes.Contains("listRow"));
+        lines.Add(FormattableString.Invariant(
+            $"[{id}/style.motion] host={hostName} noMotion={Classes.Contains("noMotion")} toolTrans={tool?.Transitions?.Count ?? -1} iconBtnTrans={iconBtn?.Transitions?.Count ?? -1} listRowTrans={listRow?.Transitions?.Count ?? -1}"));
+        if (!wasEnabled)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => _vm.MotionEnabled = false);
+            await Task.Delay(80);
+        }
+    }
+
     private async Task RunMainPanelProbeAsync(string dir)
     {
         Directory.CreateDirectory(dir);
@@ -207,6 +262,7 @@ public partial class MainWindow
         await ShotAsync(dir, "90-mainpanel-todo");
         await DumpTreeAsync(dir, "90-mainpanel-todo");
         AddPageGlassInfo(lines, "MP1", "TodoPageHost");
+        AddPageStyleInfo(lines, "MP1", "TodoPageHost");
         Save();
 
         // ── MP2：点自动化（从 TODO 直接切） ──
@@ -222,6 +278,7 @@ public partial class MainWindow
         await ShotAsync(dir, "90-mainpanel-automation");
         await DumpTreeAsync(dir, "90-mainpanel-automation");
         AddPageGlassInfo(lines, "MP2", "AutomationPageHost");
+        AddPageStyleInfo(lines, "MP2", "AutomationPageHost");
         Save();
 
         // ── MP3：返回 Conversation，右栏宽度 / 页签恢复 ──
@@ -390,6 +447,8 @@ public partial class MainWindow
                 $"browse[{browse}] page='{pageInfo}' " + mail.Describe());
             await ShotAsync(dir, "90-mainpanel-mail");
         AddPageGlassInfo(lines, "MP12", "MailPageHost");
+        AddPageStyleInfo(lines, "MP12", "MailPageHost");
+        await AddMotionStyleInfoAsync(lines, "MP12", "MailPageHost");
             await DumpTreeAsync(dir, "90-mainpanel-mail");
             Save();
         }
@@ -442,6 +501,7 @@ public partial class MainWindow
                 $"panel={vm.CurrentMainPanel} rows={channelRows} model={channelCount} " + channels.Describe());
             await ShotAsync(dir, "90-mainpanel-channels");
         AddPageGlassInfo(lines, "MP13", "NotificationChannelsPageHost");
+        AddPageStyleInfo(lines, "MP13", "NotificationChannelsPageHost");
             await DumpTreeAsync(dir, "90-mainpanel-channels");
             Save();
         }
@@ -530,6 +590,36 @@ public partial class MainWindow
         Check("MP7/final", vm.CurrentMainPanel == MainPanel.Conversation && final.ConversationVisible &&
                           final.DetailsVisible,
             "panel=" + vm.CurrentMainPanel + " " + final.Describe());
+        Save();
+
+        // ── MP14：界面动效是 COAX 自有开关（默认开、不跟随系统），切换后写入 agents.json 的 ui.motion ──
+        var motionConfig = Coax.AgentProtocol.SharedConfig.Agents.FilePath;
+        var motionDefault = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is { MotionEnabled: true } && MotionPolicy.Enabled && !Classes.Contains("noMotion"));
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.ToggleMotionCommand.Execute(null));
+        await Task.Delay(180);
+        var motionOff = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is { MotionEnabled: false } && !MotionPolicy.Enabled && Classes.Contains("noMotion"));
+        bool? savedOff = null;
+        try
+        {
+            savedOff = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(motionConfig))?["ui"]?["motion"]?.GetValue<bool>();
+        }
+        catch (Exception) { /* 读盘失败按 null 记失败 */ }
+        await Dispatcher.UIThread.InvokeAsync(() => _vm?.ToggleMotionCommand.Execute(null));
+        await Task.Delay(180);
+        var motionBackOn = await Dispatcher.UIThread.InvokeAsync(() =>
+            _vm is { MotionEnabled: true } && MotionPolicy.Enabled && !Classes.Contains("noMotion"));
+        bool? savedOn = null;
+        try
+        {
+            savedOn = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(motionConfig))?["ui"]?["motion"]?.GetValue<bool>();
+        }
+        catch (Exception) { /* 读盘失败按 null 记失败 */ }
+        var motionOk = motionDefault && motionOff && motionBackOn && savedOff == false && savedOn == true;
+        Add($"[MP14/motion] ok={motionOk} defaultOn={motionDefault} offClass={motionOff} backOn={motionBackOn} " +
+            $"savedOff={savedOff} savedOn={savedOn}");
+        Check("MP14/motion", motionOk, "ui.motion persistence");
         Save();
 
         Add($"[MP99] RESULT: {(failed == 0 ? "PASS" : "FAIL")} pass={passed} fail={failed}");

@@ -515,7 +515,7 @@ public partial class MainWindow : Window
         _displayRows = null;
     }
 
-    /// <summary>G5：系统「显示动画」变更后刷新窗口绑定（UserOverride 保持原样）。</summary>
+    /// <summary>G5：动效策略被外部改动后刷新窗口绑定（不回写 UserOverride）。</summary>
     private void OnMotionPolicyChanged() => _vm?.SyncMotionFromPolicy();
 
     private void UnhookWorkspace(MainWindowViewModel vm)
@@ -838,7 +838,7 @@ public partial class MainWindow : Window
         vm.Details.SecondaryTabs.CollectionChanged -= OnAccessibilityCollectionChanged;
         vm.Details.SecondaryTabs.CollectionChanged += OnAccessibilityCollectionChanged;
         HookDisplayRows();
-        // G5：系统「显示动画」运行中变更时同步 noMotion / toast / 设置项（不改用户覆盖）。
+        // G5：动效策略变更时同步 noMotion / toast / 设置项（不改用户覆盖）。
         MotionPolicy.Changed -= OnMotionPolicyChanged;
         MotionPolicy.Changed += OnMotionPolicyChanged;
         vm.ScrollRequested -= OnScrollRequested;

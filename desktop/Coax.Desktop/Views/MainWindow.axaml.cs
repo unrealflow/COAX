@@ -332,11 +332,8 @@ public partial class MainWindow : Window
                             $"{RuntimeHelpers.GetHashCode(DataContext):x8}");
             Hook();
         };
-        // G5：系统「在 Windows 中显示动画」在运行中被改时，靠窗口激活这一次重读兜住
-        // （RefreshSystem 只在生效值真的变化时通知，动画层据此重排）。
         Activated += (_, _) =>
         {
-            MotionPolicy.RefreshSystem();
             // 窗口重新回到前台：终端 / 外部工具可能改过 git 状态，补扫一次状态栏。
             _vm?.RefreshStatusBarGit();
         };

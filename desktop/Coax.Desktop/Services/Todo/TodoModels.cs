@@ -238,7 +238,7 @@ public sealed record TodoQueueStats(
     public int Total => Pending + Running + Paused + Review + Done + Blocked + Failed + Cancelled;
 
     public string Summary =>
-        $"{Pending} pending · {Running + Paused} active · {Review} awaiting verification · {Done} done · " +
+        $"{Pending} pending · {Running + Paused} active · {Review} review · {Done} done · " +
         $"{Blocked + Failed} blocked";
 
     public static TodoQueueStats Of(IEnumerable<TodoItem> items)

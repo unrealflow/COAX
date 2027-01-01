@@ -19,6 +19,7 @@
   <Style Selector="TextBlock.pageSub">
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="FontFeatures" Value="{StaticResource CoaxTabularNums}" />
     <Setter Property="MaxLines" Value="1" />
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
@@ -34,6 +35,7 @@
   <Style Selector="TextBlock.meta">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsCaption}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="FontFeatures" Value="{StaticResource CoaxTabularNums}" />
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
   <!-- 分组标题：与 ZCode 列表页的分组头同构（标题 + 右侧计数由页面另排）。 -->
@@ -111,13 +113,13 @@
   <Style Selector="ContentPresenter:nth-last-child(1) Border.listRow">
     <Setter Property="BorderThickness" Value="0" />
   </Style>
+  <!-- 行图标块只靠浅色面与间距区分，不再叠一层 1px 描边（去「框套框」）。 -->
   <Style Selector="Border.rowIcon">
     <Setter Property="Width" Value="36" />
     <Setter Property="Height" Value="36" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
-    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderThickness" Value="0" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <!-- 整行可点的行按钮（邮箱消息列表等）：Button 只做命中区，外观由 listRow 决定。 -->
@@ -141,11 +143,10 @@
     <Setter Property="BorderThickness" Value="1" />
   </Style>
 
-  <!-- 空态：玻璃上的低对比圆角框 + 图标 + 标题 + 单行说明 + 一个动作。 -->
+  <!-- 空态是玻璃内容面里的嵌套块：只留浅色面，去掉外层玻璃边之外的第二道描边。 -->
   <Style Selector="Border.emptyBox">
     <Setter Property="Background" Value="{DynamicResource CoaxGlassRow}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassLine}" />
-    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusLg}" />
     <Setter Property="MinHeight" Value="226" />
     <Setter Property="Padding" Value="24,20" />
@@ -155,8 +156,7 @@
     <Setter Property="Height" Value="40" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Background" Value="{DynamicResource CoaxGlassNeutral}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxGlassEdge}" />
-    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderThickness" Value="0" />
     <Setter Property="HorizontalAlignment" Value="Center" />
   </Style>
   <Style Selector="TextBlock.emptyTitle">

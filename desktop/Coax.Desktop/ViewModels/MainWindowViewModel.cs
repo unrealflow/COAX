@@ -687,6 +687,8 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         TerminalSnapshotEnabled = _agentsConfig.GetBool("terminal", "snapshot") ?? true;
         ShellIntegrationEnabled = _agentsConfig.GetBool("terminal", "history") ?? false;
         ShowThinking = _agentsConfig.GetBool("ui", "showThinking") ?? true;
+        // 界面动效：COAX 自有开关，默认开启，不跟随系统；读回 ui.motion（缺省开）。
+        MotionEnabled = _agentsConfig.GetBool("ui", "motion") ?? true;
         // Super agent 审批自动同意（默认开：不再逐条弹审批卡；可在设置页关闭回到逐条询问）。
         AgentAutoApprove = _agentsConfig.GetBool("agent", "autoApprove") ?? true;
 
