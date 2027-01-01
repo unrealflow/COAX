@@ -51,6 +51,27 @@ public static class MasterWorkerStore
     public const string DirName = ".wci/worktrees";
     public const string MasterName = "master";
 
+#if COAX_PROBE
+    private static volatile bool _probeGuard;
+    private static readonly ConcurrentDictionary<string, byte> ProbeAllowedWorkspaces =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 探针运行写保护：默认拒绝一切主从状态落盘（槽位绑定 / 配置 / 通知 / ack），
+    /// 只放行 master-worker 探针显式登记的临时工作区，避免 --shot 探针在真实工作区内
+    /// 新建 mock 会话时改写真实 .wci/master-worker.json。
+    /// </summary>
+    public static void EnableProbeGuard() => _probeGuard = true;
+
+    public static void AllowProbeWorkspace(string workspace) =>
+        ProbeAllowedWorkspaces[NormalizeRoot(workspace)] = 0;
+
+    public static bool IsProbeProtected(string? workspace) =>
+        _probeGuard && !ProbeAllowedWorkspaces.ContainsKey(NormalizeRoot(workspace ?? ""));
+#else
+    public static bool IsProbeProtected(string? workspace) => false;
+#endif
+
     private static readonly ConcurrentDictionary<string, object> Gates =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -145,6 +166,7 @@ public static class MasterWorkerStore
 
     private static void SaveCore(string workspace, MasterWorkerConfig config)
     {
+        if (IsProbeProtected(workspace)) return;
         var slots = new JsonArray();
         foreach (var slot in config.Slots)
         {
@@ -199,6 +221,7 @@ public static class MasterWorkerStore
         lock (GateFor(workspace))
         {
             var config = LoadCore(workspace);
+            if (IsProbeProtected(workspace)) return config;
             config.Enabled = enabled;
             if (enabled)
             {
@@ -314,6 +337,7 @@ public static class MasterWorkerStore
     /// </summary>
     public static MasterWorkerSlot? ReserveNewSlot(string workspace)
     {
+        if (IsProbeProtected(workspace)) return null;
         lock (GateFor(workspace))
         {
             var config = LoadCore(workspace);
@@ -330,6 +354,7 @@ public static class MasterWorkerStore
     /// <summary>强制为 Worker 保留槽位（MCP worker_create）：取最小空闲 devN，没有则追加下一编号。</summary>
     public static MasterWorkerSlot? ReserveWorkerSlot(string workspace)
     {
+        if (IsProbeProtected(workspace)) return null;
         lock (GateFor(workspace))
         {
             var config = LoadCore(workspace);
@@ -368,7 +393,7 @@ public static class MasterWorkerStore
     /// </summary>
     public static MasterWorkerSlot? FindOrCreateWorkerSlotByDirectory(string workspace, string? directory)
     {
-        if (string.IsNullOrWhiteSpace(directory)) return null;
+        if (IsProbeProtected(workspace) || string.IsNullOrWhiteSpace(directory)) return null;
         string full;
         try { full = Path.GetFullPath(directory.Trim()).TrimEnd('\\', '/'); }
         catch (Exception) { return null; }
@@ -629,6 +654,7 @@ public static class MasterWorkerStore
     /// <summary>Master 首次 / 数量变化注入：记录本次注入时的 dev* 目录数。</summary>
     public static int UpdateMasterContextCount(string workspace, int count)
     {
+        if (IsProbeProtected(workspace)) return count;
         lock (GateFor(workspace))
         {
             var config = LoadCore(workspace);
@@ -641,6 +667,7 @@ public static class MasterWorkerStore
     /// <summary>槽位首次提示注入标记：返回是否首次（需要注入）；每个绑定会话重置一次。</summary>
     public static bool TryMarkFirstPromptInjected(string workspace, string slotName)
     {
+        if (IsProbeProtected(workspace)) return false;
         lock (GateFor(workspace))
         {
             var config = LoadCore(workspace);
@@ -657,7 +684,7 @@ public static class MasterWorkerStore
     public static string EnsureSlotDirectory(string workspace, MasterWorkerSlot slot)
     {
         var dir = AbsoluteDirectory(workspace, slot);
-        if (slot.Role == "worker" && !WorkspaceStore.DirectoryExists(dir))
+        if (slot.Role == "worker" && !IsProbeProtected(workspace) && !WorkspaceStore.DirectoryExists(dir))
             WorkspaceStore.CreateDirectory(dir);
         return dir;
     }

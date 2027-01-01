@@ -369,3 +369,10 @@
 - 无头探针未模拟真实鼠标右键点击菜单项，菜单文案与命令通过视图模型/产物断言，交互态只声明样式与绑定已编译进产物。
 - 浅色主题下主从视觉 token 未单独回读（颜色由同一 `BestContrastForeground` 与 alpha token 派生，深色已回读对比度 5.6）。
 - 真实大模型 agent（非 mock）在 Worker 空目录内自主 `git worktree`/拉取仓库的实际行为（按用户决策 D-1 由会话自行决定，不在探针范围）。
+
+### 9.5 探针隔离（`--shot` 不改写真实工作区主从状态）
+
+- **根因**：`--shot` 探针以仓库根为工作区并带 `--autorun`（如 `fold`），mock 会话走正常新建路径 `ResolveMasterWorkerSlotForSession`。当仓库根 `.wci/master-worker.json` 已启用主从模式时，`ReconcileBindings` 会清理「不属于当前进程存活会话」的绑定并移除真实 Worker 槽位，`ReserveNewSlot` / `BindSlotSession` 再把 mock 会话写成 Master 并追加 `masterHistoryIds`；关闭会话或回合结束还可能写槽位状态与 `notifications.jsonl` / ack。
+- **修复**：`MasterWorkerStore` 在探针构建的探针运行（`--shot` 或 `COAX_PROBE_*`）启动时开启写保护 `EnableProbeGuard()`；`IsProbeProtected(workspace)` 对未登记工作区为 true，真实/外部工作区不参与槽位解析与绑定、不注入身份、不下发 `chatacp-master`、不产生完成通知；`SaveCore` 与 `MasterWorkerCoordinator` 的通知 / ack / wait.cursor 写入在受保护工作区直接跳过，`EnsureSlotDirectory` 不创建目录。仅 `master-worker` 探针对其 `%TEMP%\coax-mw-*` 临时工作区调用 `AllowProbeWorkspace` 放行；正常应用运行时 `IsProbeProtected` 恒为 false，`master-worker` 探针的临时工作区读写路径不变。
+- **回归断言**：`master-worker` 探针新增 MW0：用未登记的临时工作区（种子内容模拟真实仓库已启用主从且绑定会话）执行 `ReserveNewSlot` / `SetEnabled` / `ReconcileBindings` / `UpdateMasterContextCount` / `UpdateSlotState`，断言 `IsProbeProtected` 为 true、分配返回 null、配置文件逐字节不变，同时 `master-worker` 临时工作区与当前探针工作区均受保护（`originalProtected=true`、`probeAllowed=true`）。
+- **验证**：`fold` 快档在带真实 `.wci/master-worker.json` 副本的隔离工作区（`--cwd` 隔离临时目录）运行通过 `total=37 pass=37 fail=0`（232.6 s），运行前后配置 SHA256 一致（`6C6AFC80…`），`.wci/master-worker/` 通知目录与 `.wci/worktrees/` 未被创建；`master-worker` 探针 `total=31 pass=31 fail=0`（含 MW0，90.2 s）；真实仓库 `D:\SDK\COAX\.wci\master-worker.json` 测试前后与备份哈希一致（`6C6AFC80…`，mtime 未变）。

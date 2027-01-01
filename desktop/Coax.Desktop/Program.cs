@@ -220,6 +220,11 @@ internal static class Program
             catch (Exception) { /* 取证辅助：写不了日志不拦启动 */ }
         }
         ParseArgs(args);
+#if COAX_PROBE
+        // 探针运行：真实工作区的主从状态只读；仅 master-worker 探针显式登记的临时工作区可写。
+        if (ShotDirectory is { Length: > 0 } || ProbeSummary.ProbeRequested)
+            Services.MasterWorker.MasterWorkerStore.EnableProbeGuard();
+#endif
         // SSH 远端开发模式：启动即连接远端主机守护进程，默认工作区 = 远端用户主目录。
         if (!string.IsNullOrWhiteSpace(SshTarget))
         {

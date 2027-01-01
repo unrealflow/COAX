@@ -120,18 +120,21 @@ public sealed class MasterWorkerCoordinator
 
     private void PersistNotice(WorkerNotice notice)
     {
+        if (MasterWorkerStore.IsProbeProtected(_workspace)) return;
         try { WorkspaceStore.AppendText(NoticePath, notice.ToJson().ToJsonString() + "\n"); }
         catch (Exception) { /* 落盘失败只丢重启补投能力，不阻断当前通知 */ }
     }
 
     private void WriteAck(long seq)
     {
+        if (MasterWorkerStore.IsProbeProtected(_workspace)) return;
         try { WorkspaceStore.WriteAllText(AckPath, seq.ToString()); }
         catch (Exception) { /* 同上 */ }
     }
 
     private void WriteWaitCursor(long seq)
     {
+        if (MasterWorkerStore.IsProbeProtected(_workspace)) return;
         try { WorkspaceStore.WriteAllText(WaitCursorPath, seq.ToString()); }
         catch (Exception) { /* 同上 */ }
     }

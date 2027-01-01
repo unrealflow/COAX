@@ -196,6 +196,38 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(probeWs);
+            // 探针写保护下只放行本探针的临时工作区；真实工作区保持只读，不写主从状态。
+            MasterWorkerStore.AllowProbeWorkspace(probeWs);
+
+            // MW0：未登记的临时工作区模拟真实仓库，主从存储的清理 / 分配 / 状态更新都不得改写它。
+            var guardWs = Path.Combine(Path.GetTempPath(), "coax-mw-guard-" + tag);
+            Directory.CreateDirectory(guardWs);
+            var guardConfigPath = MasterWorkerStore.ConfigPath(guardWs);
+            Directory.CreateDirectory(Path.GetDirectoryName(guardConfigPath)!);
+            const string guardSeed =
+                "{\"enabled\":true,\"masterContextCount\":0,\"slots\":[{\"name\":\"master\",\"role\":\"master\",\"directory\":\".\",\"sessionLocalId\":\"real-local\",\"sessionAgentId\":\"real-agent\",\"firstPromptInjected\":true,\"state\":\"listening\",\"lastError\":\"\",\"lastSummary\":\"\",\"updatedAt\":1}],\"masterHistoryIds\":[]}";
+            File.WriteAllText(guardConfigPath, guardSeed);
+            var guardProtected = MasterWorkerStore.IsProbeProtected(guardWs);
+            var guardReserved = MasterWorkerStore.ReserveNewSlot(guardWs);
+            var guardEnabledAfter = MasterWorkerStore.SetEnabled(guardWs, false).Enabled;
+            MasterWorkerStore.ReconcileBindings(guardWs, new HashSet<string>(StringComparer.Ordinal),
+                new HashSet<string>(StringComparer.Ordinal));
+            MasterWorkerStore.UpdateMasterContextCount(guardWs, 9);
+            MasterWorkerStore.UpdateSlotState(guardWs, "master", "running");
+            var guardAfter = File.ReadAllText(guardConfigPath);
+            Check("MW0/probe-workspace-guard",
+                guardProtected && guardReserved is null && guardEnabledAfter &&
+                guardAfter == guardSeed &&
+                MasterWorkerStore.IsProbeProtected(original) &&
+                !MasterWorkerStore.IsProbeProtected(probeWs),
+                $"protected={guardProtected} reserved={(guardReserved is null ? "null" : guardReserved.Name)} " +
+                $"enabledAfter={guardEnabledAfter} unchanged={guardAfter == guardSeed} " +
+                $"originalProtected={MasterWorkerStore.IsProbeProtected(original)} " +
+                $"probeAllowed={!MasterWorkerStore.IsProbeProtected(probeWs)}");
+            Save();
+            try { Directory.Delete(guardWs, true); }
+            catch (Exception) { /* 临时目录清理失败不影响断言 */ }
+
             await OpenWorkspaceInProcessAsync(probeWs, null);
             var entered = await MwWaitAsync(() =>
                 _vm is { } v && string.Equals(v.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&

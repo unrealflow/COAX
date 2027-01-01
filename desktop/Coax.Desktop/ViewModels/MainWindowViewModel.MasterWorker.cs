@@ -34,6 +34,8 @@ public partial class MainWindowViewModel
     {
         reserved = false;
         var root = MasterWorkerStore.NormalizeRoot(workspace.Cwd);
+        // 探针运行未登记的工作区（真实仓库）不参与主从路由：不清理、不分配、不绑定槽位。
+        if (MasterWorkerStore.IsProbeProtected(root)) return null;
         if (replacing is not null && replacing.SlotName.Length > 0)
         {
             return new MasterWorkerSlot
@@ -120,6 +122,7 @@ public partial class MainWindowViewModel
         var workspace = runtime.Workspace;
         if (workspace is null) return text;
         var root = MasterWorkerStore.NormalizeRoot(workspace.Cwd);
+        if (MasterWorkerStore.IsProbeProtected(root)) return text;
         try
         {
             if (runtime.SlotRole == "master")
@@ -157,7 +160,7 @@ public partial class MainWindowViewModel
         if (!string.Equals(caller, McpPolicy.MasterCaller, StringComparison.Ordinal))
             return MasterWorkerError("MASTER_ONLY", "只有主从工作区的 Master 会话可以调用 chatacp-master");
         var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
-        if (!MasterWorkerStore.IsEnabled(root))
+        if (!MasterWorkerStore.IsEnabled(root) || MasterWorkerStore.IsProbeProtected(root))
             return MasterWorkerError("MASTER_WORKER_DISABLED", "该工作区未启用主从工作区模式");
         try
         {
@@ -578,7 +581,7 @@ public partial class MainWindowViewModel
         if (runtime.SlotRole != "worker" || runtime.Workspace is null) return;
         var state = runtime.Workspace;
         var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
-        if (!MasterWorkerStore.IsEnabled(root)) return;
+        if (MasterWorkerStore.IsProbeProtected(root) || !MasterWorkerStore.IsEnabled(root)) return;
         if (_deletingWorkers.Contains(WorkerKey(root, runtime.SlotName))) return;
         if (MasterWorkerStore.FindSlotByName(root, runtime.SlotName) is not { Role: "worker" }) return;
         var status = info.Kind switch
@@ -647,7 +650,7 @@ public partial class MainWindowViewModel
         try
         {
             var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
-            if (!MasterWorkerStore.IsEnabled(root)) return;
+            if (MasterWorkerStore.IsProbeProtected(root) || !MasterWorkerStore.IsEnabled(root)) return;
             gate = _masterNoticeDeliveryGates.GetOrAdd(root, _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync().ConfigureAwait(true);
             try
