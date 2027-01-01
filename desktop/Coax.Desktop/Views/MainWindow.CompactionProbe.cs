@@ -1,8 +1,11 @@
 #if COAX_PROBE
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -356,12 +359,25 @@ public partial class MainWindow
             lines.Add($"compact.assert.notification fail {notifyStart} {state}");
         }
 
-        // ── 回放：载入真实会话，卡片位置与原回合一致、摘要非空 ──
-        var replay = await ReplayCompactionAsync(sessionId);
+        // ── 回放：载入隔离副本，卡片位置与原回合一致、摘要非空；同时回归确定性长尾（dev1 样本式）场景 ──
+        var longTailId = _vm?.Cwd is { Length: > 0 } longTailCwd
+            ? CreateDeterministicLongTailSession(longTailCwd)
+            : "";
+        var replay = await ReplayCompactionAsync(sessionId, longTailId);
         lines.Add($"compact.assert.replay {(replay.Ok ? "pass" : "fail")} {replay.Detail}");
 
         WriteProbe(dir, "62-compaction.probe.txt", lines);
     }
+
+    private const int CompactionActiveWriteSeconds = 30;
+    private const int CompactionMaxSampleBytes = 64 * 1024 * 1024;
+
+    private sealed record CompactionSnapshot(
+        byte[] Updates, string? Summary, IReadOnlyDictionary<string, byte[]> Checkpoints);
+
+    private readonly record struct CompactionMarkerInfo(int LineIndex, string? CheckpointId, string CheckpointFile);
+
+    private sealed record LongTailFixtureInfo(string CheckpointId, string CheckpointFile);
 
     /// <summary>把真实样本会话复制进隔离 grok-home；返回 <c>ok …</c> 或 <c>fail …</c>。</summary>
     private string CopySampleSession()
@@ -369,129 +385,590 @@ public partial class MainWindow
         var home = GrokSessionDisk.HomeOverride;
         if (string.IsNullOrWhiteSpace(home)) return "fail no-grok-home-override";
         if (_vm is not { } vm || string.IsNullOrWhiteSpace(vm.Cwd)) return "fail no-cwd";
-
+        var cwd = vm.Cwd;
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".grok", "sessions");
-        // 样本目录名按工作区 cwd 的 Grok 编码（反斜杠 / 冒号 / 驱动盘大小写）逐个候选探测；
-        // 旧样本缺失时自动选压缩事件落在尾部回放窗口内、带 checkpoint 文件的真实会话。
-        var resolved = ResolveCompactionSample(vm.Cwd, profileRoot);
-        if (resolved is null) return "fail source-missing for cwd=" + vm.Cwd;
-        var (source, sampleId) = resolved.Value;
-        _compactionSampleSession = sampleId;
-
+        // 隔离副本使用全新会话 id：真实工作区里同一 id 的会话可能仍在写入，而 SessionDiscovery
+        // 会跨 home 按更新时间取最新目录；沿用原 id 会让回放读到真实文件而不是隔离夹具。
+        var fixtureId = Guid.NewGuid().ToString("D");
         var dest = Path.Combine(GrokSessionDisk.GetGrokSessionsRoot(home),
-            GrokSessionDisk.GrokEncodeDirName(vm.Cwd), sampleId);
-        Directory.CreateDirectory(dest);
-        foreach (var name in new[] { "updates.jsonl", "summary.json" })
+            GrokSessionDisk.GrokEncodeDirName(cwd), fixtureId);
+        var overrideValue = Environment.GetEnvironmentVariable("COAX_PROBE_COMPACTION_SESSION");
+        string sourceLabel;
+        if (!string.IsNullOrWhiteSpace(overrideValue))
         {
-            var from = Path.Combine(source, name);
-            if (File.Exists(from)) File.Copy(from, Path.Combine(dest, name), overwrite: true);
+            var overrideDir = ResolveOverrideSampleDir(cwd, profileRoot, overrideValue.Trim());
+            if (overrideDir is null) return "fail override-source-missing:" + overrideValue.Trim();
+            if (!TryCaptureStableSample(overrideDir, out var overrideSnapshot, out var overrideWhy))
+                return "fail override-unstable:" + overrideWhy;
+            var marker = default(CompactionMarkerInfo);
+            if (!TryAnalyzeCompactionSnapshot(overrideSnapshot!, out marker, out var overrideAnalyzeWhy))
+            {
+                // 显式调试样本允许没有标准配对；沿用旧的「第一个 checkpoint 文件」兜底。
+                var firstCp = overrideSnapshot!.Checkpoints.Keys.OrderBy(k => k, StringComparer.Ordinal).FirstOrDefault();
+                if (firstCp is null) return "fail override-no-checkpoint:" + overrideAnalyzeWhy;
+                marker = new CompactionMarkerInfo(-1, Path.GetFileNameWithoutExtension(firstCp),
+                    "compaction_checkpoints/" + firstCp);
+            }
+            WriteSnapshotFixture(dest, fixtureId, cwd, overrideSnapshot!);
+            _compactionCheckpointId = marker.CheckpointId ?? Path.GetFileNameWithoutExtension(marker.CheckpointFile);
+            _compactionCheckpointFile = marker.CheckpointFile;
+            sourceLabel = "override:" + Path.GetFileName(overrideDir.TrimEnd('\\', '/'));
         }
-        var checkpoints = Path.Combine(source, "compaction_checkpoints");
-        if (Directory.Exists(checkpoints))
+        else
         {
-            var target = Path.Combine(dest, "compaction_checkpoints");
-            Directory.CreateDirectory(target);
-            foreach (var file in Directory.EnumerateFiles(checkpoints, "*.json"))
-                File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
+            var candidates = PickSuitableCompactionSources(cwd, profileRoot, out var skipped);
+            CompactionSnapshot? snapshot = null;
+            CompactionMarkerInfo pickedMarker = default;
+            string? pickedId = null;
+            foreach (var candidate in candidates)
+            {
+                if (!TryCaptureStableSample(candidate.Dir, out var candidateSnapshot, out _)) continue;
+                if (!TryAnalyzeCompactionSnapshot(candidateSnapshot!, out var candidateMarker, out _)) continue;
+                snapshot = candidateSnapshot;
+                pickedMarker = candidateMarker;
+                pickedId = candidate.Id;
+                break;
+            }
+            if (snapshot is not null && pickedId is not null)
+            {
+                WriteSnapshotFixture(dest, fixtureId, cwd, snapshot);
+                _compactionCheckpointId = pickedMarker.CheckpointId ??
+                                          Path.GetFileNameWithoutExtension(pickedMarker.CheckpointFile);
+                _compactionCheckpointFile = pickedMarker.CheckpointFile;
+                sourceLabel = "real:" + pickedId;
+            }
+            else
+            {
+                // 没有合适/安静的样本，或候选在拷贝瞬间被追加：走确定性长尾夹具，结果与环境状态无关。
+                var info = WriteDeterministicLongTailBase(dest, fixtureId, cwd);
+                _compactionCheckpointId = info.CheckpointId;
+                _compactionCheckpointFile = info.CheckpointFile;
+                sourceLabel = "deterministic-long-tail" + (string.IsNullOrEmpty(skipped) ? "" : "(" + skipped + ")");
+            }
         }
-        var copied = Path.Combine(dest, "compaction_checkpoints");
-        var firstCheckpoint = Directory.Exists(copied)
-            ? Directory.EnumerateFiles(copied, "*.json").OrderBy(p => p, StringComparer.Ordinal).FirstOrDefault()
-            : null;
-        if (firstCheckpoint is not null)
-        {
-            var name = Path.GetFileName(firstCheckpoint);
-            _compactionCheckpointId = Path.GetFileNameWithoutExtension(firstCheckpoint);
-            _compactionCheckpointFile = "compaction_checkpoints/" + name;
-        }
-        // 列表 / 查找按目录更新时间取最新：隔离副本必须赢过真实会话，否则读到 ~/.grok 的那份。
-        File.SetLastWriteTimeUtc(Path.Combine(dest, "summary.json"), DateTime.UtcNow);
-        var fixture = AppendReplayFixture(dest, sampleId);
+        _compactionSampleSession = fixtureId;
+        var summaryPath = Path.Combine(dest, "summary.json");
+        if (File.Exists(summaryPath)) File.SetLastWriteTimeUtc(summaryPath, DateTime.UtcNow);
+        var fixture = AppendReplayFixture(dest, fixtureId);
         if (!fixture.StartsWith("ok", StringComparison.Ordinal)) return "fail replay-fixture " + fixture;
-        return "ok sample=" + sampleId + " dest=" + dest + " " + fixture;
+        return "ok sample=" + fixtureId + " source=" + sourceLabel + " dest=" + dest + " " + fixture;
     }
 
-    /// <summary>选择可用的真实压缩样本：显式环境变量 → 旧固定样本 → 自动发现尾部窗口内的真实压缩会话。</summary>
-    private static (string SourceDir, string SampleId)? ResolveCompactionSample(string cwd, string profileRoot)
+    private static string? ResolveOverrideSampleDir(string cwd, string profileRoot, string selected)
     {
-        var selected = Environment.GetEnvironmentVariable("COAX_PROBE_COMPACTION_SESSION");
-        if (!string.IsNullOrWhiteSpace(selected))
-        {
-            var trimmed = selected.Trim();
-            if (Directory.Exists(trimmed) && File.Exists(Path.Combine(trimmed, "updates.jsonl")))
-                return (trimmed, Path.GetFileName(trimmed.TrimEnd('\\', '/')));
-            foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd))
-            {
-                var candidate = Path.Combine(profileRoot, dir, trimmed);
-                if (File.Exists(Path.Combine(candidate, "updates.jsonl"))) return (candidate, trimmed);
-            }
-            return null;
-        }
-        var roots = new List<string>();
+        if (Directory.Exists(selected) && File.Exists(Path.Combine(selected, "updates.jsonl")))
+            return Path.GetFullPath(selected);
         foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd))
-            roots.Add(Path.Combine(profileRoot, dir));
-        if (Directory.Exists(profileRoot))
-            roots.AddRange(Directory.EnumerateDirectories(profileRoot));
-        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (!Directory.Exists(root)) continue;
-            var legacy = Path.Combine(root, CompactionSampleSession);
-            if (File.Exists(Path.Combine(legacy, "updates.jsonl"))) return (legacy, CompactionSampleSession);
-            string? bestId = null;
-            long bestLen = long.MaxValue;
-            foreach (var sessionDir in Directory.EnumerateDirectories(root))
-            {
-                var updates = Path.Combine(sessionDir, "updates.jsonl");
-                if (!File.Exists(updates)) continue;
-                var len = new FileInfo(updates).Length;
-                if (len >= bestLen || len > 64L * 1024 * 1024) continue;
-                if (!HasReplayableCompaction(updates, len)) continue;
-                bestId = Path.GetFileName(sessionDir);
-                bestLen = len;
-            }
-            if (bestId is not null) return (Path.Combine(root, bestId), bestId);
+            var candidate = Path.Combine(profileRoot, dir, selected);
+            if (File.Exists(Path.Combine(candidate, "updates.jsonl"))) return candidate;
         }
         return null;
     }
 
-    /// <summary>只看尾部回放窗口（2MB / 800 行）内是否有真实的压缩完成事件与 checkpoint 文件。</summary>
-    private static bool HasReplayableCompaction(string updates, long length)
+    private static bool IsSessionActivelyWriting(string sessionDir)
+    {
+        var now = DateTime.UtcNow;
+        foreach (var name in new[] { "updates.jsonl", "summary.json" })
+        {
+            var path = Path.Combine(sessionDir, name);
+            try
+            {
+                if (File.Exists(path) &&
+                    (now - File.GetLastWriteTimeUtc(path)).TotalSeconds < CompactionActiveWriteSeconds)
+                    return true;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<(string Dir, string Id, long Length)> PickSuitableCompactionSources(
+        string cwd, string profileRoot, out string skipped)
+    {
+        var candidates = new List<(string Dir, string Id, long Length)>();
+        var skipList = new List<string>();
+        var roots = new List<string>();
+        foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd))
+            roots.Add(Path.Combine(profileRoot, dir));
+        if (Directory.Exists(profileRoot))
+            roots.AddRange(Directory.EnumerateDirectories(profileRoot).OrderBy(d => d, StringComparer.Ordinal));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(root)) continue;
+            foreach (var sessionDir in Directory.EnumerateDirectories(root).OrderBy(d => d, StringComparer.Ordinal))
+            {
+                if (!seen.Add(sessionDir)) continue;
+                var updates = Path.Combine(sessionDir, "updates.jsonl");
+                if (!File.Exists(updates)) continue;
+                long length;
+                try { length = new FileInfo(updates).Length; }
+                catch (Exception) { continue; }
+                if (length <= 0 || length > CompactionMaxSampleBytes) continue;
+                var id = Path.GetFileName(sessionDir);
+                if (IsSessionActivelyWriting(sessionDir))
+                {
+                    skipList.Add(id + ":active");
+                    continue;
+                }
+                if (!TryAnalyzeCompactionFile(sessionDir, length, out var why))
+                {
+                    skipList.Add(id + ":" + why);
+                    continue;
+                }
+                candidates.Add((sessionDir, id, length));
+            }
+        }
+        skipped = skipList.Count == 0 ? "" : string.Join(",", skipList.Take(4));
+        return candidates.OrderBy(c => c.Length).ThenBy(c => c.Id, StringComparer.Ordinal).ToList();
+    }
+
+    private static bool TryAnalyzeCompactionFile(string sessionDir, long length, out string why)
+    {
+        why = "";
+        try
+        {
+            var updates = Path.Combine(sessionDir, "updates.jsonl");
+            using var stream = new FileStream(updates, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length < length) { why = "shrunk"; return false; }
+            if (!EndsWithNewline(updates)) { why = "incomplete-tail"; return false; }
+            var tailStart = Math.Max(0, length - GrokTranscriptLog.WindowBytes);
+            stream.Seek(tailStart, SeekOrigin.Begin);
+            var tail = new byte[length - tailStart];
+            var read = 0;
+            while (read < tail.Length)
+            {
+                var n = stream.Read(tail, read, tail.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            if (read != tail.Length) { why = "short-tail"; return false; }
+            return AnalyzeCompactionTail(tail, length, tailStart > 0,
+                file => LoadCheckpointFromDirectory(sessionDir, file), out _, out why);
+        }
+        catch (Exception ex)
+        {
+            why = ex.GetType().Name;
+            return false;
+        }
+    }
+
+    private static bool EndsWithNewline(string path)
     {
         try
         {
-            var tail = (int)Math.Min(length, GrokTranscriptLog.WindowBytes);
-            var buffer = new byte[tail];
-            using (var stream = new FileStream(updates, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            {
-                stream.Seek(length - tail, SeekOrigin.Begin);
-                var read = 0;
-                while (read < tail)
-                {
-                    var n = stream.Read(buffer, read, tail - read);
-                    if (n <= 0) break;
-                    read += n;
-                }
-                if (read != tail) return false;
-            }
-            var text = System.Text.Encoding.UTF8.GetString(buffer);
-            if (!text.Contains("\"sessionUpdate\":\"auto_compact_completed\"", StringComparison.Ordinal)) return false;
-            var lines = text.Split('\n');
-            var first = tail < length ? 1 : 0;
-            for (var i = lines.Length - 1; i >= first; i--)
-            {
-                var line = lines[i];
-                if (!line.Contains("\"sessionUpdate\":\"auto_compact_completed\"", StringComparison.Ordinal)) continue;
-                if (!line.Contains("\"method\":\"_x.ai/session/update\"", StringComparison.Ordinal)) continue;
-                if (lines.Length - 1 - i > GrokTranscriptLog.WindowLines) return false;
-                var dir = Path.Combine(Path.GetDirectoryName(updates)!, "compaction_checkpoints");
-                return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.json").Any();
-            }
-            return false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length <= 0) return false;
+            stream.Seek(-1, SeekOrigin.End);
+            return stream.ReadByte() == '\n';
         }
         catch (Exception)
         {
             return false;
+        }
+    }
+
+    private static JsonObject? LoadCheckpointFromDirectory(string sessionDir, string checkpointFile)
+    {
+        try
+        {
+            var path = Path.Combine(sessionDir, checkpointFile.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(path)) return null;
+            return JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryAnalyzeCompactionSnapshot(CompactionSnapshot snapshot,
+        out CompactionMarkerInfo marker, out string why)
+    {
+        marker = default;
+        why = "";
+        var length = snapshot.Updates.Length;
+        var start = Math.Max(0, length - GrokTranscriptLog.WindowBytes);
+        var tail = new byte[length - start];
+        Buffer.BlockCopy(snapshot.Updates, start, tail, 0, tail.Length);
+        return AnalyzeCompactionTail(tail, length, start > 0, file =>
+        {
+            if (!snapshot.Checkpoints.TryGetValue(Path.GetFileName(file), out var bytes)) return null;
+            try { return JsonNode.Parse(bytes) as JsonObject; }
+            catch (Exception) { return null; }
+        }, out marker, out why);
+    }
+
+    /// <summary>
+    /// 真实样本必须满足：尾部窗口内恰好一对压缩事件（先 checkpoint 后 completed）、checkpoint 摘要可读，
+    /// 且 completed 落在窗口后半段（行数 / 字节都不超过窗口一半）、压缩后用户回合不超过保护阈值，
+    /// 保证回放补页与行预算不会把首卡裁掉。
+    /// </summary>
+    private static bool AnalyzeCompactionTail(byte[] tailBytes, long fullLength, bool tailStartsMidFile,
+        Func<string, JsonObject?> loadCheckpoint, out CompactionMarkerInfo marker, out string why)
+    {
+        marker = default;
+        why = "";
+        if (tailBytes.Length == 0) { why = "empty-tail"; return false; }
+        var start = 0;
+        if (tailStartsMidFile)
+        {
+            var nl = Array.IndexOf(tailBytes, (byte)'\n');
+            if (nl < 0) { why = "no-newline"; return false; }
+            start = nl + 1;
+        }
+        var lines = new List<(string Text, long StartAbs, long EndAbs)>();
+        var from = start;
+        while (from < tailBytes.Length)
+        {
+            var nl = Array.IndexOf(tailBytes, (byte)'\n', from, tailBytes.Length - from);
+            if (nl < 0) break;
+            var text = Encoding.UTF8.GetString(tailBytes, from, nl - from);
+            lines.Add((text, fullLength - tailBytes.Length + from, fullLength - tailBytes.Length + nl + 1));
+            from = nl + 1;
+        }
+        if (lines.Count > GrokTranscriptLog.WindowLines)
+            lines = lines.GetRange(lines.Count - GrokTranscriptLog.WindowLines, GrokTranscriptLog.WindowLines);
+        var checkpoints = new List<(int Idx, string? Id, string File)>();
+        var completions = new List<int>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var text = lines[i].Text;
+            if (!text.Contains("\"compaction_checkpoint\"", StringComparison.Ordinal) &&
+                !text.Contains("\"auto_compact_completed\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                if (JsonNode.Parse(text) is not JsonObject root || root["params"] is not JsonObject parameters) continue;
+                var update = GrokUpdate.Parse(parameters);
+                if (update.Kind == GrokUpdateKind.CompactionCheckpoint &&
+                    update.Compaction is { CheckpointFile.Length: > 0 } cp)
+                    checkpoints.Add((i, cp.CheckpointId, cp.CheckpointFile));
+                else if (update.Kind == GrokUpdateKind.AutoCompactCompleted)
+                    completions.Add(i);
+            }
+            catch (Exception)
+            {
+                // 半行 / 坏行：忽略，不当作压缩事件。
+            }
+        }
+        if (checkpoints.Count != 1 || completions.Count != 1)
+        {
+            why = $"pairs={checkpoints.Count}/{completions.Count}";
+            return false;
+        }
+        var cpEvent = checkpoints[0];
+        var doneIdx = completions[0];
+        if (cpEvent.Idx >= doneIdx) { why = "pair-order"; return false; }
+        var postLines = lines.Count - 1 - doneIdx;
+        var postBytes = fullLength - lines[doneIdx].EndAbs;
+        if (postLines > GrokTranscriptLog.WindowLines / 2 ||
+            postBytes > GrokTranscriptLog.WindowBytes / 2)
+        {
+            why = $"too-far-post lines={postLines} bytes={postBytes}";
+            return false;
+        }
+        var postUsers = 0;
+        for (var i = doneIdx + 1; i < lines.Count; i++)
+            if (lines[i].Text.Contains("\"sessionUpdate\":\"user_message_chunk\"", StringComparison.Ordinal))
+                postUsers++;
+        if (postUsers >= SessionRuntime.HistoryProtectedTurns)
+        {
+            why = "post-users=" + postUsers;
+            return false;
+        }
+        var checkpoint = loadCheckpoint(cpEvent.File);
+        if (checkpoint is null) { why = "checkpoint-missing"; return false; }
+        if (string.IsNullOrWhiteSpace(CompactionCheckpoint.ExtractSummary(checkpoint)))
+        {
+            why = "summary-empty";
+            return false;
+        }
+        marker = new CompactionMarkerInfo(cpEvent.Idx, cpEvent.Id, cpEvent.File);
+        return true;
+    }
+
+    private static bool TryCaptureStableSample(string sourceDir, out CompactionSnapshot? snapshot, out string why)
+    {
+        snapshot = null;
+        why = "";
+        var updates = Path.Combine(sourceDir, "updates.jsonl");
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var info = new FileInfo(updates);
+                if (!info.Exists) { why = "updates-missing"; return false; }
+                var length = info.Length;
+                if (length <= 0 || length > CompactionMaxSampleBytes)
+                {
+                    why = "size=" + length;
+                    return false;
+                }
+                var mtime = info.LastWriteTimeUtc;
+                var bytes = new byte[length];
+                using (var stream = new FileStream(updates, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var read = 0;
+                    while (read < bytes.Length)
+                    {
+                        var n = stream.Read(bytes, read, bytes.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read != bytes.Length)
+                    {
+                        why = "short-read";
+                        Thread.Sleep(25);
+                        continue;
+                    }
+                }
+                info.Refresh();
+                if (info.Length != length || info.LastWriteTimeUtc != mtime)
+                {
+                    why = "changed-during-read";
+                    Thread.Sleep(25);
+                    continue;
+                }
+                if (bytes[^1] != (byte)'\n') { why = "incomplete-tail"; continue; }
+                try { _ = new UTF8Encoding(false, true).GetString(bytes); }
+                catch (Exception)
+                {
+                    why = "invalid-utf8";
+                    continue;
+                }
+                string? summary = null;
+                var summaryPath = Path.Combine(sourceDir, "summary.json");
+                if (File.Exists(summaryPath)) summary = File.ReadAllText(summaryPath);
+                var cps = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                var cpDir = Path.Combine(sourceDir, "compaction_checkpoints");
+                if (Directory.Exists(cpDir))
+                {
+                    foreach (var file in Directory.EnumerateFiles(cpDir, "*.json")
+                                 .OrderBy(p => Path.GetFileName(p), StringComparer.Ordinal))
+                        cps[Path.GetFileName(file)] = File.ReadAllBytes(file);
+                }
+                snapshot = new CompactionSnapshot(bytes, summary, cps);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                why = ex.GetType().Name + ":" + ex.Message;
+                Thread.Sleep(25);
+            }
+        }
+        return false;
+    }
+
+    private static string? ExtractSessionIdFromUpdates(byte[] updates)
+    {
+        try
+        {
+            var text = Encoding.UTF8.GetString(updates);
+            var nl = text.IndexOf('\n');
+            var first = nl >= 0 ? text[..nl] : text;
+            if (JsonNode.Parse(first) is JsonObject root &&
+                root["params"] is JsonObject parameters &&
+                parameters["sessionId"] is JsonValue idValue &&
+                idValue.TryGetValue<string>(out var id) && !string.IsNullOrEmpty(id))
+                return id;
+        }
+        catch (Exception)
+        {
+            // 坏首行按没有旧 id 处理（只做兜底替换）。
+        }
+        return null;
+    }
+
+    private static void WriteSnapshotFixture(string dest, string fixtureId, string cwd, CompactionSnapshot snapshot)
+    {
+        Directory.CreateDirectory(dest);
+        var cpDir = Path.Combine(dest, "compaction_checkpoints");
+        Directory.CreateDirectory(cpDir);
+        var oldId = ExtractSessionIdFromUpdates(snapshot.Updates);
+        var updatesText = Encoding.UTF8.GetString(snapshot.Updates);
+        if (!string.IsNullOrEmpty(oldId) && oldId != fixtureId)
+            updatesText = updatesText.Replace(oldId, fixtureId, StringComparison.Ordinal);
+        File.WriteAllText(Path.Combine(dest, "updates.jsonl"), updatesText, new UTF8Encoding(false));
+        foreach (var pair in snapshot.Checkpoints)
+        {
+            var body = Encoding.UTF8.GetString(pair.Value);
+            if (!string.IsNullOrEmpty(oldId) && oldId != fixtureId)
+                body = body.Replace(oldId, fixtureId, StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(cpDir, pair.Key), body, new UTF8Encoding(false));
+        }
+        string summary;
+        if (!string.IsNullOrWhiteSpace(snapshot.Summary))
+        {
+            summary = snapshot.Summary!;
+            if (!string.IsNullOrEmpty(oldId) && oldId != fixtureId)
+                summary = summary.Replace(oldId, fixtureId, StringComparison.Ordinal);
+        }
+        else
+        {
+            summary = new JsonObject
+            {
+                ["info"] = new JsonObject { ["id"] = fixtureId, ["cwd"] = cwd },
+                ["created_at"] = DateTimeOffset.UtcNow.ToString("o"),
+                ["updated_at"] = DateTimeOffset.UtcNow.ToString("o"),
+                ["current_model_id"] = "grok-4.7",
+                ["num_chat_messages"] = 12,
+            }.ToJsonString();
+        }
+        File.WriteAllText(Path.Combine(dest, "summary.json"), summary, new UTF8Encoding(false));
+    }
+
+    private static string JsonEnvelope(string method, string sessionId, JsonObject update) =>
+        new JsonObject
+        {
+            ["method"] = method,
+            ["params"] = new JsonObject
+            {
+                ["sessionId"] = sessionId,
+                ["update"] = update,
+            },
+        }.ToJsonString();
+
+    private static void AddLongTailToolPair(List<string> lines, string sessionId, string id, string payload)
+    {
+        var toolId = "longtail-" + id;
+        lines.Add(JsonEnvelope("session/update", sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call",
+            ["toolCallId"] = toolId,
+            ["title"] = "longtail " + id,
+            ["kind"] = "execute",
+            ["status"] = "pending",
+        }));
+        lines.Add(JsonEnvelope("session/update", sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = toolId,
+            ["status"] = "completed",
+            ["content"] = new JsonArray((JsonNode)new JsonObject
+            {
+                ["type"] = "content",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = payload },
+            }),
+        }));
+    }
+
+    /// <summary>
+    /// 确定性的 dev1 样本式夹具：先前历史超过 2MB 尾部窗口，窗口内先出现
+    /// <c>_x.ai/session/update</c> 的 auto_compact_started / compaction_checkpoint /
+    /// auto_compact_completed，压缩后仍有大量工具更新，且尾部用户回合不足 3 个以触发补页。
+    /// </summary>
+    private static LongTailFixtureInfo WriteDeterministicLongTailBase(string dest, string sessionId, string cwd)
+    {
+        Directory.CreateDirectory(dest);
+        var cpDir = Path.Combine(dest, "compaction_checkpoints");
+        Directory.CreateDirectory(cpDir);
+        var checkpointId = Guid.NewGuid().ToString("D");
+        var checkpointFile = "compaction_checkpoints/" + checkpointId + ".json";
+        const string summaryLead =
+            "This session is being continued from a previous conversation that ran out of context. " +
+            "The summary below covers the earlier portion of the conversation.";
+        var checkpoint = new JsonObject
+        {
+            ["checkpoint_id"] = checkpointId,
+            ["compacted_history"] = new JsonArray
+            {
+                (JsonNode)new JsonObject
+                {
+                    ["type"] = "user",
+                    ["synthetic_reason"] = "compaction_meta",
+                    ["content"] = new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = summaryLead + "\n确定性长尾回归夹具摘要：压缩后仍有大量工具更新。",
+                    },
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(cpDir, checkpointId + ".json"), checkpoint.ToJsonString(),
+            new UTF8Encoding(false));
+
+        var lines = new List<string>();
+        // 早先历史：放在尾部 2MB 窗口之外，回放收尾补页时读回并补足用户回合。
+        for (var i = 0; i < 4; i++)
+            lines.Add(ReplayLine(sessionId, "user_message_chunk", "确定性长尾夹具：早先用户消息 " + i));
+        lines.Add(ReplayLine(sessionId, "agent_message_chunk", "确定性长尾夹具：早先助手回复。"));
+        const int preToolPairs = 80;
+        const int postToolPairs = 45;
+        var big = new string('a', 16500);
+        for (var i = 0; i < preToolPairs; i++)
+            AddLongTailToolPair(lines, sessionId, "pre-" + i, big);
+        lines.Add(ReplayLine(sessionId, "agent_message_chunk", "确定性长尾夹具：压缩前最后一条助手正文。"));
+        lines.Add(JsonEnvelope("_x.ai/session/update", sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "auto_compact_started",
+            ["tokens_used"] = 425543,
+            ["context_window"] = 500000,
+            ["percentage"] = 85,
+            ["reason"] = "Context window 85% full",
+        }));
+        lines.Add(JsonEnvelope("_x.ai/session/update", sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "compaction_checkpoint",
+            ["checkpoint_id"] = checkpointId,
+            ["prompt_index_at_compaction"] = 2,
+            ["checkpoint_file"] = checkpointFile,
+            ["schema_version"] = 1,
+            ["created_at"] = "2027-01-01T15:05:32.141800+00:00",
+        }));
+        lines.Add(JsonEnvelope("_x.ai/session/update", sessionId, new JsonObject
+        {
+            ["sessionUpdate"] = "auto_compact_completed",
+            ["tokens_before"] = 425543,
+            ["tokens_after"] = 20167,
+            ["elapsed_ms"] = 21835,
+            ["summary_preview"] = null,
+        }));
+        lines.Add(ReplayLine(sessionId, "user_message_chunk", "确定性长尾夹具：压缩后继续问工具结果。"));
+        lines.Add(ReplayLine(sessionId, "agent_thought_chunk", "确定性长尾夹具：压缩后思考。"));
+        for (var i = 0; i < postToolPairs; i++)
+            AddLongTailToolPair(lines, sessionId, "post-" + i, big);
+        lines.Add(ReplayLine(sessionId, "agent_message_chunk", "确定性长尾夹具：第二次压缩前正文。"));
+        File.WriteAllText(Path.Combine(dest, "updates.jsonl"), string.Join('\n', lines) + "\n",
+            new UTF8Encoding(false));
+        var summary = new JsonObject
+        {
+            ["info"] = new JsonObject
+            {
+                ["id"] = sessionId,
+                ["cwd"] = cwd,
+                ["title"] = "compaction long-tail fixture",
+            },
+            ["session_summary"] = "compaction long-tail fixture",
+            ["created_at"] = "2027-01-01T15:00:00Z",
+            ["updated_at"] = "2027-01-01T15:05:32Z",
+            ["current_model_id"] = "grok-4.7",
+            ["num_chat_messages"] = 12,
+        };
+        File.WriteAllText(Path.Combine(dest, "summary.json"), summary.ToJsonString(), new UTF8Encoding(false));
+        return new LongTailFixtureInfo(checkpointId, checkpointFile);
+    }
+
+    private static string CreateDeterministicLongTailSession(string cwd)
+    {
+        try
+        {
+            var home = GrokSessionDisk.HomeOverride;
+            if (string.IsNullOrWhiteSpace(home)) return "";
+            var id = Guid.NewGuid().ToString("D");
+            var dest = Path.Combine(GrokSessionDisk.GetGrokSessionsRoot(home),
+                GrokSessionDisk.GrokEncodeDirName(cwd), id);
+            WriteDeterministicLongTailBase(dest, id, cwd);
+            var fixture = AppendReplayFixture(dest, id);
+            return fixture.StartsWith("ok", StringComparison.Ordinal) ? id : "";
+        }
+        catch (Exception)
+        {
+            return "";
         }
     }
 
@@ -565,7 +1042,18 @@ public partial class MainWindow
             + JsonValue.Create(sessionId)!.ToJsonString() + ",\"update\":" + update + "}}";
     }
 
-    private async Task<(bool Ok, string Detail)> ReplayCompactionAsync(string sessionId)
+    private async Task<(bool Ok, string Detail)> ReplayCompactionAsync(string sessionId, string longTailSessionId)
+    {
+        var primary = await ReplayOneCompactionAsync(sessionId);
+        var longTail = longTailSessionId.Length > 0
+            ? await ReplayOneCompactionAsync(longTailSessionId)
+            : (Ok: false, Detail: "missing");
+        // 主样本与确定性长尾回归样本都必须通过；把长尾字段并入同一断言，探针断言总数保持 8 项。
+        var ok = primary.Ok && longTail.Ok;
+        return (ok, primary.Detail + $" | longTailOk={longTail.Ok} longTail=({longTail.Detail})");
+    }
+
+    private async Task<(bool Ok, string Detail)> ReplayOneCompactionAsync(string sessionId)
     {
         if (_vm is not { } vm) return (false, "no-vm");
         if (vm.ActiveSessionRuntime is not { } runtime) return (false, "no-runtime");
@@ -574,8 +1062,19 @@ public partial class MainWindow
         // 不再走 session/load（首轮 mock 回合在飞时 runtime.Busy 会直接拒绝载入）。
         var applied = await Dispatcher.UIThread.InvokeAsync(() =>
         {
+            // 上一轮回放收尾会置 SuppressReplay，二次回放前必须清零，否则回放更新会被整批丢弃；
+            // 同时清掉 ToolRows 字典等会话级索引，避免同名工具沿用到上一轮 Rows 里已被摘掉的旧行。
+            runtime.SuppressReplay = false;
             runtime.Rows.Clear();
+            runtime.ToolRows.Clear();
+            runtime.ClearSubagentState();
+            runtime.ResetRowSeq();
+            runtime.ResetRevealed();
+            runtime.ResetCompactionSummary();
+            runtime.RowWindowPinned = false;
+            runtime.RowWindowStart = 0;
             runtime.Transcript = GrokTranscriptLog.Open(sessionId, vm.Cwd);
+            runtime.BeginLoad(sessionId);
             vm.SessionHost.RebuildDisplayWindow(runtime);
             return runtime.Transcript is null ? -1 : 0;
         });
@@ -596,7 +1095,8 @@ public partial class MainWindow
             if (cards.Count >= 2 && cards.All(c => !c.Pending)) break;
         }
 
-        if (cards.Count < 2) return (false, $"applied={replayResult.Applied} cards={cards.Count} (expected 2)");
+        if (cards.Count < 2)
+            return (false, $"applied={replayResult.Applied} cards={cards.Count} (expected 2)");
         var detail = await Dispatcher.UIThread.InvokeAsync(() =>
         {
             var vmNow = _vm!;
@@ -631,18 +1131,21 @@ public partial class MainWindow
                    $"secondLen={(summaries.Count > 1 ? summaries[1].Length : -1)} " +
                    $"secondMeta='{last.MetaText}' toolAfter={toolAfter} display={display}";
         });
-        var ok = detail.Contains("cards=2 ", StringComparison.Ordinal) &&
-                 !detail.Contains("pending=True", StringComparison.Ordinal) &&
-                 detail.Contains("distinct=True", StringComparison.Ordinal) &&
-                 detail.Contains("postBody=True", StringComparison.Ordinal) &&
-                 detail.Contains("oldIntact=True", StringComparison.Ordinal) &&
-                 detail.Contains("orderOk=True", StringComparison.Ordinal) &&
-                 detail.Contains("ownSummaries=True", StringComparison.Ordinal) &&
-                 detail.Contains("secondMeta='15k → 900 tokens · 1.0s'", StringComparison.Ordinal) &&
-                 detail.Contains("toolAfter=True", StringComparison.Ordinal) &&
-                 detail.Contains("display=True", StringComparison.Ordinal);
+        var ok = ReplayDetailOk(detail);
         return (ok, detail);
     }
+
+    private static bool ReplayDetailOk(string detail) =>
+        detail.Contains("cards=2 ", StringComparison.Ordinal) &&
+        !detail.Contains("pending=True", StringComparison.Ordinal) &&
+        detail.Contains("distinct=True", StringComparison.Ordinal) &&
+        detail.Contains("postBody=True", StringComparison.Ordinal) &&
+        detail.Contains("oldIntact=True", StringComparison.Ordinal) &&
+        detail.Contains("orderOk=True", StringComparison.Ordinal) &&
+        detail.Contains("ownSummaries=True", StringComparison.Ordinal) &&
+        detail.Contains("secondMeta='15k → 900 tokens · 1.0s'", StringComparison.Ordinal) &&
+        detail.Contains("toolAfter=True", StringComparison.Ordinal) &&
+        detail.Contains("display=True", StringComparison.Ordinal);
 
     private static GrokUpdate Text(GrokUpdateKind kind, string raw, string sessionId, string text) =>
         new(kind, raw, sessionId, text, null, [], new JsonObject(), new JsonObject());
