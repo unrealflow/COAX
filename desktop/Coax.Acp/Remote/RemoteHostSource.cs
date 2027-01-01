@@ -30,7 +30,9 @@ namespace CoaxRemote
         private static string _logPath;
         private static readonly object LogGate = new object();
         private static readonly object LeaderGate = new object();
+        private static readonly object GrokInstallGate = new object();
         private static readonly Dictionary<string, int> LeaderPids = new Dictionary<string, int>();
+        private const int GrokInstallTimeoutMs = 900000;
 
         public static int Main(string[] args)
         {
@@ -111,6 +113,10 @@ namespace CoaxRemote
                         return;
                     case "hello":
                         HandleHello(conn);
+                        client.Close();
+                        return;
+                    case "grok.install":
+                        HandleGrokInstall(conn);
                         client.Close();
                         return;
                     case "run":
@@ -275,6 +281,110 @@ namespace CoaxRemote
                 catch { }
             }
             return null;
+        }
+
+        private static string ResolveGrokExe()
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string grok = Path.Combine(home, ".grok", "bin", "grok.exe");
+            if (File.Exists(grok)) return grok;
+            string found = FindOnPath("grok.exe");
+            return found == null ? "" : found;
+        }
+
+        private static string ResolvePowerShellForInstall()
+        {
+            string windir = Environment.GetEnvironmentVariable("SystemRoot") ?? "C:\\Windows";
+            string full = Path.Combine(windir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (File.Exists(full)) return full;
+            string onPath = FindOnPath("powershell.exe");
+            if (!string.IsNullOrEmpty(onPath)) return onPath;
+            string pwsh = FindOnPath("pwsh.exe");
+            if (!string.IsNullOrEmpty(pwsh)) return pwsh;
+            return "powershell.exe";
+        }
+
+        private static string OutputTail(string stdout, string stderr)
+        {
+            string combined = ((stdout ?? "").TrimEnd() + "\n" + (stderr ?? "").TrimEnd()).Trim();
+            const int max = 1200;
+            if (combined.Length > max) return combined.Substring(combined.Length - max);
+            return combined;
+        }
+
+        private static void HandleGrokInstall(BufferedConnection conn)
+        {
+            lock (GrokInstallGate)
+            {
+                string existing = ResolveGrokExe();
+                if (existing.Length > 0)
+                {
+                    conn.WriteLine("ok\t" + Encode(existing));
+                    return;
+                }
+                ProcessStartInfo psi = new ProcessStartInfo(ResolvePowerShellForInstall());
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"irm https://x.ai/cli/install.ps1 | iex\"";
+                Process p = new Process();
+                p.StartInfo = psi;
+                MemoryStream mo = new MemoryStream();
+                MemoryStream me = new MemoryStream();
+                try
+                {
+                    p.Start();
+                }
+                catch (Exception ex)
+                {
+                    try { p.Dispose(); } catch { }
+                    conn.WriteLine("err\t" + Encode("installer start failed: " + ex.Message));
+                    return;
+                }
+                Process proc = p;
+                Task t1 = Task.Run(new Action(delegate { try { proc.StandardOutput.BaseStream.CopyTo(mo); } catch { } }));
+                Task t2 = Task.Run(new Action(delegate { try { proc.StandardError.BaseStream.CopyTo(me); } catch { } }));
+                bool exited = p.WaitForExit(GrokInstallTimeoutMs);
+                int code = -1;
+                if (!exited)
+                {
+                    try { KillTree(p.Id); } catch { }
+                    try { p.WaitForExit(3000); } catch { }
+                }
+                else
+                {
+                    code = p.ExitCode;
+                }
+                try { t1.Wait(3000); } catch { }
+                try { t2.Wait(3000); } catch { }
+                string stdout = Encoding.UTF8.GetString(mo.ToArray());
+                string stderr = Encoding.UTF8.GetString(me.ToArray());
+                try { p.Dispose(); } catch { }
+                if (!exited)
+                {
+                    string tailTimeout = OutputTail(stdout, stderr);
+                    conn.WriteLine("err\t" + Encode("installer timed out after " + GrokInstallTimeoutMs + " ms"
+                        + (tailTimeout.Length > 0 ? ": " + tailTimeout : "")));
+                    return;
+                }
+                string found = ResolveGrokExe();
+                if (code != 0)
+                {
+                    string tailFail = OutputTail(stdout, stderr);
+                    conn.WriteLine("err\t" + Encode("installer failed exit=" + code
+                        + (tailFail.Length > 0 ? ": " + tailFail : "")));
+                    return;
+                }
+                if (found.Length == 0)
+                {
+                    string tailMissing = OutputTail(stdout, stderr);
+                    conn.WriteLine("err\t" + Encode("installer finished but grok.exe not found"
+                        + (tailMissing.Length > 0 ? ": " + tailMissing : "")));
+                    return;
+                }
+                conn.WriteLine("ok\t" + Encode(found));
+            }
         }
 
         private static string QuoteArg(string arg)
@@ -1117,6 +1227,9 @@ namespace CoaxRemote
                     return;
                 case "hello":
                     HandleHello(conn);
+                    return;
+                case "grok.install":
+                    HandleGrokInstall(conn);
                     return;
                 case "run":
                     HandleRun(conn, f);

@@ -87,8 +87,10 @@ public sealed record SshTermReadResult(bool Exited, int? ExitCode, int Offset, b
 /// </summary>
 public sealed class SshRemote
 {
+    private const int GrokInstallTimeoutMs = 15 * 60 * 1000;
     private static readonly object Gate = new();
     private static readonly object LeaderGate = new();
+    private static readonly SemaphoreSlim GrokInstallGate = new(1, 1);
 
     private readonly SshConnectionOptions _options;
     private readonly Action<string>? _log;
@@ -878,6 +880,35 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
         var f = reply.Split('\t');
         if (f.Length < 5) throw new SshRemoteException("hello 应答字段不足：" + reply);
         return new SshHostProfile(UnB64(f[1]), UnB64(f[2]), UnB64(f[3]), UnB64(f[4]));
+    }
+
+    /// <summary>
+    /// 确保远端主机有可用的 grok：缺失时在远端运行官方安装脚本并更新 <see cref="Profile"/>。
+    /// 同步阻塞（长超时），async 调用方应放进 <see cref="Task.Run(Action)"/> 在后台线程执行。
+    /// </summary>
+    public string EnsureGrokExecutable(Action<string>? log)
+    {
+        if (!string.IsNullOrWhiteSpace(Profile.GrokExecutable)) return Profile.GrokExecutable;
+
+        GrokInstallGate.Wait();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(Profile.GrokExecutable)) return Profile.GrokExecutable;
+            log?.Invoke("[remote] grok not found; installing on host...");
+            var reply = CallWithTimeout(GrokInstallTimeoutMs + 60_000, "grok.install", B64(_stateToken));
+            var tab = reply.IndexOf('\t');
+            if (tab < 0) throw new SshRemoteException("远端 grok.install 应答格式非法：" + reply);
+            var path = UnB64(reply[(tab + 1)..]);
+            if (string.IsNullOrWhiteSpace(path))
+                throw new SshRemoteException("远端 grok.install 未返回可执行文件路径");
+            Profile = new SshHostProfile(Profile.Home, Profile.LocalAppData, path, Profile.ShellExe);
+            log?.Invoke("[remote] grok installed at " + path);
+            return path;
+        }
+        finally
+        {
+            GrokInstallGate.Release();
+        }
     }
 
     public SshStatInfo Stat(string path)

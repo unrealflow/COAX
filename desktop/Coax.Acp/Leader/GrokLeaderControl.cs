@@ -177,7 +177,7 @@ public static class GrokLeaderControl
             else
             {
                 var executable = string.IsNullOrWhiteSpace(options.ExecutablePath)
-                    ? GrokLocation.ResolveExecutable()
+                    ? await GrokLocation.EnsureExecutableAsync(log, ct).ConfigureAwait(false)
                     : options.ExecutablePath!;
                 var env = BuildEnv(options.Env);
                 var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);

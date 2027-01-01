@@ -141,6 +141,7 @@ internal sealed class GrokConnection
     internal async Task StartAsync(CancellationToken ct = default)
     {
         _intentionalStop = false;
+        await EnsureGrokExecutableAsync(ct).ConfigureAwait(false);
         WireClient(_client);
         if (_owner.Options.LeaderEnabled && await TryAttachLeaderAsync(ct).ConfigureAwait(false))
         {
@@ -298,8 +299,28 @@ internal sealed class GrokConnection
         }
     }
 
+    private async Task EnsureGrokExecutableAsync(CancellationToken ct)
+    {
+        // 逐字命令行预设（kimi / codex 等）与显式可执行文件不触发 Grok CLI 自动安装。
+        if (!string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)
+            || !string.IsNullOrWhiteSpace(_owner.Options.CommandOverride))
+            return;
+
+        if (_owner.Options.Remote is { } remote)
+        {
+            if (!string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable)) return;
+            // SshRemote 侧是同步长超时调用：放到后台线程，避免阻塞 UI 线程。
+            await Task.Run(() => remote.EnsureGrokExecutable(_owner.Options.Log), ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (GrokLocation.TryResolveExecutable() is not null) return;
+        await GrokLocation.EnsureExecutableAsync(_owner.Options.Log, ct).ConfigureAwait(false);
+    }
+
     private string? ResolveLaunchExecutable()
     {
+        if (!string.IsNullOrWhiteSpace(_owner.Options.CommandOverride)) return null;
         if (_owner.Options.Remote is { } remote) return RemoteLeaderExecutable(remote);
         return _owner.Options.ExecutablePath;
     }

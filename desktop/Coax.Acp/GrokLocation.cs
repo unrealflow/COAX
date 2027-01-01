@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Coax.Acp;
@@ -8,6 +9,10 @@ namespace Coax.Acp;
 /// </summary>
 public static class GrokLocation
 {
+    private const int InstallTimeoutMs = 15 * 60 * 1000;
+    private const int InstallOutputTailMax = 1200;
+    private static readonly SemaphoreSlim InstallGate = new(1, 1);
+
     public static string GrokHome => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok");
 
@@ -15,25 +20,175 @@ public static class GrokLocation
 
     private static bool IsWindows => RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
-    /// <summary>解析 grok 可执行文件：<c>~/.grok/bin</c> → PATH。</summary>
-    public static string ResolveExecutable()
+    /// <summary>解析 grok 可执行文件：<c>~/.grok/bin</c> → PATH；找不到返回 null。</summary>
+    public static string? TryResolveExecutable()
     {
         var local = Path.Combine(GrokHome, "bin", IsWindows ? "grok.exe" : "grok");
         if (File.Exists(local)) return local;
+        return FindOnPath(IsWindows ? "grok.exe" : "grok");
+    }
 
+    /// <summary>解析 grok 可执行文件：<c>~/.grok/bin</c> → PATH。</summary>
+    public static string ResolveExecutable() =>
+        TryResolveExecutable() ?? throw new FileNotFoundException(
+            "grok executable not found; looked in " + Path.Combine(GrokHome, "bin") + " and PATH");
+
+    /// <summary>
+    /// 确保默认 Grok 会话有可用的 grok：缺失时按官方安装脚本自动安装并重新解析。
+    /// 单飞执行（多个会话同时启动只装一次），安装器输出经日志回调给出英文进度。
+    /// 显式 ExecutablePath 与 CommandOverride（kimi / codex 等预设）不走这里。
+    /// </summary>
+    public static async Task<string> EnsureExecutableAsync(Action<string>? log, CancellationToken ct = default)
+    {
+        if (TryResolveExecutable() is { } existing) return existing;
+
+        await InstallGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (TryResolveExecutable() is { } raced) return raced;
+
+            log?.Invoke("[grok] not found; installing Grok CLI via official installer...");
+            var result = await RunInstallerAsync(log, ct).ConfigureAwait(false);
+            if (result.ExitCode != 0)
+            {
+                var message = "[grok] installer failed (exit=" + result.ExitCode + ")"
+                    + (result.Output.Length > 0 ? ": " + result.Output : "");
+                log?.Invoke(message);
+                throw new InvalidOperationException(message);
+            }
+
+            if (TryResolveExecutable() is not { } resolved)
+            {
+                var message = "[grok] installer finished but grok executable is still missing; looked in "
+                    + Path.Combine(GrokHome, "bin") + " and PATH"
+                    + (result.Output.Length > 0 ? "; installer output tail: " + result.Output : "");
+                log?.Invoke(message);
+                throw new InvalidOperationException(message);
+            }
+
+            log?.Invoke("[grok] installed at " + resolved);
+            return resolved;
+        }
+        finally
+        {
+            InstallGate.Release();
+        }
+    }
+
+    private sealed record InstallerResult(int ExitCode, string Output);
+
+    private static async Task<InstallerResult> RunInstallerAsync(Action<string>? log, CancellationToken ct)
+    {
+        var psi = BuildInstallerStartInfo();
+        using var process = new Process { StartInfo = psi };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex)
+        {
+            var message = "[grok] failed to start official installer: " + ex.Message;
+            log?.Invoke(message);
+            throw new InvalidOperationException(message, ex);
+        }
+
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(InstallTimeoutMs);
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* 退出竞态 */ }
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            catch { /* 已退出或仍在收尾 */ }
+            var timeoutOutput = CombineTail(await DrainAsync(stdoutTask).ConfigureAwait(false),
+                await DrainAsync(stderrTask).ConfigureAwait(false));
+            var message = "[grok] installer timed out after " + (InstallTimeoutMs / 1000) + "s"
+                + (timeoutOutput.Length > 0 ? ": " + timeoutOutput : "");
+            log?.Invoke(message);
+            throw new InvalidOperationException(message);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* 退出竞态 */ }
+            throw;
+        }
+
+        var output = CombineTail(await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+        return new InstallerResult(process.ExitCode, output);
+    }
+
+    private static ProcessStartInfo BuildInstallerStartInfo()
+    {
+        var psi = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        if (IsWindows)
+        {
+            psi.FileName = ResolveWindowsShell();
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add("irm https://x.ai/cli/install.ps1 | iex");
+        }
+        else
+        {
+            psi.FileName = "/bin/bash";
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("curl -fsSL https://x.ai/cli/install.sh | bash");
+        }
+        return psi;
+    }
+
+    private static string ResolveWindowsShell()
+    {
+        var systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
+        if (string.IsNullOrWhiteSpace(systemRoot))
+            systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(systemRoot))
+        {
+            var windowsPowerShell = Path.Combine(
+                systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (File.Exists(windowsPowerShell)) return windowsPowerShell;
+        }
+        return FindOnPath("pwsh.exe") ?? "powershell.exe";
+    }
+
+    private static string? FindOnPath(string fileName)
+    {
         var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var raw in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             var dir = raw.Trim().Trim('"');
             if (dir.Length == 0) continue;
             string candidate;
-            try { candidate = Path.Combine(dir, IsWindows ? "grok.exe" : "grok"); }
+            try { candidate = Path.Combine(dir, fileName); }
             catch (ArgumentException) { continue; }
             if (File.Exists(candidate)) return candidate;
         }
+        return null;
+    }
 
-        throw new FileNotFoundException(
-            "grok executable not found; looked in " + Path.Combine(GrokHome, "bin") + " and PATH");
+    private static async Task<string> DrainAsync(Task<string> readTask)
+    {
+        try { return await readTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch { return ""; }
+    }
+
+    private static string CombineTail(string stdout, string stderr)
+    {
+        var combined = (stdout.TrimEnd() + "\n" + stderr.TrimEnd()).Trim();
+        return combined.Length > InstallOutputTailMax ? combined[^InstallOutputTailMax..] : combined;
     }
 
     /// <summary>
