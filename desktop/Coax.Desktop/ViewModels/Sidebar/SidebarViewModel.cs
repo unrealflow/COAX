@@ -38,6 +38,9 @@ public interface ISidebarHost
     /// <summary>改名成功：窗口的标题 / 工作区名等派生文本要重算。</summary>
     void OnWorkspaceRenamed();
 
+    /// <summary>主从工作区开关切换后的提示与刷新（持久化由 Sidebar 写入 .wci/master-worker.json）。</summary>
+    void OnMasterWorkerChanged(string path, bool enabled);
+
     string DefaultWorkspace { get; }
 }
 
@@ -293,12 +296,29 @@ public sealed partial class SidebarViewModel : ObservableObject
             row.DisplayName = WorkspaceLauncher.DisplayName(path);
             row.IsMissing = !Directory.Exists(path);
             row.IsCurrent = string.Equals(path, current, StringComparison.OrdinalIgnoreCase);
+            row.IsMasterWorker = Coax.Desktop.Services.MasterWorker.MasterWorkerStore.IsEnabled(path);
             // 驻留工作区把它的会话标签原样搬过来；未驻留（还没切过去）的工作区是空行，
             // 双击才起 agent。
             row.SetAgents(_host.ResidentAgents(path) ?? (IReadOnlyList<SessionTabRow>)Array.Empty<SessionTabRow>());
         }
         OnPropertyChanged(nameof(HasAnyAgents));
         ApplyFilter(_filterQuery);
+    }
+
+    /// <summary>右键：把普通工作区转为「主从工作区」/ 退出主从模式（状态落 .wci/master-worker.json）。</summary>
+    [RelayCommand]
+    private void ToggleMasterWorker(WorkspaceRow? row)
+    {
+        if (row is null) return;
+        if (row.IsMissing)
+        {
+            _host.ReportProblem($"Workspace directory not found: {row.Path}");
+            return;
+        }
+        var enabled = !Coax.Desktop.Services.MasterWorker.MasterWorkerStore.IsEnabled(row.Path);
+        Coax.Desktop.Services.MasterWorker.MasterWorkerStore.SetEnabled(row.Path, enabled);
+        LoadWorkspaces();
+        _host.OnMasterWorkerChanged(row.Path, enabled);
     }
 
     /// <summary>双击工作区行：在该工作区起一个新 agent。</summary>

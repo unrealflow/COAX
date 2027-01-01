@@ -252,7 +252,7 @@ internal static class McpRelay
         if (string.IsNullOrEmpty(header)) return false;
         const string prefix = "Bearer ";
         return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-               LocalEndpointPolicy.Matches(header[prefix.Length..].Trim(), token);
+               LocalMcpTokens.IsAuthorized(header[prefix.Length..].Trim(), token);
     }
 
     private static async Task ReplyJsonAsync(HttpListenerContext ctx, int status, JsonNode payload,

@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using ChatACP.WorkerServer.Core.Local;
@@ -30,6 +29,7 @@ public sealed class McpBridge : IAsyncDisposable
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _context;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _workers;
     private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> _todo;
+    private readonly Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? _master;
     private readonly Action<string>? _log;
     private CancellationTokenSource _cts = new();
     private NamedPipeServerStream? _pipeServer;
@@ -48,7 +48,8 @@ public sealed class McpBridge : IAsyncDisposable
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> context,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> workers,
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> todo,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? master = null)
     {
         _cwd = cwd;
         _token = token;
@@ -56,6 +57,7 @@ public sealed class McpBridge : IAsyncDisposable
         _context = context;
         _workers = workers;
         _todo = todo;
+        _master = master;
         _log = log;
     }
 
@@ -82,7 +84,7 @@ public sealed class McpBridge : IAsyncDisposable
     public bool Running => _running;
 
     public IReadOnlyList<string> Endpoints { get; } =
-        ["/mcp/tools", "/mcp/context", "/mcp/workers", "/mcp/todo"];
+        ["/mcp/tools", "/mcp/context", "/mcp/workers", "/mcp/todo", "/mcp/master"];
 
     /// <summary>
     /// HTTP 监听是否可用（由 <c>Coax.AcpHost</c> 子进程承载）。宿主缺失或已退出时为 false：
@@ -220,14 +222,8 @@ public sealed class McpBridge : IAsyncDisposable
         catch (Exception) { /* 删不掉就留着，pid 校验会兜住 */ }
     }
 
-    /// <summary>角色 token：primary 用主 token，worker 用派生 token（不可反推主 token）。</summary>
-    public string TokenFor(string caller) =>
-        caller.StartsWith(McpPolicy.WorkerCaller, StringComparison.Ordinal)
-            ? WorkerToken(_token)
-            : _token;
-
-    private static string WorkerToken(string token) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token + ":worker")));
+    /// <summary>角色 token：primary 用主 token，worker / master 各用派生 token（不可反推主 token）。</summary>
+    public string TokenFor(string caller) => LocalMcpTokens.ForRole(_token, caller);
 
     /// <summary>Bearer 头 → 调用来源；未知 token 返回 null（调用方回 401）。</summary>
     private string? CallerOf(string? header)
@@ -235,10 +231,7 @@ public sealed class McpBridge : IAsyncDisposable
         if (string.IsNullOrEmpty(header)) return null;
         const string prefix = "Bearer ";
         if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
-        var token = header[prefix.Length..].Trim();
-        if (TokenGuard.Matches(token, _token)) return McpPolicy.PrimaryCaller;
-        if (TokenGuard.Matches(token, WorkerToken(_token))) return McpPolicy.WorkerCaller;
-        return null;
+        return LocalMcpTokens.CallerOf(header[prefix.Length..].Trim(), _token);
     }
 
     /// <summary>构造 session/new 的 mcpServers 数组（type=http + Bearer 头）。</summary>
@@ -277,7 +270,8 @@ public sealed class McpBridge : IAsyncDisposable
                 0 => "chatacp-tools",
                 1 => "chatacp-context",
                 2 => "chatacp-workers",
-                _ => "chatacp-todo",
+                3 => "chatacp-todo",
+                _ => "chatacp-master",
             };
             if (names is not null && !names.Contains(name, StringComparer.Ordinal)) continue;
             list.Add(new JsonObject
@@ -441,10 +435,21 @@ public sealed class McpBridge : IAsyncDisposable
             return (401, new JsonObject { ["error"] = "unauthorized" }, false);
 
         var payload = JsonNode.Parse(body);
-        var handler = index switch { 0 => _tools, 1 => _context, 2 => _workers, _ => _todo };
+        var handler = index switch
+        {
+            0 => _tools,
+            1 => _context,
+            2 => _workers,
+            3 => _todo,
+            _ => _master ?? ((_, _, _, _) => Task.FromResult(new JsonObject
+            {
+                ["error"] = "MASTER_WORKER_DISABLED",
+                ["message"] = "该工作区未装配主从工作区工具面",
+            })),
+        };
         var serverName = new[]
         {
-            "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo",
+            "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo", "chatacp-master",
         }[index];
 
         JsonNode? response = payload is JsonArray batch
@@ -570,10 +575,13 @@ public sealed class McpBridge : IAsyncDisposable
                     // V3.6：view_image 一类工具的结果带 dataUri；按 MCP 语义补一个 image 内容块，
                     // 客户端因此能直接渲染图片，而不是解析整段 JSON。
                     if (ImageBlockOf(output) is { } image) content.AddNode(image);
+                    var hasError = output["error"] is { } errorNode &&
+                                   !(errorNode is JsonValue ev && ev.TryGetValue<string>(out var errorText) &&
+                                     errorText.Length == 0);
                     return Result(id, new JsonObject
                     {
                         ["content"] = content,
-                        ["isError"] = output["error"] is not null,
+                        ["isError"] = hasError,
                         ["structuredContent"] = output,
                     });
                 }
@@ -670,6 +678,26 @@ public sealed class McpBridge : IAsyncDisposable
                 ("wait", "boolean", "run_workflow：等终态（默认 false，按下即返回运行态）", false),
                 ("notifyPrimaryOnComplete", "boolean", "run_workflow 完成时通知 primary", false),
                 ("timeoutMs", "number", "wait / run_workflow 的超时", false)))),
+
+        "chatacp-master" => Defs(
+            ("worker_list", "列出主从工作区的槽位（Master / devN）与会话状态。只读。", Schema()),
+            ("worker_create", "创建一个 Worker 会话：分配最小空闲 devN，缺失时只创建 .wci/worktrees/devN 空目录；可带首条指令。", Schema(
+                ("title", "string", "会话标题（可选）", false),
+                ("prompt", "string", "创建后立即发送的首条指令（可选）", false))),
+            ("worker_send", "给指定 Worker 会话发送消息；Worker 执行完回到 listening 监听状态，完成后通知 Master。", Schema(
+                ("worker", "string", "Worker 名（dev0）或会话 id", true),
+                ("message", "string", "发送的文本", true),
+                ("wait", "boolean", "true = 等这一轮结束并返回摘要（默认 false）", false),
+                ("timeoutMs", "number", "wait 超时毫秒", false))),
+            ("worker_wait", "等待下一条 Worker 完成通知（长轮询）。", Schema(
+                ("worker", "string", "只等指定 Worker（可选；缺省任一）", false),
+                ("timeoutMs", "number", "超时毫秒（默认 60000）", false))),
+            ("worker_cancel", "取消指定 Worker 正在执行的回合。", Schema(
+                ("worker", "string", "Worker 名（dev0）或会话 id", true),
+                ("force", "boolean", "强制取消（默认 false）", false))),
+            ("worker_delete", "删除 Worker 会话并释放槽位（默认保留目录；purge=true 仅删空目录）。", Schema(
+                ("worker", "string", "Worker 名（dev0）或会话 id", true),
+                ("purge", "boolean", "同时删除空目录（默认 false）", false)))),
 
         "chatacp-todo" => Defs(
             ("todo_list", "本工作区 TODO 队列摘要（按状态 / 顺序分页）。只读。", Schema(

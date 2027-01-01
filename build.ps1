@@ -69,6 +69,7 @@ $fastProject = Join-Path $desktop 'Coax.Desktop\Coax.Desktop.csproj'
 $mockProject = Join-Path $desktop 'Coax.MockAgent\Coax.MockAgent.csproj'
 $mailProject = Join-Path $desktop 'Coax.MailService\Coax.MailService.csproj'
 $agentHostProject = Join-Path $desktop 'Coax.AgentHost\Coax.AgentHost.csproj'
+$acpHostProject = Join-Path $desktop 'Coax.AcpHost\Coax.AcpHost.csproj'
 $publishScript = Join-Path $desktop 'publish.ps1'
 
 # 随包 ConPTY 二进制不入库：编译前补齐（下载失败不阻断，运行期回退 kernel32）。
@@ -195,6 +196,9 @@ if (-not $skipBuild) {
     if ($devMode) {
         $targetFiles += $devExePath
         if (-not $Fast -and -not $outFull) { $targetFiles += $mockExePath }
+        if (-not $outFull) {
+            $targetFiles += Join-Path $desktop "Coax.AcpHost\bin\$Configuration\$tfm\Coax.AcpHost.exe"
+        }
     }
     if ($packageMode) {
         $targetFiles += $mockExePath
@@ -237,12 +241,16 @@ if ($devMode -and -not $skipBuild) {
         # Agent 宿主：桌面以独立子进程运行模型与工具循环，缺了它整条 Agent 面板不可用。
         dotnet build $agentHostProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
         if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
+        # ACP 宿主：开发产物缺它时 MCP HTTP 监听不下发（agent 收不到 chatacp-* 工具），会话进程隔离也会回退同进程。
+        dotnet build $acpHostProject -c $Configuration -p:UseSharedCompilation=false -v $verbosity
+        if ($LASTEXITCODE -ne 0) { Write-Output "BUILD-FAILED exit=$LASTEXITCODE"; exit 1 }
     }
 
     $outputs = [ordered]@{
         'Coax.Desktop'   = $devExePath
         'Coax.MockAgent' = $mockExePath
         'Coax.AgentHost' = Join-Path $desktop "Coax.AgentHost\bin\$Configuration\$tfm\Coax.AgentHost.exe"
+        'Coax.AcpHost'   = Join-Path $desktop "Coax.AcpHost\bin\$Configuration\$tfm\Coax.AcpHost.exe"
     }
     foreach ($name in $outputs.Keys) {
         $path = $outputs[$name]

@@ -773,10 +773,8 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
 
         var title = TruncateTitle(task);
         // 后台工作区不在前台：CreateAsync 的 autoRunPrompt 闸门（host.IsActive）不会放行，
-        // 因此建好会话后自己发首回合。
-        var runtime = await SessionController.CreateAsync(SessionHost, state,
-            loadSessionId: null, title: title,
-            sessionControllers: _sessionControllers).ConfigureAwait(true);
+        // 因此建好会话后自己发首回合。主从工作区的槽位分配 / 首次注入经同一建会话入口。
+        var runtime = await CreateSessionRuntimeAsync(null, title, null, null, state).ConfigureAwait(true);
         if (runtime is null)
         {
             // 认领后建会话失败：回滚到 Paused，绝不留下 Running。
@@ -788,7 +786,7 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
         _superCreateSessionCount++;
         try
         {
-            await runtime.Controller!.SendAsync(task.Trim()).ConfigureAwait(true);
+            await SendTextWithResultAsync(task.Trim(), target: runtime).ConfigureAwait(true);
         }
         catch (Exception ex)
         {

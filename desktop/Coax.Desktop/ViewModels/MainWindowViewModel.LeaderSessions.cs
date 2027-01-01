@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Coax.Acp;
 using Coax.Acp.Leader;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.MasterWorker;
 
 namespace Coax.Desktop.ViewModels;
 
@@ -88,6 +89,10 @@ public partial class MainWindowViewModel
             }
             await _ui.InvokeAsync(async () =>
             {
+                // 与活动工作区的 CloseSessionTabAsync 同口径：释放主从槽位绑定。
+                if (runtime.SlotRole.Length > 0)
+                    MasterWorkerStore.ReleaseSession(MasterWorkerStore.NormalizeRoot(state.Cwd),
+                        runtime.LocalId, runtime.SessionId);
                 state.Sessions.Remove(runtime);
                 await TeardownSessionRuntimeAsync(runtime, state, "leaderPanel", "LEADER_CLOSED").ConfigureAwait(true);
                 await StopServicesIfIdleAsync(state).ConfigureAwait(true);

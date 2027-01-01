@@ -500,6 +500,10 @@ internal static class Program
             await CommandsAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
+        // 探针延迟：[mock-delay:800] 在结算前等待指定毫秒，用来稳定构造「忙碌中再排队」场景。
+        if (MockDelayDirective(text) is { } delayMs && delayMs > 0)
+            await Task.Delay(delayMs, CancellationToken.None).ConfigureAwait(false);
+
         // 终态回归：[mock-stop:end_turn|cancelled|error|fail] 直接按该 stopReason 结算，
         // 不跑工具剧本。WorkerPool / SessionController 的终态结算用它逐档验证。
         if (MockStopDirective(text) is { } forcedStop)
@@ -1241,6 +1245,17 @@ internal static class Program
         if (end < 0) return null;
         var value = text[(at + marker.Length)..end].Trim();
         return value.Length == 0 ? null : value;
+    }
+
+    /// <summary>从 prompt 文本里提取 <c>[mock-delay:800]</c>（毫秒）；缺省或非法返回 null。</summary>
+    private static int? MockDelayDirective(string text)
+    {
+        const string marker = "[mock-delay:";
+        var at = text.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var end = text.IndexOf(']', at + marker.Length);
+        if (end < 0) return null;
+        return int.TryParse(text[(at + marker.Length)..end].Trim(), out var ms) && ms >= 0 ? ms : null;
     }
 
     private static JsonObject PromptResult(string promptId, string stopReason, int totalTokens) => new()

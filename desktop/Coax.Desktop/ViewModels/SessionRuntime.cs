@@ -1235,6 +1235,10 @@ public sealed class SessionRuntime
 
     /// <summary>本回合的原始用户输入（回合快照的提交说明首行）。</summary>
     public string LastPrompt { get; set; } = "";
+#if COAX_PROBE
+    /// <summary>探针：最近一次实际送入 PromptAsync 的文本（含宿主身份注入；回合结束后 LastPrompt 会清空）。</summary>
+    public string ProbeLastAgentText { get; set; } = "";
+#endif
     /// <summary>本回合助手文本的分片缓冲：按时间片写回 <see cref="TurnAssistantText"/>（G4）。</summary>
     public System.Text.StringBuilder TurnAssistant { get; } = new();
 
@@ -1632,6 +1636,25 @@ public sealed class SessionRuntime
     public string? BoundTodoId { get; set; }
 
     /// <summary>
+    /// 主从工作区槽位：master（工作区根目录）/ worker（.wci/worktrees/devN）；空串 = 普通会话。
+    /// </summary>
+    public string SlotRole { get; set; } = "";
+
+    /// <summary>槽位名：master / dev0 / dev1…；空串 = 普通会话。</summary>
+    public string SlotName { get; set; } = "";
+
+    /// <summary>会话绑定的执行目录（主从工作区 Worker 为槽位目录；空 = 借用工作区根目录）。</summary>
+    public string BoundDirectory { get; set; } = "";
+
+    /// <summary>会话实际执行 / 转录 / agent 启动 cwd。</summary>
+    public string ExecutionCwd => string.IsNullOrEmpty(BoundDirectory)
+        ? Workspace?.Cwd ?? ""
+        : BoundDirectory;
+
+    /// <summary>后台建会话（主从 Worker）时不抢占当前视图。</summary>
+    public bool SuppressActivation { get; set; }
+
+    /// <summary>
     /// 本次运行时要载入的历史会话 id（`session/load` 在飞期间 <see cref="SessionId"/> 还是空串或旧会话）；
     /// 同一会话被重复点开时靠它命中已有运行时。写入只走载入生命周期方法。
     /// </summary>
@@ -1820,6 +1843,25 @@ public sealed partial class SessionTabRow : ObservableObject
 
     [ObservableProperty]
     private string _status = "Idle";
+
+    /// <summary>主从工作区槽位徽标：Master / dev0 / dev1…；空 = 普通会话。</summary>
+    [ObservableProperty]
+    private string _slotBadge = "";
+
+    public bool HasSlotBadge => SlotBadge.Length > 0;
+
+    /// <summary>Master 槽位徽章（侧栏实底高亮样式）。</summary>
+    public bool IsMasterSlot => string.Equals(SlotBadge, "Master", StringComparison.Ordinal);
+
+    /// <summary>Worker 槽位徽章（侧栏描边淡底样式）。</summary>
+    public bool IsWorkerSlot => SlotBadge.StartsWith("dev", StringComparison.Ordinal);
+
+    partial void OnSlotBadgeChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasSlotBadge));
+        OnPropertyChanged(nameof(IsMasterSlot));
+        OnPropertyChanged(nameof(IsWorkerSlot));
+    }
 
     /// <summary>派发会话的回报状态图标（等待 / 取消 / 已回报，空 = 不显示）。</summary>
     [ObservableProperty]

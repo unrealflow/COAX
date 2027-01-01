@@ -566,6 +566,23 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // 主从工作区（Master-Worker）：槽位 / 注入 / chatacp-master / 完成通知 / 历史恢复。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_MASTER_WORKER") == "1")
+            {
+                try
+                {
+                    await RunMasterWorkerProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    WriteMasterWorkerProbeReport(dir,
+                        "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                        (ex.StackTrace ?? "") + "\n");
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
+
             // §5 流式压力：mock agent 一次回放 N 轮历史（COAX_MOCK_HISTORY 或按会话 id 兜底 3000），            // 采样积压字节、队列年龄、帧间隔与行数。默认不跑。
             if (Environment.GetEnvironmentVariable("COAX_PROBE_STREAM") == "1")
             {

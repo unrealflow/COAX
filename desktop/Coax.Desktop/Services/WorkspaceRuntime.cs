@@ -15,6 +15,9 @@ public sealed class WorkspaceRuntimeOptions
     public required Action<Action> Post { get; init; }
     public required Action<string, string> Log { get; init; }
     public required Func<string, IReadOnlyList<JsonObject>?> McpServersForRole { get; init; }
+
+    /// <summary>chatacp-master 工具实现（主从工作区 Master 会话用；未启用返回 MASTER_WORKER_DISABLED）。</summary>
+    public Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? MasterWorker { get; init; }
     public required Func<JsonObject, CancellationToken, Task<JsonObject>> AskUser { get; init; }
     public required Func<JsonObject> AppSnapshot { get; init; }
     public required Func<JsonObject, Task<JsonObject>> ChangeSnapshot { get; init; }
@@ -255,6 +258,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             Todo = Autopilot is null
                 ? null
                 : (name, args, caller, ct) => Autopilot.McpAsync(name, args, caller, ct),
+            MasterWorker = options.MasterWorker,
         };
         Surface = options.SurfaceFactory is { } surfaceFactory
             ? surfaceFactory(surfaceOptions, message => log(message, "mcp"))
@@ -262,7 +266,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
 
         Mcp = new McpBridge(Cwd, NewToken(),
             Surface.ToolsAsync, Surface.ContextAsync, Surface.WorkersAsync,
-            Surface.TodoAsync, message => log(message, "mcp"))
+            Surface.TodoAsync, message => log(message, "mcp"), Surface.MasterAsync)
         {
             ToolFilter = Surface.ToolEnabled,
             CuaConfig = options.CuaConfig,

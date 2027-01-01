@@ -187,12 +187,23 @@ public sealed class SessionController
     /// </para>
     /// </summary>
     /// <returns>建好的会话运行时；null 表示没有起进程（额度已满 / 启动失败）。</returns>
+    /// <summary>主从工作区 Master 会话使用 master 身份（可调用 chatacp-master），其余会话仍是 primary。</summary>
+    private static string McpRoleFor(SessionRuntime runtime) =>
+        string.Equals(runtime.SlotRole, "master", StringComparison.Ordinal) ? "master" : "primary";
+
     public static async Task<SessionRuntime?> CreateAsync(ISessionControllerHost host, WorkspaceState workspace,
         string? loadSessionId, string? title = null, string? autoRunPrompt = null,
         SessionRuntime? replacing = null, AgentPreset? agentPreset = null,
-        IReadOnlyDictionary<string, string>? extraEnv = null, Coax.Desktop.SessionControllerFactory? sessionControllers = null)
+        IReadOnlyDictionary<string, string>? extraEnv = null, Coax.Desktop.SessionControllerFactory? sessionControllers = null,
+        string? boundDirectory = null, string? slotName = null, string? slotRole = null, bool activate = true,
+        Action<SessionRuntime>? onSessionIdentitySet = null)
     {
-        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd}");
+        StartTrace.Mark($"session.create load={loadSessionId ?? "-"} auto={(string.IsNullOrEmpty(autoRunPrompt) ? "-" : "yes")} replacing={replacing?.LocalId ?? "-"} ws={workspace.Cwd} bound={boundDirectory ?? "-"} slot={slotName ?? "-"}");
+        var executionDir = !string.IsNullOrWhiteSpace(boundDirectory)
+            ? boundDirectory!
+            : replacing?.ExecutionCwd is { Length: > 0 } inherited
+                ? inherited
+                : workspace.Cwd;
         // 预设与启动配置必须在任何 await 之前从发起方工作区取：等待进程额度期间用户可能切走工作区。
         // 后台工作区建会话时不能读页头当前值（那是另一个工作区的选择）。
         // 自动驾驶显式带 preset：与页头选择无关，也不回写页头。
@@ -218,6 +229,8 @@ public sealed class SessionController
         var profile = replacing?.LaunchProfile?.WithLog(host.PostAgentLog)
                       ?? host.BuildLaunchProfile(workspace, preset);
         if (extraEnv is { Count: > 0 }) profile = profile.WithExtraEnv(extraEnv);
+        if (!string.Equals(profile.Cwd, executionDir, StringComparison.OrdinalIgnoreCase))
+            profile = profile.WithCwd(executionDir);
         var runtime = new SessionRuntime
         {
             LocalId = replacing?.LocalId ?? host.NextSessionLocalId(workspace),
@@ -228,6 +241,10 @@ public sealed class SessionController
             AgentPreset = preset,
             LaunchProfile = profile,
             ProcessLease = lease,
+            SlotRole = slotRole ?? replacing?.SlotRole ?? "",
+            SlotName = slotName ?? replacing?.SlotName ?? "",
+            BoundDirectory = executionDir,
+            SuppressActivation = !activate || replacing?.SuppressActivation == true,
         };
         // 载入路径先登记目标身份；新建会话等 session/new 返回后再落定。
         if (loadSessionId is { Length: > 0 } initialLoad)
@@ -252,7 +269,7 @@ public sealed class SessionController
             var replayResult = TranscriptReplayResult.NoArchive;
             if (loadSessionId is not null)
             {
-                runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, workspace.Cwd);
+                runtime.Transcript = GrokTranscriptLog.Open(loadSessionId, executionDir);
                 if (runtime.Transcript is not null)
                     // agent 载入会把整段历史再推一遍：读尾失败时游标归 0，避免磁盘分页重复读尾部。
                     replayResult = await runtime.Controller.ReplayTranscriptAsync(loadSessionId, agentReplaysBody: true)
@@ -300,7 +317,7 @@ public sealed class SessionController
             // session/new 与 session/load 共用同一份 mcpServers：载入的会话也要带宿主 MCP 工具
             //（primary 按角色过滤；gate 见 McpToolSurface.FilterServers）。
             // 恢复时按原预设过滤，不跟随页头当前选择。
-            var mcpServers = host.BuildSessionMcpServers(workspace, "primary", preset);
+            var mcpServers = host.BuildSessionMcpServers(workspace, McpRoleFor(runtime), preset);
             host.SetMcpSessionSummary(workspace, mcpServers);
             if (loadSessionId is null)
             {
@@ -317,6 +334,8 @@ public sealed class SessionController
 
             // load 与 new 都以返回的 id 为准：Grok 的 load 顶层为空，真值在 _meta.sessionId。
             runtime.SetSessionId(runtime.Session!.SessionId ?? "");
+            // 主从工作区槽位绑定必须先于「ready」可见：否则就绪瞬间外部操作会读到未绑定的槽位。
+            onSessionIdentitySet?.Invoke(runtime);
             // C-22：leader 共享后端先确认归属再继续；未取得属主时不向 leader 发 session/cancel，
             // 避免打断另一窗口正在驱动的同一会话（接管仲裁最多等待旧属主 3 s）。
             var claimed = await ClaimLeaderForLoadedSessionAsync(host, runtime).ConfigureAwait(true);
@@ -528,7 +547,7 @@ public sealed class SessionController
         // 晚于回放再写会把整段历史当成旧会话的迟到更新丢掉。重复点同一条历史只切视图。
         runtime.BeginLoad(sessionId);
         // 历史正文的唯一来源是 Grok 的 updates.jsonl：按尾部窗口重建会话流。
-        runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.Workspace?.Cwd);
+        runtime.Transcript = GrokTranscriptLog.Open(sessionId, runtime.ExecutionCwd);
         var replayResult = runtime.Transcript is null
             ? TranscriptReplayResult.NoArchive
             // 读尾失败时按本次是否采信 agent 正文决定分页边界（见 OnTranscriptTailReadFailed）。
@@ -577,7 +596,7 @@ public sealed class SessionController
                 _diag.PostAgentLog($"[session] {runtime.LocalId} 缺工作区归属，session/load 的 MCP 服务器回退 {workspace.WorkspaceId}");
             }
             await runtime.Session!.LoadSessionAsync(sessionId,
-                    _lifecycle.BuildSessionMcpServers(workspace, "primary", runtime.AgentPreset))
+                    _lifecycle.BuildSessionMcpServers(workspace, McpRoleFor(runtime), runtime.AgentPreset))
                 .ConfigureAwait(false);
             await _lifecycle.ApplyLoadCompletedAsync(runtime, sessionId, title, replay, notice).ConfigureAwait(false);
             // C-22：先确认 leader 归属再决定是否打断遗留回合；未取得属主时不向 leader 发 session/cancel，
@@ -771,7 +790,8 @@ public sealed class SessionController
                         : await session.PromptAsync(blocks).ConfigureAwait(false);
                     _uiBridge.OnTurnCompleted(runtime, result);
                     stopReason = result.StopReason;
-                    ok = TurnOutcome.Classify(result.StopReason) == TurnOutcomeKind.Completed;
+                    outcomeKind = TurnOutcome.Classify(result.StopReason);
+                    ok = outcomeKind == TurnOutcomeKind.Completed;
                     // auto-continue 判定（plan §4.9）：fail-closed，未启用 / 超上限 / 未命中都不续跑。
                     // 文本取回合缓冲的权威快照：UI 线程一次性 ToString，避免在控制线程读 StringBuilder
                     // 与 UI 线程的 Append 竞争，也不受 TurnAssistantText 的 64 000 字符落盘阈值影响。
@@ -808,8 +828,9 @@ public sealed class SessionController
                     if (!baselineCancelled)
                     {
                         // 传链级标记：中间续跑也可复核，真正的捕获只发生在链尾的 OnTurnIdle。
+                        var chainContinues = decision.Continue && decision.Prompt is { Length: > 0 };
                         _uiBridge.OnTurnEnded(runtime, runtime.ReviewChainPending, turnSeq,
-                            new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false));
+                            new TurnEndedInfo(outcomeKind, failure?.Message, null, Host: false, chainContinues));
                         await _lifecycle.RefreshBillingAsync(session).ConfigureAwait(false);
                         if (turnSeq > 0)
                         {
@@ -1412,10 +1433,11 @@ public sealed class SessionController
 public sealed record HostTurnResult(bool Ok, string? Text, string? Error, bool Cancelled);
 
 /// <summary>
-/// 回合终结信息（用户回合与宿主回合统一口径）：结局 / 错误 / 最后一条助手消息 / 是否宿主发起。
-/// 观察窗与回报按这一份结算，不再各自推断 <c>stopReason</c>。
+/// 回合终结信息（用户回合与宿主回合统一口径）：结局 / 错误 / 最后一条助手消息 / 是否宿主发起 /
+/// 本段结束后是否还有 auto-continue 续跑（Worker 完成通知只在链尾那一段发）。
 /// </summary>
-public sealed record TurnEndedInfo(TurnOutcomeKind Kind, string? Error, string? LastAssistant, bool Host);
+public sealed record TurnEndedInfo(TurnOutcomeKind Kind, string? Error, string? LastAssistant, bool Host,
+    bool ChainContinues = false);
 
 /// <summary>
 /// 一条真实用户回合的结算（编排细调采纳点）：序号 / 用户原话 / 助手交付 / 是否成功 / 终止原因。

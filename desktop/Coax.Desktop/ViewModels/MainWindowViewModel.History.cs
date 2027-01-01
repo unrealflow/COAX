@@ -10,6 +10,7 @@ using ChatACP.WorkerServer.Core.Workflow;
 using Coax.Acp;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.MasterWorker;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -338,7 +339,9 @@ public partial class MainWindowViewModel
         }
         // 本工作区已有活着的 agent 时复用连接：同一个进程 session/load，不额外起进程。
         // 只有切换到「空工作区」再打开历史时才需要新建运行时来承载 session/load。
-        if (_activeSession is { } live && live.Session?.IsAlive == true)
+        // 主从工作区的 Worker 会话绑定 devN 目录：不能在主会话连接上载入，按槽位新建绑定的运行时。
+        if (_activeSession is { } live && live.Session?.IsAlive == true &&
+            !MasterWorkerStore.IsWorkerSession(_state.Cwd, sessionId))
         {
             return LoadIntoAgentAsync(live, sessionId, null, replay: true);
         }
@@ -858,6 +861,8 @@ public partial class MainWindowViewModel
             // 无主常驻会话：经临时控制连接让 leader 关闭（无 claim / 他窗口属主不关）。
             await CloseLeaderSessionRemotelyAsync(item.SessionId, Cwd, "delete").ConfigureAwait(true);
         }
+        // 主从工作区：删除 Worker 会话后释放槽位（下次新建复用 devN）。
+        MasterWorkerStore.ReleaseSession(Cwd, null, item.SessionId);
         var ok = Services.RemoteSessions.Delete(item.SessionId, Cwd);
         AddLog(ok ? $"已删除会话 {item.SessionId}" : $"删除会话失败（未找到或目录被占用）: {item.SessionId}", "session");
         if (ok) AddAction($"Deleted session {item.Title}", "session", "Session removed from disk");
@@ -901,6 +906,14 @@ public partial class MainWindowViewModel
         {
             HistoryOpen = false;
             ActivateSession(existing);
+            return;
+        }
+
+        // 主从工作区 Worker 历史：按槽位目录新建绑定运行时并载入，不挤进 Master 的连接。
+        if (MasterWorkerStore.IsWorkerSession(_state.Cwd, item.SessionId))
+        {
+            HistoryOpen = false;
+            await CreateSessionAsync(item.SessionId, item.Title, workspace: _state).ConfigureAwait(false);
             return;
         }
 
@@ -978,6 +991,13 @@ public partial class MainWindowViewModel
         if (HistoryWorkerId is not null)
         {
             await LoadSessionAsync(item).ConfigureAwait(false);
+            return;
+        }
+        // 主从工作区 Worker 历史：按槽位目录新建绑定运行时并续会。
+        if (MasterWorkerStore.IsWorkerSession(_state.Cwd, item.SessionId))
+        {
+            HistoryOpen = false;
+            await CreateSessionAsync(item.SessionId, item.Title, workspace: _state).ConfigureAwait(false);
             return;
         }
         // 与载入同一条门槛：session/load 只能发给已建立的连接。

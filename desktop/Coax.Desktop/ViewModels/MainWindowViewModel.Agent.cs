@@ -11,6 +11,7 @@ using Coax.Acp;
 using Coax.Acp.Leader;
 using Coax.Desktop.Messages;
 using Coax.Desktop.Services;
+using Coax.Desktop.Services.MasterWorker;
 using Coax.Desktop.Services.Ui;
 using Coax.Desktop.Services.Orchestrator;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -718,14 +719,57 @@ public partial class MainWindowViewModel
         string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
         AgentPreset? agentPreset = null)
     {
+        return await CreateSessionRuntimeAsync(loadSessionId, title, autoRunPrompt, replacing, workspace,
+            agentPreset, explicitSlot: null, activate: true).ConfigureAwait(true) is not null;
+    }
+
+    /// <summary>
+    /// 建会话并返回运行时（主从工作区 Worker 创建需要拿到新会话对象）。主从工作区下：
+    /// 新会话按 master → 最小空闲 devN 分配槽位；历史载入按会话 id 找原槽位；
+    /// 槽位目录不存在时只创建空目录（不执行 git worktree add）。
+    /// </summary>
+    private async Task<SessionRuntime?> CreateSessionRuntimeAsync(string? loadSessionId, string? title = null,
+        string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
+        AgentPreset? agentPreset = null, MasterWorkerSlot? explicitSlot = null, bool activate = true)
+    {
         // Registering a session mutates bound UI state; marshal background callers to the UI thread first.
         if (!_ui.CheckAccess())
         {
-            return await _ui.InvokeAsync<bool>(() => CreateSessionAsync(loadSessionId, title, autoRunPrompt,
-                replacing, workspace, agentPreset)).ConfigureAwait(false);
+            return await _ui.InvokeAsync(() => CreateSessionRuntimeAsync(loadSessionId, title, autoRunPrompt,
+                replacing, workspace, agentPreset, explicitSlot, activate)).ConfigureAwait(false);
         }
-        return await SessionController.CreateAsync(SessionHost, workspace ?? _state, loadSessionId, title, autoRunPrompt,
-            replacing, agentPreset, sessionControllers: _sessionControllers) is not null;
+        var targetWorkspace = workspace ?? _state;
+        var root = MasterWorkerStore.NormalizeRoot(targetWorkspace.Cwd);
+        var slot = explicitSlot;
+        var reservedByUs = false;
+        if (slot is null)
+        {
+            slot = ResolveMasterWorkerSlotForSession(targetWorkspace, loadSessionId, replacing, out reservedByUs);
+        }
+        else if (!string.IsNullOrEmpty(slot.Name))
+        {
+            // 显式槽位（MCP worker_create）：创建前先固定 master-worker 里的起始态。
+            MasterWorkerStore.EnsureSlotDirectory(root, slot);
+        }
+
+        string? boundDirectory = null;
+        if (slot is not null)
+        {
+            MasterWorkerStore.EnsureSlotDirectory(root, slot);
+            boundDirectory = MasterWorkerStore.AbsoluteDirectory(root, slot);
+        }
+        var runtime = await SessionController.CreateAsync(SessionHost, targetWorkspace, loadSessionId, title, autoRunPrompt,
+            replacing, agentPreset, sessionControllers: _sessionControllers,
+            boundDirectory: boundDirectory, slotName: slot?.Name, slotRole: slot?.Role,
+            activate: activate,
+            onSessionIdentitySet: slot is null
+                ? null
+                : r => MasterWorkerStore.BindSlotSession(root, slot.Name, r.LocalId, r.SessionId))
+            .ConfigureAwait(true);
+        if (runtime is not null) return runtime;
+        if (slot is not null && reservedByUs)
+            MasterWorkerStore.ReleaseUnboundSlot(root, slot.Name);
+        return null;
     }
 
     /// <summary>恢复失败：把旧会话项放回原来的位置，保留它的排队消息、会话流与标签。</summary>
@@ -1130,7 +1174,14 @@ public partial class MainWindowViewModel
             runtime.Rows.CollectionChanged += handler;
         }
         if (!workspace.Sessions.Contains(runtime)) workspace.Sessions.Add(runtime);
-        if (ReferenceEquals(workspace, _state))
+        if (runtime.SuppressActivation)
+        {
+            // 主从工作区 Worker：后台建会话，不抢走当前视图（仍然进入会话列表与左栏树）。
+            workspace.ActiveSession ??= runtime;
+            if (ReferenceEquals(workspace, _state)) RefreshSessionTabs();
+            else AgentsChanged?.Invoke();
+        }
+        else if (ReferenceEquals(workspace, _state))
         {
             ActivateSession(runtime);
             RefreshSessionTabs();
@@ -1718,7 +1769,17 @@ public partial class MainWindowViewModel
             row.Unread = runtime.Unread;
             row.Status = runtime.Reclaimed
                 ? "Reclaimed"
-                : runtime.Busy ? "Running" : runtime.StatusState == "error" ? "Error" : "Idle";
+                : runtime.Busy
+                    ? "Running"
+                    : runtime.StatusState == "error"
+                        ? "Error"
+                        : runtime.SlotRole == "worker" ? "Listening" : "Idle";
+            row.SlotBadge = runtime.SlotRole switch
+            {
+                "master" => "Master",
+                "worker" => runtime.SlotName,
+                _ => "",
+            };
             row.Tip = runtime.SessionId.Length > 0
                 ? $"{runtime.LocalId} · {runtime.SessionId}"
                 : runtime.LocalId;
@@ -1749,7 +1810,19 @@ public partial class MainWindowViewModel
         row.IsActive = ReferenceEquals(runtime, _activeSession);
         row.IsBusy = runtime.Busy;
         row.Unread = runtime.Unread;
-        row.Status = runtime.Busy ? "Running" : runtime.StatusState == "error" ? "Error" : "Idle";
+        row.SlotBadge = runtime.SlotRole switch
+        {
+            "master" => "Master",
+            "worker" => runtime.SlotName,
+            _ => "",
+        };
+        row.Status = runtime.Reclaimed
+            ? "Reclaimed"
+            : runtime.Busy
+                ? "Running"
+                : runtime.StatusState == "error"
+                    ? "Error"
+                    : runtime.SlotRole == "worker" ? "Listening" : "Idle";
         ApplyDispatchReportState(row, runtime.Workspace?.Cwd ?? _state.Cwd, runtime.LocalId);
     }
 
@@ -1798,6 +1871,8 @@ public partial class MainWindowViewModel
         _sessionRuntimes.Remove(runtime);
         // 会话关闭后它的运行时不再存在，绑定在它上面的复核回路必须一起停（按会话属主工作区）。
         var owner = runtime.Workspace ?? _state;
+        if (runtime.SlotRole.Length > 0)
+            MasterWorkerStore.ReleaseSession(MasterWorkerStore.NormalizeRoot(owner.Cwd), runtime.LocalId, runtime.SessionId);
         await TeardownSessionRuntimeAsync(runtime, owner, "closeTab", "SESSION_CLOSED").ConfigureAwait(false);
         await StopServicesIfIdleAsync(owner).ConfigureAwait(true);
 
@@ -1854,7 +1929,8 @@ public partial class MainWindowViewModel
                 .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
                 .ToList();
         }
-        var servers = services.Surface.FilterServers(services.Mcp.BuildMcpServers(WantedMcpNames(workspace), role), role)
+        var servers = services.Surface.FilterServers(
+                services.Mcp.BuildMcpServers(WantedMcpNames(workspace, role), role), role)
             .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
             .ToList();
         var preset = agent?.McpServers;
@@ -1871,8 +1947,8 @@ public partial class MainWindowViewModel
                 merged.Add(server.DeepClone().AsObject());
             }
         }
-        // 计算机操作（dsh 桌面版 cua-mcp）：只给 primary 挂，worker 不操作整机桌面。
-        if (role == "primary") AppendComputerUseServer(merged, services.Mcp);
+        // 计算机操作（dsh 桌面版 cua-mcp）：只给 primary / master 挂，worker 不操作整机桌面。
+        if (role is "primary" or "master") AppendComputerUseServer(merged, services.Mcp);
         return merged;
     }
 
@@ -1880,7 +1956,7 @@ public partial class MainWindowViewModel
     /// 本次会话真正要下发的内置端点：关掉的索引 / 关掉或不可派的 worker 池不再挂空端点。
     /// agent 与 role 的过滤仍由 <see cref="McpToolSurface.FilterServers"/> 与 per-agent 白名单负责。
     /// </summary>
-    private IReadOnlyList<string> WantedMcpNames(WorkspaceState workspace)
+    private IReadOnlyList<string> WantedMcpNames(WorkspaceState workspace, string role = "primary")
     {
         var names = new List<string> { "chatacp-tools", "chatacp-context" };
         var workersEnabled = _agentsConfig.GetBool("workers", "enabled") ?? true;
@@ -1889,6 +1965,9 @@ public partial class MainWindowViewModel
         if (workersEnabled && (injectToPrimary || allowSpawn)) names.Add("chatacp-workers");
         // TODO 自动驾驶工具面只下发 primary（worker 身份按写工具拒绝）。
         names.Add("chatacp-todo");
+        // 主从工作区工具面只下发 Master 会话，且工作区必须处于主从模式。
+        if (role == "master" && MasterWorkerStore.IsEnabled(workspace.Cwd))
+            names.Add("chatacp-master");
         return names;
     }
 

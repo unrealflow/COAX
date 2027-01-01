@@ -183,14 +183,15 @@
           <ItemsControl Classes="wsRailList" ItemsSource="{Binding Workspaces}" Margin="0,4,0,0">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:WorkspaceRow">
-                <Button Classes="railBtn wsRailBtn" AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}"
+                <Button Classes="railBtn wsRailBtn" Classes.mw="{Binding IsMasterWorker}"
+                        AutomationProperties.AutomationId="{Binding Path, StringFormat='wsrail:{0}'}"
                         AutomationProperties.Name="{Binding DisplayName}"
                         IsVisible="{Binding IsFilterVisible}"
                         ToolTip.Tip="{Binding MetaText}"
                         Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                         CommandParameter="{Binding}">
                   <Panel>
-                    <TextBlock Classes="wsRailGlyph" Text="{Binding RailGlyph}" />
+                    <TextBlock Classes="wsRailGlyph" Classes.mw="{Binding IsMasterWorker}" Text="{Binding RailGlyph}" />
                     <!-- 折叠态也要能看出「这个工作区有 N 个 agent 在跑」：运行中数量作角标（dsh 0.3.0-alpha.1）。 -->
                     <Border Classes="railRunBadge" IsVisible="{Binding HasRunning}"
                             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0">
@@ -380,12 +381,16 @@
             <ItemsControl x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:WorkspaceRow">
-                  <StackPanel Spacing="{StaticResource CoaxSpace2xs}" Margin="0,2,0,6"
-                              IsVisible="{Binding IsFilterVisible}">
+                  <Border Classes="sideWsGroup" Classes.mw="{Binding IsMasterWorker}"
+                          IsVisible="{Binding IsFilterVisible}">
+                    <Panel>
+                      <Border Classes="sideMwRail" IsVisible="{Binding IsMasterWorker}" />
+                      <StackPanel Spacing="{StaticResource CoaxSpace2xs}" Margin="0,2,0,6">
                     <!-- 工作区行：单击切主区视图；双击在该工作区起一个新 agent（见 code-behind
                          的 OnWorkspaceTreePressed）。行序稳定，双击不会落到别的行上。 -->
                     <Grid ColumnDefinitions="*,Auto" Margin="10,0,8,0">
                       <Button Grid.Column="0" Classes="rowBtn sideWsRow" Classes.active="{Binding IsCurrent}"
+                              Classes.mw="{Binding IsMasterWorker}"
                               AutomationProperties.AutomationId="{Binding Path, StringFormat='workspace:{0}'}"
                               Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).OpenWorkspaceCommand}"
                               CommandParameter="{Binding}" HorizontalAlignment="Stretch"
@@ -393,13 +398,18 @@
                               Tag="workspace-row"
                               ToolTip.Tip="{Binding Tip}">
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource CoaxSpaceMd}">
-                          <ctl:CoaxIcon Grid.Column="0" Classes="sideWsIcon"
+                          <ctl:CoaxIcon Grid.Column="0" Classes="sideWsIcon" Classes.mw="{Binding IsMasterWorker}"
                                         Data="{StaticResource IconFolderTree}" />
-                          <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
+                          <Grid Grid.Column="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}"
                                 VerticalAlignment="Center">
                             <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="{DynamicResource CoaxFsChrome}"
                                        FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                            <Ellipse Grid.Column="1" Classes="wsRunDot" Width="6" Height="6"
+                            <Border Grid.Column="1" Classes="mwBadge"
+                                    IsVisible="{Binding IsMasterWorker}" VerticalAlignment="Center"
+                                    ToolTip.Tip="Master-Worker workspace (Master + Workers)">
+                              <TextBlock Classes="mwBadgeText" Text="MW" />
+                            </Border>
+                            <Ellipse Grid.Column="2" Classes="wsRunDot" Width="6" Height="6"
                                      IsVisible="{Binding HasRunning}" VerticalAlignment="Center" />
                           </Grid>
                         </Grid>
@@ -411,6 +421,9 @@
                             <Separator />
                             <MenuItem Header="Rename…"
                                       Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RenameWorkspaceCommand}"
+                                      CommandParameter="{Binding}" />
+                            <MenuItem Header="{Binding MasterWorkerMenuText}"
+                                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleMasterWorkerCommand}"
                                       CommandParameter="{Binding}" />
                             <MenuItem Header="Archive all sessions"
                                       ToolTip.Tip="Archive all loaded sessions in this workspace: hidden from history, kept on disk"
@@ -457,8 +470,16 @@
                                     <TextBlock Grid.Column="1" Text="{Binding ReportGlyph}" IsVisible="{Binding HasReport}"
                                                FontSize="{DynamicResource CoaxFsBadge}" ToolTip.Tip="{Binding ReportTip}" VerticalAlignment="Center" />
                                   </Grid>
-                                  <TextBlock Classes="toolKind" Text="{Binding Status}"
-                                             TextTrimming="CharacterEllipsis" />
+                                  <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Border Classes="slotBadge" Classes.master="{Binding IsMasterSlot}"
+                                            Classes.worker="{Binding IsWorkerSlot}"
+                                            IsVisible="{Binding HasSlotBadge}" VerticalAlignment="Center">
+                                      <TextBlock Text="{Binding SlotBadge}"
+                                                 FontSize="{DynamicResource CoaxFsBadge}" />
+                                    </Border>
+                                    <TextBlock Classes="toolKind" Text="{Binding Status}"
+                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                  </StackPanel>
                                 </StackPanel>
                                 <Border Grid.Column="2" Classes="sideUnreadBadge" IsVisible="{Binding HasUnread}"
                                         VerticalAlignment="Center" Padding="5,1">
@@ -490,7 +511,9 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                  </StackPanel>
+                      </StackPanel>
+                    </Panel>
+                  </Border>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>

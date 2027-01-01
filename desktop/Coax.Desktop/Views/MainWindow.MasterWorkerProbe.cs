@@ -1,0 +1,1743 @@
+#if COAX_PROBE
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ChatACP.WorkerServer.Core.Acp;
+using Coax.Desktop.Controls;
+using Coax.Desktop.Services;
+using Coax.Desktop.Services.MasterWorker;
+using Coax.Desktop.Services.Notifications;
+using Coax.Desktop.ViewModels;
+
+namespace Coax.Desktop.Views;
+
+/// <summary>
+/// 主从工作区（Master-Worker Workspace）真实宿主探针（<c>COAX_PROBE_MASTER_WORKER=1</c>）：
+/// 侧栏转换 → Master/Worker 槽位与目录 → 身份注入（可见消息原文）→ chatacp-master MCP 工具 →
+/// Worker 完成通知（Master 会话流 / toast / 飞书 webhook）→ 取消 / 失败 → 历史恢复与清理。
+/// 报告写 <c>91-master-worker.probe.txt</c>，断言行走 <c>[名].assert.&lt;项&gt; pass/fail</c>。
+/// </summary>
+public partial class MainWindow
+{
+    private const string MasterWorkerProbeFile = "91-master-worker.probe.txt";
+    private const string MasterWorkerProbeTrigger = "COAX_PROBE_MASTER_WORKER";
+    private const string MasterWorkerProbeOut = "COAX_PROBE_MASTER_WORKER_OUT";
+    private const string MasterWorkerProbeExit = "COAX_PROBE_MASTER_WORKER_EXIT";
+
+    internal static void MasterWorkerProbeWire()
+    {
+        if (Environment.GetEnvironmentVariable(MasterWorkerProbeTrigger) != "1" ||
+            Program.ShotDirectory is { Length: > 0 })
+            return;
+        try
+        {
+            Dispatcher.UIThread.Post(() => _ = MasterWorkerProbeBootstrapAsync(), DispatcherPriority.Background);
+        }
+        catch (Exception)
+        {
+            // 非 Avalonia 宿主：探针不接。
+        }
+    }
+
+    private static async Task MasterWorkerProbeBootstrapAsync()
+    {
+        var dir = MasterWorkerProbeResolveOutDir();
+        Directory.CreateDirectory(dir);
+        Console.WriteLine("[master-worker-probe] out=" + dir);
+        try
+        {
+            for (var i = 0; i < 900; i++)
+            {
+                if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime
+                        { MainWindow: MainWindow window } &&
+                    window._vm is { } vm && !string.IsNullOrWhiteSpace(vm.Cwd))
+                {
+                    try
+                    {
+                        await window.RunMasterWorkerProbeAsync(dir);
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteMasterWorkerProbeReport(dir,
+                            "[FATAL] 探针异常 " + ex.GetType().Name + ": " + ex.Message + "\n" +
+                            (ex.StackTrace ?? "") + "\n");
+                    }
+                    finally
+                    {
+                        var exit = Program.ShotExit ||
+                                   Environment.GetEnvironmentVariable(MasterWorkerProbeExit) == "1";
+                        if (exit) Dispatcher.UIThread.Post(window.Close);
+                    }
+                    return;
+                }
+                await Task.Delay(100);
+            }
+            WriteMasterWorkerProbeReport(dir, "[FATAL] 90 s 内没有等到 MainWindow 的 VM\n");
+        }
+        catch (Exception ex)
+        {
+            WriteMasterWorkerProbeReport(dir, "[FATAL] bootstrap " + ex.GetType().Name + ": " + ex.Message + "\n");
+        }
+    }
+
+    private static string MasterWorkerProbeResolveOutDir()
+    {
+        var dir = Environment.GetEnvironmentVariable(MasterWorkerProbeOut);
+        if (string.IsNullOrWhiteSpace(dir)) dir = Program.ShotDirectory;
+        if (string.IsNullOrWhiteSpace(dir))
+            dir = Path.Combine(Path.GetTempPath(), "coax-mw-out-" + Guid.NewGuid().ToString("N")[..8]);
+        return Path.GetFullPath(dir);
+    }
+
+    private static void WriteMasterWorkerProbeReport(string dir, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, MasterWorkerProbeFile), text);
+        }
+        catch (Exception)
+        {
+            // 证据目录不可写不影响退出。
+        }
+    }
+
+    private async Task RunMasterWorkerProbeAsync(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var lines = new List<string>();
+        var passed = 0;
+        var failed = 0;
+        void Add(string text) => lines.Add(text);
+        void Check(string id, bool ok, string detail)
+        {
+            if (ok) passed++;
+            else failed++;
+            Add($"[{id}].assert.{id[(id.IndexOf('/') + 1)..]} {(ok ? "pass" : "fail")} {detail}");
+        }
+        void Save() => WriteMasterWorkerProbeReport(
+            dir, string.Join("\n", lines) + $"\n[MW99] RESULT: {(failed == 0 ? "PASS" : "FAIL")} pass={passed} fail={failed}\n");
+
+        var vm = _vm;
+        for (var i = 0; i < 200 && (vm is null || string.IsNullOrWhiteSpace(vm.Cwd)); i++)
+        {
+            await Task.Delay(100);
+            vm = _vm;
+        }
+        if (vm is null)
+        {
+            Add("[FATAL] vm=<null>");
+            failed++;
+            Save();
+            return;
+        }
+
+        var original = vm.Cwd;
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var probeWs = Path.Combine(Path.GetTempPath(), "coax-mw-" + tag);
+        var worktrees = Path.Combine(probeWs, ".wci", "worktrees");
+        var dev0 = Path.Combine(worktrees, "dev0");
+        var dev1 = Path.Combine(worktrees, "dev1");
+        var displayName = Path.GetFileName(probeWs.TrimEnd('\\', '/'));
+        var masterLocal = "";
+        var workerLocal = "";
+        var autoDev0Local = "";
+        var autoDev1Local = "";
+        var reopenedLocal = "";
+        var normalLocal = "";
+        var seededSummaryDirs = new List<string>();
+        var fullEvidence = Environment.GetEnvironmentVariable("COAX_PROBE_FAST") != "1";
+        async Task EvidenceAsync(string suffix)
+        {
+            if (!fullEvidence) return;
+            await Task.Delay(250);
+            await ShotAsync(dir, "91-master-worker-" + suffix);
+            await DumpTreeAsync(dir, "91-master-worker-" + suffix);
+        }
+        void CopyEvidenceFile(string source, string name)
+        {
+            try
+            {
+                if (File.Exists(source))
+                    File.Copy(source, Path.Combine(dir, name), overwrite: true);
+            }
+            catch (Exception)
+            {
+                // 证据副本失败不影响断言。
+            }
+        }
+        MwFeishuServer? feishu = null;
+        ToastWatcher? toastWatch = null;
+        ElicitationAutoResponder? elicitation = null;
+        var workerSessionId = "";
+        var reopenedSessionId = "";
+        var masterSessionId = "";
+
+        Add("# Coax 主从工作区（Master-Worker）真实宿主探针");
+        Add($"time={DateTime.Now:yyyy-MM-dd HH:mm:ss} pid={Environment.ProcessId}");
+        Add($"startCwd={original} probeWorkspace={probeWs} outDir={dir}");
+        Save();
+
+        try
+        {
+            Directory.CreateDirectory(probeWs);
+            await OpenWorkspaceInProcessAsync(probeWs, null);
+            var entered = await MwWaitAsync(() =>
+                _vm is { } v && string.Equals(v.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&
+                v.ProbeWorkspaceAt(probeWs) is not null, 20000);
+            if (!entered) throw new InvalidOperationException("临时工作区未就绪：" + probeWs);
+
+            // ── MW1：侧栏右键命令把普通工作区转为主从工作区 ──
+            WorkspaceRow? FindRow(MainWindowViewModel v) =>
+                v.Workspaces.FirstOrDefault(w => string.Equals(w.Path, probeWs, StringComparison.OrdinalIgnoreCase));
+            var rowBefore = FindRow(vm);
+            var wasMwBefore = rowBefore?.IsMasterWorker ?? true;
+            var menuBefore = rowBefore?.MasterWorkerMenuText ?? "<none>";
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.ToggleMasterWorkerCommand.Execute(FindRow(vm)));
+            await Task.Delay(150);
+            var rowAfter = FindRow(vm);
+            var cfgAfterToggle = MasterWorkerStore.Load(probeWs);
+            var cfgTextAfterToggle = File.Exists(MasterWorkerStore.ConfigPath(probeWs))
+                ? File.ReadAllText(MasterWorkerStore.ConfigPath(probeWs))
+                : "";
+            var masterSlotAfterToggle = cfgAfterToggle.Slots.FirstOrDefault(s => s.Name == "master");
+            Check("MW1/convert",
+                !wasMwBefore && menuBefore == "Convert to Master-Worker workspace" &&
+                rowAfter is { IsMasterWorker: true } &&
+                rowAfter.MasterWorkerMenuText == "Leave Master-Worker mode" &&
+                cfgAfterToggle.Enabled && masterSlotAfterToggle is { Role: "master" } &&
+                (cfgTextAfterToggle.Contains("\"enabled\":true", StringComparison.Ordinal) ||
+                 cfgTextAfterToggle.Contains("\"enabled\": true", StringComparison.Ordinal)),
+                $"wasMw={wasMwBefore} before='{menuBefore}' after='{rowAfter?.MasterWorkerMenuText}' " +
+                $"enabled={cfgAfterToggle.Enabled} slots=[{string.Join(',', cfgAfterToggle.Slots.Select(s => s.Name))}] " +
+                $"cfg='{Shorten(cfgTextAfterToggle, 160)}'");
+            Save();
+            CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-converted.master-worker.json");
+            await EvidenceAsync("converted");
+
+            // 模拟上次进程退出遗留的持久化槽位绑定：仍存活会话为 0 时不应阻挡新会话，
+            // 新会话应从 Master → dev0 重新开始（不是继续旧占用后的 dev3/dev4）。
+            var seededStale = MasterWorkerStore.Load(probeWs);
+            seededStale.MasterContextCount = 3;
+            foreach (var slot in seededStale.Slots)
+            {
+                slot.SessionLocalId = "stale-local-master";
+                slot.SessionAgentId = "stale-agent-master";
+                slot.FirstPromptInjected = true;
+                slot.State = "listening";
+                slot.LastSummary = "stale";
+            }
+            foreach (var index in new[] { 0, 1, 2 })
+            {
+                seededStale.Slots.Add(new MasterWorkerSlot
+                {
+                    Name = "dev" + index,
+                    Role = "worker",
+                    Directory = $"{MasterWorkerStore.DirName}/dev{index}",
+                    SessionLocalId = "stale-local-" + index,
+                    SessionAgentId = "stale-agent-" + index,
+                    FirstPromptInjected = true,
+                    State = "listening",
+                    LastSummary = "stale",
+                    UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                });
+            }
+            MasterWorkerStore.Save(probeWs, seededStale);
+            var staleSeededConfig = MasterWorkerStore.Load(probeWs);
+            var staleSeededSlots = staleSeededConfig.Slots
+                .Where(s => s.SessionAgentId.StartsWith("stale-agent-", StringComparison.Ordinal)).ToList();
+
+            // ── MW2：第一个新会话绑定工作区根目录成为 Master ──
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            masterLocal = vm.ProbeActiveLocalId;
+            var masterInfo = vm.ProbeSessionSlotInfo(probeWs, masterLocal);
+            var cfgAfterMaster = MasterWorkerStore.Load(probeWs);
+            var masterSlot = cfgAfterMaster.Slots.FirstOrDefault(s => s.Name == "master");
+            var masterId = vm.ProbeSessionIdOf(masterLocal);
+            masterSessionId = masterId;
+            var masterBadge = vm.ProbeSlotBadgeOf(masterLocal);
+            var masterRuntime = vm.ProbeRuntimeOf(probeWs);
+            var masterToken = masterRuntime?.Mcp.TokenFor(McpPolicy.MasterCaller) ?? "";
+            var primaryToken = masterRuntime?.Mcp.TokenFor(McpPolicy.PrimaryCaller) ?? "";
+            var masterServers = vm.ProbeMcpServersOf(probeWs, "master").ToList();
+            var primaryServers = vm.ProbeMcpServersOf(probeWs, "primary").ToList();
+            var masterServerEntry = masterServers.FirstOrDefault(s => s.Name == "chatacp-master");
+            var masterHasServer = masterServerEntry.Name == "chatacp-master" &&
+                                  masterServerEntry.Bearer == masterToken;
+            var primaryHasMaster = primaryServers.Any(s => s.Name == "chatacp-master");
+            var mcpState = vm.ProbeMcpStateOf(probeWs);
+            Check("MW2/master-slot",
+                masterLocal.Length > 0 &&
+                masterInfo.Contains("role=master") && masterInfo.Contains("slot=master") &&
+                masterInfo.Contains($"exec={probeWs}") && masterInfo.Contains($"sessionCwd={probeWs}") &&
+                masterSlot is { Role: "master" } &&
+                masterSlot.SessionLocalId == masterLocal && masterSlot.SessionAgentId == masterId &&
+                masterBadge == "Master" && !primaryHasMaster && masterHasServer &&
+                masterToken.Length > 0 && masterToken != primaryToken,
+                $"local='{masterLocal}' badge='{masterBadge}' info='{masterInfo}' " +
+                $"slot=({masterSlot?.SessionLocalId},{masterSlot?.SessionAgentId}) id='{masterId}' " +
+                $"masterServers=[{string.Join(',', masterServers.Select(s => s.Name))}] " +
+                $"masterBearer={masterHasServer} primary=[{string.Join(',', primaryServers.Select(s => s.Name))}] " +
+                $"mcp=[{mcpState}] logs='{vm.ProbeLogsContaining("MCP", 4)}'");
+            var resetWorkers = cfgAfterMaster.Slots.Where(s => s.Role == "worker").ToList();
+            var resetMaster = cfgAfterMaster.Slots.FirstOrDefault(s => s.Name == "master");
+            Check("MW1b/stale-binding-reset",
+                staleSeededSlots.Count == 4 &&
+                masterLocal.Length > 0 && masterBadge == "Master" &&
+                masterInfo.Contains("role=master") && masterInfo.Contains("slot=master") &&
+                resetMaster is { Role: "master" } && resetMaster.SessionLocalId == masterLocal &&
+                resetMaster.SessionAgentId.Length > 0 && resetMaster.SessionAgentId != "stale-agent-master" &&
+                !resetMaster.FirstPromptInjected &&
+                resetWorkers.Count == 0 &&
+                cfgAfterMaster.MasterContextCount == 3 &&
+                cfgAfterMaster.Slots.All(s => !s.SessionAgentId.StartsWith("stale-agent-", StringComparison.Ordinal)),
+                $"seeded={staleSeededSlots.Count} master='{masterLocal}' badge='{masterBadge}' " +
+                $"masterSlot=({resetMaster?.SessionLocalId},{resetMaster?.SessionAgentId},first={resetMaster?.FirstPromptInjected}) " +
+                $"workers=[{string.Join(",", resetWorkers.Select(s => $"{s.Name}:{s.SessionLocalId}/{s.SessionAgentId}/{s.State}"))}] " +
+                $"ctx={cfgAfterMaster.MasterContextCount}");
+            Save();
+
+            // MCP 端点鉴权 / 工具清单 / 角色门控
+            var (listStatus, listBody) = await vm.ProbeMcpCallAsync(probeWs, "/mcp/master", "master",
+                new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/list", ["params"] = new JsonObject(),
+                }.ToJsonString());
+            var listTools = (JsonNode.Parse(listBody ?? "{}")?["result"]?["tools"] as JsonArray ?? [])
+                .Select(t => (string?)t?["name"] ?? "").Where(n => n.Length > 0).OrderBy(n => n).ToList();
+            var expectedTools = new[] { "worker_cancel", "worker_create", "worker_delete", "worker_list", "worker_send", "worker_wait" }
+                .OrderBy(n => n).ToList();
+            var (gateStatus, gateBody) = await vm.ProbeMcpCallAsync(probeWs, "/mcp/master", "primary",
+                new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/call",
+                    ["params"] = new JsonObject
+                    {
+                        ["name"] = "worker_list", ["arguments"] = new JsonObject(),
+                    },
+                }.ToJsonString());
+            var gateStructured = JsonNode.Parse(gateBody ?? "{}")?["result"]?["structuredContent"] as JsonObject;
+            var gateError = (string?)gateStructured?["error"] ?? "";
+            var (badStatus, _) = await vm.ProbeMcpCallWithTokenAsync(probeWs, "/mcp/master", "not-a-token",
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 3, ["method"] = "tools/list" }.ToJsonString());
+            Check("MW2/mcp-tools-gate",
+                listStatus == 200 && listTools.SequenceEqual(expectedTools) &&
+                gateStatus == 200 && gateError == "MASTER_ONLY" && badStatus == 401,
+                $"listStatus={listStatus} tools=[{string.Join(',', listTools)}] gateStatus={gateStatus} " +
+                $"gateError='{gateError}' badTokenStatus={badStatus}");
+            Save();
+
+            // MW2b：真实 loopback HTTP 中继（AcpHost → 管道 → 桌面）：agent 手上的 master bearer 必须能握手成功。
+            var initHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", masterToken,
+                new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "initialize",
+                    ["params"] = new JsonObject
+                    {
+                        ["protocolVersion"] = McpBridge.ProtocolVersion,
+                        ["capabilities"] = new JsonObject(),
+                        ["clientInfo"] = new JsonObject { ["name"] = "probe", ["version"] = "1.0" },
+                    },
+                }.ToJsonString());
+            var initNode = JsonNode.Parse(initHttp.Body ?? "{}");
+            var initServer = (string?)initNode?["result"]?["serverInfo"]?["name"] ?? "";
+            var notifyHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", masterToken,
+                new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/initialized" }.ToJsonString());
+            var listHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", masterToken,
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/list", ["params"] = new JsonObject() }.ToJsonString());
+            var listHttpTools = (JsonNode.Parse(listHttp.Body ?? "{}")?["result"]?["tools"] as JsonArray ?? [])
+                .Select(t => (string?)t?["name"] ?? "").Where(n => n.Length > 0).OrderBy(n => n).ToList();
+            var toolsHttpPrimary = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/tools", primaryToken,
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 3, ["method"] = "tools/list", ["params"] = new JsonObject() }.ToJsonString());
+            var toolsHttpMaster = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/tools", masterToken,
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 4, ["method"] = "tools/list", ["params"] = new JsonObject() }.ToJsonString());
+            var workerToken = masterRuntime?.Mcp.TokenFor(McpPolicy.WorkerCaller) ?? "";
+            var toolsHttpWorker = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/tools", workerToken,
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 5, ["method"] = "tools/list", ["params"] = new JsonObject() }.ToJsonString());
+            var gateHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", primaryToken,
+                new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = 6, ["method"] = "tools/call",
+                    ["params"] = new JsonObject { ["name"] = "worker_list", ["arguments"] = new JsonObject() },
+                }.ToJsonString());
+            var gateHttpError = (string?)(JsonNode.Parse(gateHttp.Body ?? "{}")?["result"]?["structuredContent"] as JsonObject)?["error"] ?? "";
+            var badHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", "not-a-token",
+                new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 7, ["method"] = "tools/list" }.ToJsonString());
+            var callHttp = await vm.ProbeMcpHttpAsync(probeWs, "/mcp/master", masterToken,
+                new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = 8, ["method"] = "tools/call",
+                    ["params"] = new JsonObject { ["name"] = "worker_list", ["arguments"] = new JsonObject() },
+                }.ToJsonString());
+            var callHttpResult = JsonNode.Parse(callHttp.Body ?? "{}")?["result"] as JsonObject;
+            var callHttpStructured = callHttpResult?["structuredContent"] as JsonObject;
+            var callHttpOk = callHttp.Status == 200 &&
+                             callHttpResult?["isError"] is JsonValue ce && ce.TryGetValue<bool>(out var cev) && !cev &&
+                             callHttpStructured?["ok"] is JsonValue co && co.TryGetValue<bool>(out var cov) && cov;
+            Check("MW2b/mcp-http-relay",
+                masterToken.Length > 0 && initHttp.Status == 200 && initServer == "chatacp-master" &&
+                notifyHttp.Status == 202 && listHttp.Status == 200 &&
+                listHttpTools.SequenceEqual(expectedTools) &&
+                toolsHttpPrimary.Status == 200 && toolsHttpMaster.Status == 200 &&
+                workerToken.Length > 0 && toolsHttpWorker.Status == 200 &&
+                gateHttp.Status == 200 && gateHttpError == "MASTER_ONLY" &&
+                badHttp.Status == 401 && callHttpOk,
+                $"init={initHttp.Status}/{initServer} notify={notifyHttp.Status} list={listHttp.Status} " +
+                $"listTools=[{string.Join(',', listHttpTools)}] toolsHttp=primary:{toolsHttpPrimary.Status}/master:{toolsHttpMaster.Status}/worker:{toolsHttpWorker.Status} " +
+                $"gate={gateHttp.Status}/'{gateHttpError}' bad={badHttp.Status} callHttp={callHttp.Status}/ok={callHttpOk} " +
+                $"initBody='{Shorten(initHttp.Body ?? "", 100)}'");
+            Save();
+
+            // ── MW3：Master 首条用户消息注入（会话流显示 agent 实际收到的完整文本） ──
+            elicitation = ElicitationAutoResponder.Start(vm, probeWs);
+            var raw1 = "主从探针：首轮用户消息";
+            var expected1 = "你作为Master管理.wci/worktrees下共0个工作区\n\n" + raw1;
+            var dispatch1 = await vm.ProbeSendAsync(raw1);
+            var masterRows1 = vm.ProbeRowsOf(probeWs, masterLocal);
+            var userRows1 = masterRows1.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var displayedHasInjected = vm.DisplayRows.OfType<UserRow>().Any(r => r.Text == expected1);
+            var masterTitle1 = vm.ProbeSessionTitleOf(probeWs, masterLocal);
+            var cfgAfterInjection1 = MasterWorkerStore.Load(probeWs);
+            Check("MW3/master-inject-visible",
+                dispatch1 == SendDispatchResult.Sent &&
+                vm.ProbeSessionAgentText(probeWs, masterLocal) == expected1 &&
+                userRows1.Count > 0 && userRows1[^1] == expected1 &&
+                displayedHasInjected && cfgAfterInjection1.MasterContextCount == 0 &&
+                masterTitle1.Contains("你作为Master管理", StringComparison.Ordinal),
+                $"dispatch={dispatch1} agentTextEq={vm.ProbeSessionAgentText(probeWs, masterLocal) == expected1} " +
+                $"lastUserEq={userRows1.LastOrDefault() == expected1} " +
+                $"lastUser='{Shorten(userRows1.LastOrDefault() ?? "", 120)}' displayed={displayedHasInjected} " +
+                $"title='{Shorten(masterTitle1, 80)}' contextCount={cfgAfterInjection1.MasterContextCount}");
+            Save();
+            await EvidenceAsync("master-injection");
+
+            // ── MW3b：普通「新建会话」自动路由到 .wci/worktrees/dev0（空目录） ──
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            autoDev0Local = vm.ProbeActiveLocalId;
+            var autoDev0Info = autoDev0Local.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, autoDev0Local) : "<missing>";
+            var autoDev0Badge = autoDev0Local.Length > 0 ? vm.ProbeSlotBadgeOf(autoDev0Local) : "";
+            var autoDev0Slot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var autoDev0Entries = Directory.Exists(dev0) ? Directory.GetFileSystemEntries(dev0).Length : -1;
+            var autoDev0Closed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(autoDev0Local));
+            var autoDev0Removed = await MwWaitAsync(() => vm.ProbeRowCount(autoDev0Local) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == autoDev0Local) == false, 15000);
+            var dev0SlotReleased = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            vm.ProbeActivate(masterLocal);
+            Check("MW3b/auto-route",
+                autoDev0Local.Length > 0 && autoDev0Local != masterLocal &&
+                autoDev0Info.Contains("role=worker") && autoDev0Info.Contains("slot=dev0") &&
+                autoDev0Info.Contains($"exec={dev0}") && autoDev0Info.Contains($"sessionCwd={dev0}") &&
+                autoDev0Badge == "dev0" &&
+                autoDev0Slot is { Role: "worker" } && autoDev0Slot.SessionLocalId == autoDev0Local &&
+                Directory.Exists(dev0) && autoDev0Entries == 0 &&
+                autoDev0Closed && autoDev0Removed &&
+                dev0SlotReleased is { Role: "worker" } &&
+                dev0SlotReleased.SessionLocalId.Length == 0 &&
+                vm.ProbeActiveLocalId == masterLocal,
+                $"local='{autoDev0Local}' badge='{autoDev0Badge}' info='{autoDev0Info}' " +
+                $"slot=(role={autoDev0Slot?.Role},local={autoDev0Slot?.SessionLocalId}) entries={autoDev0Entries} " +
+                $"closed={autoDev0Closed}/{autoDev0Removed} released=(local={dev0SlotReleased?.SessionLocalId}) " +
+                $"active='{vm.ProbeActiveLocalId}'");
+            Save();
+
+            // ── MW4：chatacp-master worker_create 只创建空目录并后台建 Worker 会话 ──
+            var create = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject
+            {
+                ["title"] = "探针 Worker",
+            });
+            var workerName = (string?)create.Structured["worker"] ?? "";
+            workerLocal = (string?)create.Structured["sessionLocalId"] ?? "";
+            workerSessionId = (string?)create.Structured["sessionId"] ?? "";
+            var createDirRel = (string?)create.Structured["directory"] ?? "";
+            var dev0EntriesImmediately = Directory.Exists(dev0)
+                ? Directory.GetFileSystemEntries(dev0).Length : -1;
+            var workerInfo = workerLocal.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, workerLocal) : "<no-session>";
+            var workerBadge = workerLocal.Length > 0 ? vm.ProbeSlotBadgeOf(workerLocal) : "";
+            var workerTabStatus = workerLocal.Length > 0 ? vm.ProbeTabStatusOf(workerLocal) : "";
+            var cfgAfterCreate = MasterWorkerStore.Load(probeWs);
+            var dev0Slot = cfgAfterCreate.Slots.FirstOrDefault(s => s.Name == "dev0");
+            var activeAfterCreate = vm.ProbeActiveLocalId;
+            var workerList1 = await MwToolAsync(vm, probeWs, "worker_list", new JsonObject());
+            var slotNames1 = (workerList1.Structured["workers"] as JsonArray ?? [])
+                .Select(w => (string?)w?["name"] ?? "").ToList();
+            var dev0ListEntry = (workerList1.Structured["workers"] as JsonArray ?? [])
+                .OfType<JsonObject>().FirstOrDefault(w => (string?)w["name"] == "dev0");
+            Check("MW4/worker-create",
+                create.IsError == false && create.Structured["ok"]?.GetValue<bool>() == true &&
+                workerName == "dev0" && workerLocal.Length > 0 && workerSessionId.Length > 0 &&
+                createDirRel == ".wci/worktrees/dev0" &&
+                Directory.Exists(dev0) && dev0EntriesImmediately == 0 &&
+                workerInfo.Contains("role=worker") && workerInfo.Contains("slot=dev0") &&
+                workerInfo.Contains($"exec={dev0}") && workerInfo.Contains($"sessionCwd={dev0}") &&
+                dev0Slot is { Role: "worker" } && dev0Slot.SessionLocalId == workerLocal &&
+                dev0Slot.SessionAgentId == workerSessionId && dev0Slot.State == "listening" &&
+                !dev0Slot.FirstPromptInjected &&
+                activeAfterCreate == masterLocal && workerBadge == "dev0" &&
+                workerTabStatus == "Listening" &&
+                slotNames1.Contains("master") && slotNames1.Contains("dev0") &&
+                dev0ListEntry is not null && (string?)dev0ListEntry["state"] == "listening" &&
+                workerList1.Structured["count"]?.GetValue<int>() == 1,
+                $"createOk={create.Structured["ok"]} worker='{workerName}' local='{workerLocal}' id='{workerSessionId}' " +
+                $"dir='{createDirRel}' entries={dev0EntriesImmediately} info='{workerInfo}' " +
+                $"slot=(state={dev0Slot?.State},first={dev0Slot?.FirstPromptInjected}) active='{activeAfterCreate}' " +
+                $"badge='{workerBadge}' tab='{workerTabStatus}' slots=[{string.Join(',', slotNames1)}] " +
+                $"count={workerList1.Structured["count"]}");
+            Save();
+            CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-slots.master-worker.json");
+            await EvidenceAsync("slots");
+
+            // ── MW4c：侧栏主从工作区视觉标记（紫色分组底 + 左强调条 + 实心 MW 徽章 + 槽位徽章 + 折叠 rail 高亮） ──
+            var visualOn = await ProbeMwVisualAsync(probeWs, true);
+            var railOn = await ProbeMwRailAsync(vm, probeWs, true, evidenceSuffix: "rail", evidenceDir: dir);
+            Check("MW4c/visual-mw-mark", visualOn.Ok && railOn.Ok, visualOn.Detail + " | " + railOn.Detail);
+            Save();
+
+            // ── MW4b：再建普通会话自动占用 dev1；关闭释放槽位，空目录可 purge ──
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            autoDev1Local = vm.ProbeActiveLocalId;
+            var autoDev1Info = autoDev1Local.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, autoDev1Local) : "<missing>";
+            var autoDev1Badge = autoDev1Local.Length > 0 ? vm.ProbeSlotBadgeOf(autoDev1Local) : "";
+            var autoDev1Slot = MasterWorkerStore.FindSlotByName(probeWs, "dev1");
+            var dev1ExistedAuto = Directory.Exists(dev1);
+            var dev1EntriesAuto = dev1ExistedAuto ? Directory.GetFileSystemEntries(dev1).Length : -1;
+            var autoDev1Closed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(autoDev1Local));
+            var autoDev1Removed = await MwWaitAsync(() => vm.ProbeRowCount(autoDev1Local) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == autoDev1Local) == false, 15000);
+            vm.ProbeActivate(masterLocal);
+            var purgeAutoDev1 = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "dev1", ["purge"] = true,
+            });
+            Check("MW4b/auto-route-dev1",
+                autoDev1Local.Length > 0 && autoDev1Local != masterLocal &&
+                autoDev1Local != workerLocal &&
+                autoDev1Info.Contains("role=worker") && autoDev1Info.Contains("slot=dev1") &&
+                autoDev1Info.Contains($"exec={dev1}") && autoDev1Info.Contains($"sessionCwd={dev1}") &&
+                autoDev1Badge == "dev1" &&
+                autoDev1Slot is { Role: "worker" } && autoDev1Slot.SessionLocalId == autoDev1Local &&
+                dev1ExistedAuto && dev1EntriesAuto == 0 &&
+                autoDev1Closed && autoDev1Removed &&
+                purgeAutoDev1.Structured["ok"]?.GetValue<bool>() == true &&
+                purgeAutoDev1.Structured["directoryRemoved"]?.GetValue<bool>() == true &&
+                !Directory.Exists(dev1) &&
+                MasterWorkerStore.FindSlotByName(probeWs, "dev1") is null &&
+                vm.ProbeActiveLocalId == masterLocal,
+                $"local='{autoDev1Local}' badge='{autoDev1Badge}' info='{autoDev1Info}' " +
+                $"slot=(role={autoDev1Slot?.Role},local={autoDev1Slot?.SessionLocalId}) entries={dev1EntriesAuto} " +
+                $"closed={autoDev1Closed}/{autoDev1Removed} purge='{Shorten(purgeAutoDev1.Structured.ToJsonString(), 100)}' " +
+                $"dirGone={!Directory.Exists(dev1)} active='{vm.ProbeActiveLocalId}'");
+            Save();
+
+            // ── MW5：数量变化后 Master 重注入、数量不变不重复注入 ──
+            var raw2 = "主从探针：dev0 已创建 [mock-stop:end_turn]";
+            var expected2 = "你作为Master管理.wci/worktrees下共1个工作区\n\n" + raw2;
+            var dispatch2 = await vm.ProbeSendAsync(raw2);
+            var masterLast2 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            var cfgAfterMaster2 = MasterWorkerStore.Load(probeWs);
+            var raw3 = "主从探针：数量未变时不重复注入 [mock-stop:end_turn]";
+            var dispatch3 = await vm.ProbeSendAsync(raw3);
+            var masterLast3 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            var cfgAfterMaster3 = MasterWorkerStore.Load(probeWs);
+            Check("MW5/master-reinject",
+                dispatch2 == SendDispatchResult.Sent &&
+                vm.ProbeSessionAgentText(probeWs, masterLocal) == raw3 &&
+                masterLast2 == expected2 && cfgAfterMaster2.MasterContextCount == 1 &&
+                dispatch3 == SendDispatchResult.Sent && masterLast3 == raw3 &&
+                cfgAfterMaster3.MasterContextCount == 1,
+                $"last2='{Shorten(masterLast2, 80)}' count2={cfgAfterMaster2.MasterContextCount} " +
+                $"agent3Eq={vm.ProbeSessionAgentText(probeWs, masterLocal) == raw3} " +
+                $"last3='{Shorten(masterLast3, 80)}' count3={cfgAfterMaster3.MasterContextCount}");
+            Save();
+
+            // ── MW6：Worker 发送（wait=true）、首条注入、完成通知（Master / toast / 飞书） ──
+            feishu = MwFeishuServer.Start();
+            FeishuChannelStore.Upsert(new FeishuChannel("probe-mw", Webhook: feishu.Url, Enabled: true));
+            toastWatch = ToastWatcher.Start(vm);
+            var rawWorker1 = "Worker 探针：在 dev0 里完成一轮真实输出";
+            var expectedWorker1 = $"你是Worker在项目{displayName}的dev0工作区工作\n\n{rawWorker1}";
+            var send1 = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = rawWorker1,
+                ["wait"] = true,
+                ["timeoutMs"] = 120000,
+            });
+            var workerRows1 = vm.ProbeRowsOf(probeWs, workerLocal);
+            var workerUserRows1 = workerRows1.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var workerAssistant1 = workerRows1.Where(r => r.Kind == "assistant").Select(r => r.Text).ToList();
+            var cfgAfterWorker1 = MasterWorkerStore.Load(probeWs);
+            var dev0SlotAfter1 = cfgAfterWorker1.Slots.FirstOrDefault(s => s.Name == "dev0");
+            var dev0EntriesAfter1 = Directory.Exists(dev0) ? Directory.GetFileSystemEntries(dev0).Length : -1;
+            var mockNotesInDev0 = File.Exists(Path.Combine(dev0, "mock-notes.md"));
+            var workerSummary = (string?)send1.Structured["summary"] ?? "";
+            // 等 Master 收到 Host 通知并回到空闲
+            var notice1Prefix = "[Worker dev0 completed]";
+            await MwWaitAsync(() =>
+            {
+                var rows = vm.ProbeRowsOf(probeWs, masterLocal);
+                var hasNotice = rows.Any(r => r.Kind == "user" && r.Text.StartsWith(notice1Prefix, StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
+                return hasNotice && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 60000);
+            var masterNotices1 = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker ", StringComparison.Ordinal))
+                .Select(r => r.Text).ToList();
+            var notice1 = masterNotices1.LastOrDefault() ?? "";
+            var masterTurnSeq = vm.ProbeUserTurnSeq(probeWs, masterLocal);
+            var toastHit1 = toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 completed", StringComparison.Ordinal));
+            var feishuBodies1 = await feishu.WaitForBodiesAsync(1, 6000);
+            var feishuBody1 = feishuBodies1.LastOrDefault() ?? "";
+            var jsonl1 = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
+                ? File.ReadAllText(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
+                : "";
+            var ackPath = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ack1 = File.Exists(ackPath) ? File.ReadAllText(ackPath).Trim() : "";
+            var mw6UserEq = workerUserRows1.Count == 1 && workerUserRows1[0] == expectedWorker1;
+            var mw6AgentEq = vm.ProbeSessionAgentText(probeWs, workerLocal) == expectedWorker1;
+            var mw6Feishu = feishuBody1.Contains("interactive", StringComparison.Ordinal) &&
+                            feishuBody1.Contains("Coax Worker", StringComparison.Ordinal) &&
+                            feishuBody1.Contains("dev0", StringComparison.Ordinal) &&
+                            feishuBody1.Contains("completed", StringComparison.Ordinal);
+            var mw6Notice = notice1.StartsWith(notice1Prefix, StringComparison.Ordinal) &&
+                            notice1.Contains("状态: completed", StringComparison.Ordinal) &&
+                            notice1.Contains("摘要: ", StringComparison.Ordinal);
+            Check("MW6/worker-send-notify",
+                send1.IsError == false && send1.Structured["ok"]?.GetValue<bool>() == true &&
+                send1.Structured["delivered"]?.GetValue<bool>() == true &&
+                send1.Structured["queued"]?.GetValue<bool>() == false &&
+                send1.Structured["timedOut"]?.GetValue<bool>() == false &&
+                send1.Structured["state"]?.GetValue<string>() == "listening" && workerSummary.Length > 0 &&
+                mw6UserEq && mw6AgentEq &&
+                workerAssistant1.Any(t => t.Length > 0) &&
+                dev0SlotAfter1 is { State: "listening", FirstPromptInjected: true } &&
+                dev0SlotAfter1.LastSummary == workerSummary && dev0SlotAfter1.LastError == "" &&
+                dev0EntriesAfter1 > 0 && mockNotesInDev0 &&
+                mw6Notice &&
+                masterTurnSeq == 3 &&
+                toastHit1 && mw6Feishu &&
+                jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) &&
+                jsonl1.Contains("\"status\":\"completed\"", StringComparison.Ordinal) &&
+                ack1 == "1",
+                $"sendOk={send1.Structured["ok"]} delivered={send1.Structured["delivered"]} queued={send1.Structured["queued"]} " +
+                $"timedOut={send1.Structured["timedOut"]} state={send1.Structured["state"]} summary='{Shorten(workerSummary, 60)}' " +
+                $"userEq={mw6UserEq} agentEq={mw6AgentEq} expectedW='{Shorten(expectedWorker1, 100)}' " +
+                $"actualW='{Shorten(workerUserRows1.FirstOrDefault() ?? "", 100)}' actualAgent='{Shorten(vm.ProbeSessionAgentText(probeWs, workerLocal), 100)}' " +
+                $"assistant={workerAssistant1.Count} slot=({dev0SlotAfter1?.State},first={dev0SlotAfter1?.FirstPromptInjected},summaryEq={dev0SlotAfter1?.LastSummary == workerSummary},err='{dev0SlotAfter1?.LastError}') " +
+                $"entries={dev0EntriesAfter1} notes={mockNotesInDev0} noticeOk={mw6Notice} notice='{Shorten(notice1, 140)}' turnSeq={masterTurnSeq} " +
+                $"toast={toastHit1} feishu={feishuBodies1.Count} feishuOk={mw6Feishu} feishuTail='{Shorten(feishuBody1.Length > 160 ? feishuBody1[^160..] : feishuBody1, 160)}' " +
+                $"ack='{ack1}' jsonlOk={jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) && jsonl1.Contains("\"status\":\"completed\"", StringComparison.Ordinal)}");
+            Save();
+            CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
+                "91-master-worker-completed.notifications.jsonl");
+            await EvidenceAsync("completed-notice");
+
+            // ── MW7：第二条消息不再注入 Worker 身份；worker_wait 独立消费通知 ──
+            var rawWorker2 = "Worker 探针：第二条消息 [mock-stop:end_turn]";
+            var send2 = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = rawWorker2,
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var workerUserRows2 = vm.ProbeRowsOf(probeWs, workerLocal).Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            await MwWaitAsync(() =>
+            {
+                var rows = vm.ProbeRowsOf(probeWs, masterLocal);
+                var count = rows.Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker ", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
+                return count >= 2 && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 60000);
+            var wait1 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 3000,
+            });
+            var wait2 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 3000,
+            });
+            var wait3 = await MwToolAsync(vm, probeWs, "worker_wait", new JsonObject
+            {
+                ["worker"] = "dev0", ["timeoutMs"] = 400,
+            });
+            var seq1 = wait1.Structured["seq"] is JsonValue sv1 && sv1.TryGetValue<long>(out var s1v) ? s1v : -1;
+            var seq2 = wait2.Structured["seq"] is JsonValue sv2 && sv2.TryGetValue<long>(out var s2v) ? s2v : -1;
+            var cursorExists = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "wait.cursor"));
+            Check("MW7/worker-second-wait",
+                send2.IsError == false && send2.Structured["ok"]?.GetValue<bool>() == true &&
+                send2.Structured["timedOut"]?.GetValue<bool>() == false &&
+                workerUserRows2.Count == 2 && workerUserRows2[1] == rawWorker2 &&
+                vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2 &&
+                wait1.Structured["ok"]?.GetValue<bool>() == true &&
+                wait1.Structured["worker"]?.GetValue<string>() == "dev0" &&
+                wait1.Structured["status"]?.GetValue<string>() == "completed" &&
+                wait2.Structured["ok"]?.GetValue<bool>() == true &&
+                wait2.Structured["status"]?.GetValue<string>() == "completed" &&
+                seq2 > seq1 && seq1 > 0 &&
+                wait3.Structured["timeout"]?.GetValue<bool>() == true &&
+                cursorExists,
+                $"sendOk={send2.Structured["ok"]} timedOut={send2.Structured["timedOut"]} " +
+                $"workerUsers={workerUserRows2.Count} secondEq={(workerUserRows2.Count > 1 && workerUserRows2[1] == rawWorker2)} " +
+                $"agentEq={vm.ProbeSessionAgentText(probeWs, workerLocal) == rawWorker2} " +
+                $"actualW2='{Shorten(workerUserRows2.LastOrDefault() ?? "", 100)}' " +
+                $"wait1Ok={wait1.Structured["ok"]} wait1Worker={wait1.Structured["worker"]} wait1Status={wait1.Structured["status"]} " +
+                $"wait2Ok={wait2.Structured["ok"]} wait2Status={wait2.Structured["status"]} " +
+                $"seq1={seq1} seq2={seq2} wait3='{Shorten(wait3.Structured.ToJsonString(), 80)}' cursor={cursorExists}");
+            Save();
+
+            // ── MW7b：Worker 忙碌时第二条消息入队；wait=true 等队列里的这条真正完成 ──
+            var busyUsersBefore = vm.ProbeRowsOf(probeWs, workerLocal).Count(r => r.Kind == "user");
+            var busyFirst = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：忙碌第一轮 [mock-delay:900] [mock-stop:end_turn]",
+                ["wait"] = false,
+            });
+            await Task.Delay(180);
+            var busyMidStatus = vm.ProbeSessionStatusOf(probeWs, workerLocal);
+            var queuedWait = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：忙碌排队第二条 [mock-delay:650] [mock-stop:end_turn]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var busyAfterWait = vm.ProbeSessionStatusOf(probeWs, workerLocal);
+            var busyUsersAfter = vm.ProbeRowsOf(probeWs, workerLocal).Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var busySecondText = "Worker 探针：忙碌排队第二条 [mock-delay:650] [mock-stop:end_turn]";
+            Check("MW7b/worker-busy-queue",
+                busyFirst.IsError == false && busyFirst.Structured["ok"]?.GetValue<bool>() == true &&
+                busyFirst.Structured["state"]?.GetValue<string>() == "running" &&
+                busyMidStatus.Contains("|True|", StringComparison.Ordinal) &&
+                queuedWait.IsError == false && queuedWait.Structured["ok"]?.GetValue<bool>() == true &&
+                queuedWait.Structured["queued"]?.GetValue<bool>() == true &&
+                queuedWait.Structured["timedOut"]?.GetValue<bool>() == false &&
+                queuedWait.Structured["state"]?.GetValue<string>() == "listening" &&
+                busyAfterWait.EndsWith("|False|False", StringComparison.Ordinal) &&
+                busyUsersAfter.Count == busyUsersBefore + 2 &&
+                busyUsersAfter[^1] == busySecondText &&
+                MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0") >= seq2 + 2,
+                $"first='{Shorten(busyFirst.Structured.ToJsonString(), 90)}' mid='{busyMidStatus}' " +
+                $"queued='{Shorten(queuedWait.Structured.ToJsonString(), 130)}' after='{busyAfterWait}' " +
+                $"users={busyUsersBefore}->{busyUsersAfter.Count} lastEq={busyUsersAfter.LastOrDefault() == busySecondText} " +
+                $"latestSeq={MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0")}");
+            Save();
+
+            // ── MW8：worker_cancel 取消运行中的回合并通知 Master ──
+            var cancelSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：slow cancel 长任务",
+                ["wait"] = false,
+            });
+            await Task.Delay(400);
+            var busyBeforeCancel = vm.ProbeSessionStatusOf(probeWs, workerLocal);
+            var cancelCall = await MwToolAsync(vm, probeWs, "worker_cancel", new JsonObject { ["worker"] = "dev0" });
+            var cancelAgain = await MwToolAsync(vm, probeWs, "worker_cancel", new JsonObject { ["worker"] = "dev0" });
+            await MwWaitAsync(() =>
+            {
+                var notices = vm.ProbeRowsOf(probeWs, masterLocal)
+                    .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 cancelled]", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
+                return notices >= 1 && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 60000);
+            await MwWaitAsync(() =>
+            {
+                var ws = vm.ProbeSessionStatusOf(probeWs, workerLocal);
+                var slot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+                return ws.EndsWith("|False|False", StringComparison.Ordinal) && slot?.State == "listening";
+            }, 15000);
+            var cancelledNotice = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 cancelled]", StringComparison.Ordinal))
+                .Select(r => r.Text).LastOrDefault() ?? "";
+            var toastCancel = toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 cancelled", StringComparison.Ordinal));
+            var feishuBodiesCancel = await feishu.WaitForBodiesAsync(3, 6000);
+            var feishuCancel = feishuBodiesCancel.LastOrDefault() ?? "";
+            Check("MW8/cancel",
+                cancelSend.Structured["state"]?.GetValue<string>() == "running" &&
+                busyBeforeCancel.Contains("|True|") &&
+                cancelCall.Structured["ok"]?.GetValue<bool>() == true &&
+                cancelCall.Structured["cancelled"]?.GetValue<bool>() == true &&
+                cancelAgain.Structured["cancelled"]?.GetValue<bool>() == false &&
+                cancelledNotice.Length > 0 &&
+                cancelledNotice.Contains("状态: cancelled", StringComparison.Ordinal) &&
+                MasterWorkerStore.FindSlotByName(probeWs, "dev0")?.State == "listening" &&
+                toastCancel &&
+                feishuBodiesCancel.Count >= 3 && feishuCancel.Contains("cancelled", StringComparison.Ordinal),
+                $"sendState={cancelSend.Structured["state"]} busyBefore='{busyBeforeCancel}' " +
+                $"cancel='{Shorten(cancelCall.Structured.ToJsonString(), 100)}' again='{Shorten(cancelAgain.Structured.ToJsonString(), 80)}' " +
+                $"notice='{Shorten(cancelledNotice, 110)}' toast={toastCancel} feishuCount={feishuBodiesCancel.Count} " +
+                $"feishuCancelHas={(feishuCancel.Contains("cancelled", StringComparison.Ordinal))}");
+            Save();
+
+            // ── MW9：Worker 失败回合同样通知（状态 failed / 槽位 error） ──
+            var failSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "[mock-stop:error]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            await MwWaitAsync(() =>
+            {
+                var notices = vm.ProbeRowsOf(probeWs, masterLocal)
+                    .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 failed]", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, masterLocal);
+                return notices >= 1 && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 60000);
+            var failedNotice = vm.ProbeRowsOf(probeWs, masterLocal)
+                .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 failed]", StringComparison.Ordinal))
+                .Select(r => r.Text).LastOrDefault() ?? "";
+            var dev0SlotFail = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var listFail = await MwToolAsync(vm, probeWs, "worker_list", new JsonObject());
+            var dev0FailEntry = (listFail.Structured["workers"] as JsonArray ?? [])
+                .OfType<JsonObject>().FirstOrDefault(w => (string?)w["name"] == "dev0");
+            var feishuBodiesFail = await feishu.WaitForBodiesAsync(4, 6000);
+            var feishuFail = feishuBodiesFail.LastOrDefault() ?? "";
+            Check("MW9/failed",
+                failSend.IsError == false &&
+                failedNotice.Length > 0 && failedNotice.Contains("状态: failed", StringComparison.Ordinal) &&
+                dev0SlotFail?.State == "error" &&
+                dev0FailEntry is not null && (string?)dev0FailEntry["state"] == "error" &&
+                toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 failed", StringComparison.Ordinal)) &&
+                feishuBodiesFail.Count >= 4 && feishuFail.Contains("failed", StringComparison.Ordinal),
+                $"failSend='{Shorten(failSend.Structured.ToJsonString(), 120)}' notice='{Shorten(failedNotice, 110)}' " +
+                $"slot={dev0SlotFail?.State} listState={dev0FailEntry?["state"]} feishuCount={feishuBodiesFail.Count} " +
+                $"feishuHasFailed={feishuFail.Contains("failed", StringComparison.Ordinal)}");
+            Save();
+
+            // ── MW10：dev1 创建使数量 1→2 重注入；purge 删除空目录后 2→1 再重注入 ──
+            var create1 = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject { ["title"] = "探针 dev1" });
+            var create1DirRel = (string?)create1.Structured["directory"] ?? "";
+            var dev1Entries = Directory.Exists(dev1) ? Directory.GetFileSystemEntries(dev1).Length : -1;
+            var raw4 = "主从探针：dev1 已创建 [mock-stop:end_turn]";
+            var expected4 = "你作为Master管理.wci/worktrees下共2个工作区\n\n" + raw4;
+            await vm.ProbeSendAsync(raw4);
+            var masterLast4 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            var count4 = MasterWorkerStore.Load(probeWs).MasterContextCount;
+            var deleteDev1 = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "dev1", ["purge"] = true,
+            });
+            var raw5 = "主从探针：dev1 已删除 [mock-stop:end_turn]";
+            var expected5 = "你作为Master管理.wci/worktrees下共1个工作区\n\n" + raw5;
+            await vm.ProbeSendAsync(raw5);
+            var masterLast5 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
+            var count5 = MasterWorkerStore.Load(probeWs).MasterContextCount;
+            var namesAfterDelete1 = (await MwToolAsync(vm, probeWs, "worker_list", new JsonObject())).Structured["workers"] as JsonArray;
+            Check("MW10/count-dynamic-purge",
+                create1.Structured["worker"]?.GetValue<string>() == "dev1" &&
+                create1DirRel == ".wci/worktrees/dev1" && dev1Entries == 0 &&
+                masterLast4 == expected4 && count4 == 2 &&
+                deleteDev1.Structured["ok"]?.GetValue<bool>() == true &&
+                deleteDev1.Structured["directoryRemoved"]?.GetValue<bool>() == true &&
+                !Directory.Exists(dev1) &&
+                masterLast5 == expected5 && count5 == 1 &&
+                (namesAfterDelete1?.Any(n => (string?)n?["name"] == "dev1") == false),
+                $"create1='{Shorten(create1.Structured.ToJsonString(), 100)}' entries={dev1Entries} " +
+                $"last4='{Shorten(masterLast4, 80)}' count4={count4} delete1='{Shorten(deleteDev1.Structured.ToJsonString(), 100)}' " +
+                $"last5='{Shorten(masterLast5, 80)}' count5={count5} dev1Gone={!Directory.Exists(dev1)}");
+            Save();
+
+            // ── MW11：Worker 会话可被发现（槽位目录），关闭标签后从历史重新打开回绑 dev0 ──
+            var seeded = MwSeedSummary(dev0, workerSessionId, "探针 Worker 历史", seededSummaryDirs);
+            var diskFound = SessionDiscovery.FindSession(workerSessionId, probeWs);
+            var listFound = SessionDiscovery.ReadAll(probeWs).Any(s => s.SessionId == workerSessionId);
+            var diskCwdOk = diskFound?.Cwd is { Length: > 0 } dcwd &&
+                            GrokSessionDisk.SameSessionCwd(dcwd, dev0);
+            var closed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(workerLocal));
+            var workerClosed = await MwWaitAsync(() => vm.ProbeRowCount(workerLocal) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == workerLocal) == false, 15000);
+            var slotAfterClose = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            await Dispatcher.UIThread.InvokeAsync(() => { _ = vm.ProbeOpenSessionByIdAsync(workerSessionId); });
+            reopenedLocal = await vm.ProbeWaitSessionByAgentIdAsync(probeWs, workerSessionId, 60000);
+            var reopenedInfo = reopenedLocal.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, reopenedLocal) : "<missing>";
+            var reopenedBadge = reopenedLocal.Length > 0 ? vm.ProbeSlotBadgeOf(reopenedLocal) : "";
+            var slotAfterReopen = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var reopenedRuntime = vm.ProbeWorkspaceAt(probeWs)?.Sessions
+                .FirstOrDefault(r => r.LocalId == reopenedLocal);
+            reopenedSessionId = reopenedRuntime?.SessionId ?? "";
+            Check("MW11/history-reopen",
+                seeded != null && diskFound is not null && diskCwdOk && listFound &&
+                closed && workerClosed &&
+                slotAfterClose is { Role: "worker" } && slotAfterClose.SessionLocalId.Length == 0 &&
+                Directory.Exists(dev0) &&
+                reopenedLocal.Length > 0 && reopenedSessionId == workerSessionId &&
+                reopenedInfo.Contains("role=worker") && reopenedInfo.Contains("slot=dev0") &&
+                reopenedInfo.Contains($"exec={dev0}") && reopenedInfo.Contains($"sessionCwd={dev0}") &&
+                reopenedBadge == "dev0" &&
+                slotAfterReopen is { Role: "worker" } && slotAfterReopen.SessionLocalId == reopenedLocal &&
+                slotAfterReopen.SessionAgentId == workerSessionId,
+                $"seeded={seeded != null} found={diskFound is not null} cwdOk={diskCwdOk} listFound={listFound} " +
+                $"closed={closed} workerClosed={workerClosed} slotAfterClose=({slotAfterClose?.Role},{slotAfterClose?.SessionLocalId}) " +
+                $"reopened='{reopenedLocal}' id='{reopenedSessionId}' expect='{workerSessionId}' " +
+                $"badge='{reopenedBadge}' info='{reopenedInfo}' " +
+                $"slotAfterReopen=({slotAfterReopen?.SessionLocalId},{slotAfterReopen?.SessionAgentId})");
+            Save();
+
+            // ── MW12：非空目录拒绝 purge；默认删除释放槽位并保留目录 ──
+            var purgeBusy = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "dev0", ["purge"] = true,
+            });
+            var dev0StillExists = Directory.Exists(dev0);
+            var slotStillThere = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var deleteDefault = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "dev0", ["purge"] = false,
+            });
+            var workerDeleted = await MwWaitAsync(() =>
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.SessionId == workerSessionId) == false, 15000);
+            var listAfterDelete = await MwToolAsync(vm, probeWs, "worker_list", new JsonObject());
+            var namesAfterDelete = (listAfterDelete.Structured["workers"] as JsonArray ?? [])
+                .Select(w => (string?)w?["name"] ?? "").ToList();
+            Check("MW12/delete",
+                purgeBusy.Structured["ok"]?.GetValue<bool>() == false &&
+                purgeBusy.Structured["error"]?.GetValue<string>() == "PURGE_NOT_EMPTY" &&
+                dev0StillExists && slotStillThere is not null &&
+                deleteDefault.IsError == false &&
+                deleteDefault.Structured["ok"]?.GetValue<bool>() == true &&
+                deleteDefault.Structured["directoryRemoved"]?.GetValue<bool>() == false &&
+                MasterWorkerStore.FindSlotByName(probeWs, "dev0") is null &&
+                Directory.Exists(dev0) && workerDeleted &&
+                namesAfterDelete.SequenceEqual(new[] { "master" }),
+                $"purgeBusy='{Shorten(purgeBusy.Structured.ToJsonString(), 100)}' dirExists={dev0StillExists} " +
+                $"slotStill={slotStillThere is not null} deleteDefault='{Shorten(deleteDefault.Structured.ToJsonString(), 100)}' " +
+                $"dirKept={Directory.Exists(dev0)} workerDeleted={workerDeleted} names=[{string.Join(',', namesAfterDelete)}]");
+            Save();
+
+            // ── MW12b：默认删除后保留的孤儿 dev0 目录，被下一次自动路由复用 ──
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(masterLocal));
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            var orphanLocal = vm.ProbeActiveLocalId;
+            var orphanInfo = orphanLocal.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, orphanLocal) : "<missing>";
+            var orphanBadge = orphanLocal.Length > 0 ? vm.ProbeSlotBadgeOf(orphanLocal) : "";
+            var orphanSlot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var orphanDirExists = Directory.Exists(dev0);
+            var orphanClosed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(orphanLocal));
+            var orphanRemoved = await MwWaitAsync(() => vm.ProbeRowCount(orphanLocal) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == orphanLocal) == false, 15000);
+            var orphanSlotAfterClose = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            Check("MW12b/orphan-reuse",
+                orphanLocal.Length > 0 && orphanLocal != masterLocal &&
+                orphanInfo.Contains("role=worker") && orphanInfo.Contains("slot=dev0") &&
+                orphanInfo.Contains($"exec={dev0}") && orphanInfo.Contains($"sessionCwd={dev0}") &&
+                orphanBadge == "dev0" && orphanDirExists &&
+                orphanSlot is { Role: "worker" } && orphanSlot.SessionLocalId == orphanLocal &&
+                orphanClosed && orphanRemoved &&
+                orphanSlotAfterClose is { Role: "worker" } &&
+                orphanSlotAfterClose.SessionLocalId.Length == 0 && orphanSlotAfterClose.SessionAgentId.Length == 0,
+                $"local='{orphanLocal}' badge='{orphanBadge}' info='{orphanInfo}' " +
+                $"slot=(role={orphanSlot?.Role},local={orphanSlot?.SessionLocalId}) dir={orphanDirExists} " +
+                $"closed={orphanClosed}/{orphanRemoved} after=(role={orphanSlotAfterClose?.Role},local='{orphanSlotAfterClose?.SessionLocalId}')");
+            Save();
+
+            // ── MW12c：关闭 Master 标签释放槽位，从历史重开按 masterHistoryIds 回到 Master 槽 ──
+            vm.ProbeActivate(masterLocal);
+            var masterCloseReq = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(masterLocal));
+            var masterClosedOk = await MwWaitAsync(() => vm.ProbeRowCount(masterLocal) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false, 15000);
+            var masterSlotAfterClose = MasterWorkerStore.FindSlotByName(probeWs, "master");
+            await Dispatcher.UIThread.InvokeAsync(() => { _ = vm.ProbeOpenSessionByIdAsync(masterSessionId); });
+            var reopenedMasterLocal = await vm.ProbeWaitSessionByAgentIdAsync(probeWs, masterSessionId, 60000);
+            var reopenedMasterInfo = reopenedMasterLocal.Length > 0
+                ? vm.ProbeSessionSlotInfo(probeWs, reopenedMasterLocal) : "<missing>";
+            var reopenedMasterBadge = reopenedMasterLocal.Length > 0 ? vm.ProbeSlotBadgeOf(reopenedMasterLocal) : "";
+            var masterSlotReopened = MasterWorkerStore.FindSlotByName(probeWs, "master");
+            Check("MW12c/master-history-reopen",
+                masterCloseReq && masterClosedOk &&
+                masterSlotAfterClose is { Role: "master" } &&
+                masterSlotAfterClose.SessionLocalId.Length == 0 && masterSlotAfterClose.SessionAgentId.Length == 0 &&
+                reopenedMasterLocal.Length > 0 &&
+                reopenedMasterInfo.Contains("role=master") && reopenedMasterInfo.Contains("slot=master") &&
+                reopenedMasterInfo.Contains($"exec={probeWs}") && reopenedMasterInfo.Contains($"sessionCwd={probeWs}") &&
+                reopenedMasterBadge == "Master" &&
+                masterSlotReopened is { Role: "master" } &&
+                masterSlotReopened.SessionLocalId == reopenedMasterLocal &&
+                masterSlotReopened.SessionAgentId == masterSessionId &&
+                MasterWorkerStore.Load(probeWs).MasterHistoryIds.Contains(masterSessionId, StringComparer.Ordinal),
+                $"close={masterCloseReq}/{masterClosedOk} slotAfterClose=(role={masterSlotAfterClose?.Role},local='{masterSlotAfterClose?.SessionLocalId}') " +
+                $"reopened='{reopenedMasterLocal}' badge='{reopenedMasterBadge}' info='{reopenedMasterInfo}' " +
+                $"slotAfter=(role={masterSlotReopened?.Role},local='{masterSlotReopened?.SessionLocalId}',agent='{masterSlotReopened?.SessionAgentId}') " +
+                $"history=[{string.Join(',', MasterWorkerStore.Load(probeWs).MasterHistoryIds)}]");
+            Save();
+            masterLocal = reopenedMasterLocal;
+
+            // ── MW12d：Master 不存在时 Worker 完成通知留盘；模拟重启后新建 Master 自动补投 ──
+            vm.ProbeActivate(masterLocal);
+            var preRestartMasterClose = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(masterLocal));
+            var preRestartMasterGone = await MwWaitAsync(() => vm.ProbeRowCount(masterLocal) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == masterLocal) == false, 15000);
+            var noMasterNotice = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：无 Master 时完成 [mock-stop:end_turn]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var workerSlotRestart = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var noticeSeqBeforeReset = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+            var noticeFileBeforeReset = Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl");
+            var persistedBeforeReset = File.Exists(noticeFileBeforeReset) &&
+                                       File.ReadAllText(noticeFileBeforeReset).Contains("\"worker\":\"dev0\"", StringComparison.Ordinal);
+            MasterWorkerCoordinator.ResetForProbe(probeWs);
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            var restartMasterLocal = vm.ProbeActiveLocalId;
+            var restartMasterInfo = restartMasterLocal.Length > 0
+                ? vm.ProbeSessionSlotInfo(probeWs, restartMasterLocal) : "<missing>";
+            var restartMasterBadge = restartMasterLocal.Length > 0 ? vm.ProbeSlotBadgeOf(restartMasterLocal) : "";
+            await MwWaitAsync(() =>
+            {
+                var rows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
+                var hit = rows.Any(r => r.Kind == "user" &&
+                    r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, restartMasterLocal);
+                return hit && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 60000);
+            var restartNotice = vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal))
+                .Select(r => r.Text).LastOrDefault() ?? "";
+            var ackPathRestart = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackRestart = File.Exists(ackPathRestart) ? File.ReadAllText(ackPathRestart).Trim() : "";
+            var restartWorkerSlot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
+            var restartMasterSlot = MasterWorkerStore.FindSlotByName(probeWs, "master");
+            Check("MW12d/no-master-restart-redeliver",
+                preRestartMasterClose && preRestartMasterGone &&
+                noMasterNotice.IsError == false && noMasterNotice.Structured["ok"]?.GetValue<bool>() == true &&
+                noMasterNotice.Structured["state"]?.GetValue<string>() == "listening" &&
+                workerSlotRestart is { Role: "worker", State: "listening" } &&
+                workerSlotRestart.SessionLocalId.Length > 0 &&
+                noticeSeqBeforeReset >= 1 && persistedBeforeReset &&
+                restartMasterLocal.Length > 0 && restartMasterLocal != masterSessionId &&
+                restartMasterInfo.Contains("role=master") && restartMasterInfo.Contains("slot=master") &&
+                restartMasterBadge == "Master" &&
+                restartMasterSlot is { Role: "master" } && restartMasterSlot.SessionLocalId == restartMasterLocal &&
+                restartNotice.Contains("状态: completed", StringComparison.Ordinal) &&
+                ackRestart == noticeSeqBeforeReset.ToString() &&
+                restartWorkerSlot is { State: "listening" },
+                $"close={preRestartMasterClose}/{preRestartMasterGone} workerResurrect='{Shorten(noMasterNotice.Structured.ToJsonString(), 100)}' " +
+                $"slot=({workerSlotRestart?.Role},{workerSlotRestart?.State},local='{workerSlotRestart?.SessionLocalId}') seq={noticeSeqBeforeReset} " +
+                $"persisted={persistedBeforeReset} newMaster='{restartMasterLocal}' badge='{restartMasterBadge}' info='{Shorten(restartMasterInfo, 130)}' " +
+                $"notice='{Shorten(restartNotice, 100)}' ack='{ackRestart}' workerState={restartWorkerSlot?.State}");
+            Save();
+            masterLocal = restartMasterLocal;
+            workerLocal = restartWorkerSlot?.SessionLocalId ?? workerLocal;
+
+            // ── MW12e：重启后新建的 Master 首条用户消息必带工作区数量注入（不因前任 Master 注入过而跳过） ──
+            var rawRestartMaster = "主从探针：重启后新 Master 首条消息 [mock-stop:end_turn]";
+            var countForRestartMaster = MasterWorkerStore.CountDevDirectories(probeWs);
+            var expectedRestartMaster = $"你作为Master管理.wci/worktrees下共{countForRestartMaster}个工作区\n\n" + rawRestartMaster;
+            var dispatchRestartMaster = await vm.ProbeSendAsync(rawRestartMaster);
+            var restartMasterRows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
+            var restartMasterUsers = restartMasterRows.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+            var cfgAfterRestartMaster = MasterWorkerStore.Load(probeWs);
+            var restartMasterSlotAfterSend = cfgAfterRestartMaster.Slots.FirstOrDefault(s => s.Name == "master");
+            Check("MW12e/new-master-first-inject",
+                countForRestartMaster >= 1 &&
+                dispatchRestartMaster == SendDispatchResult.Sent &&
+                vm.ProbeSessionAgentText(probeWs, restartMasterLocal) == expectedRestartMaster &&
+                restartMasterUsers.Count >= 2 &&
+                restartMasterUsers[^1] == expectedRestartMaster &&
+                restartMasterSlotAfterSend is { FirstPromptInjected: true } &&
+                cfgAfterRestartMaster.MasterContextCount == countForRestartMaster,
+                $"count={countForRestartMaster} dispatch={dispatchRestartMaster} " +
+                $"agentEq={vm.ProbeSessionAgentText(probeWs, restartMasterLocal) == expectedRestartMaster} " +
+                $"users={restartMasterUsers.Count} lastEq={restartMasterUsers.LastOrDefault() == expectedRestartMaster} " +
+                $"last='{Shorten(restartMasterUsers.LastOrDefault() ?? "", 120)}' " +
+                $"firstInjected={restartMasterSlotAfterSend?.FirstPromptInjected} ctxCount={cfgAfterRestartMaster.MasterContextCount}");
+            Save();
+
+            // ── MW12f：Master 忙碌时 Worker 完成通知保留待投递（不提前 ack），慢回合结束后送达 ──
+            var noticesBeforeBusy = vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+            var ackPathBusy = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackBeforeBusy = File.Exists(ackPathBusy) ? File.ReadAllText(ackPathBusy).Trim() : "";
+            var slowMasterTurn = vm.ProbeSendAsync("主从探针：Master 忙碌回合 [mock-delay:2000] [mock-stop:end_turn]");
+            var masterBusySeen = await MwWaitAsync(() =>
+                vm.ProbeSessionStatusOf(probeWs, restartMasterLocal).Contains("|True|", StringComparison.Ordinal), 5000);
+            var busyNoticeSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：Master 忙碌时完成 [mock-stop:end_turn]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            // 通知已落盘但 Master 仍在慢回合里：尚未送达前 ack 不得推进，关闭/重启 Master 也不会丢。
+            var masterStillBusyAtAckCheck = vm.ProbeSessionStatusOf(probeWs, restartMasterLocal)
+                .Contains("|True|", StringComparison.Ordinal);
+            var ackDuringBusy = File.Exists(ackPathBusy) ? File.ReadAllText(ackPathBusy).Trim() : "";
+            await slowMasterTurn;
+            var busyNoticeArrived = await MwWaitAsync(() =>
+            {
+                var rows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
+                var count = rows.Count(r => r.Kind == "user" &&
+                    r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, restartMasterLocal);
+                return count > noticesBeforeBusy && status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 30000);
+            await MwWaitAsync(() =>
+            {
+                var ack = File.Exists(ackPathBusy) ? File.ReadAllText(ackPathBusy).Trim() : "";
+                return ack != ackDuringBusy;
+            }, 5000);
+            var ackAfterBusy = File.Exists(ackPathBusy) ? File.ReadAllText(ackPathBusy).Trim() : "";
+            var noticesAfterBusy = vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+            Check("MW12f/master-busy-notice-pending",
+                masterBusySeen && masterStillBusyAtAckCheck &&
+                ackDuringBusy == ackBeforeBusy &&
+                busyNoticeSend.IsError == false && busyNoticeSend.Structured["ok"]?.GetValue<bool>() == true &&
+                busyNoticeSend.Structured["state"]?.GetValue<string>() == "listening" &&
+                busyNoticeArrived && noticesAfterBusy == noticesBeforeBusy + 1 &&
+                ackAfterBusy != ackBeforeBusy &&
+                vm.ProbeSessionStatusOf(probeWs, restartMasterLocal).EndsWith("|False|False", StringComparison.Ordinal),
+                $"busySeen={masterBusySeen}/{masterStillBusyAtAckCheck} ack={ackBeforeBusy}->{ackDuringBusy}->{ackAfterBusy} " +
+                $"send='{Shorten(busyNoticeSend.Structured.ToJsonString(), 110)}' " +
+                $"arrived={busyNoticeArrived} notices={noticesBeforeBusy}->{noticesAfterBusy} " +
+                $"masterStatus='{vm.ProbeSessionStatusOf(probeWs, restartMasterLocal)}'");
+            Save();
+
+            // ── MW12g：worker_create 带 prompt 立即发送，首条 Worker 注入可见且完成后回到 listening ──
+            var createPromptRaw = "Worker 探针：创建即发送 [mock-stop:end_turn]";
+            var createPromptExpected = $"你是Worker在项目{displayName}的dev1工作区工作\n\n" + createPromptRaw;
+            var createWithPrompt = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject
+            {
+                ["title"] = "探针 dev1 prompt",
+                ["prompt"] = createPromptRaw,
+            });
+            var createPromptWorker = (string?)createWithPrompt.Structured["worker"] ?? "";
+            var createPromptLocal = (string?)createWithPrompt.Structured["sessionLocalId"] ?? "";
+            var createPromptDone = createPromptLocal.Length > 0 && await MwWaitAsync(() =>
+            {
+                var slot = MasterWorkerStore.FindSlotByName(probeWs, createPromptWorker);
+                if (slot is not { State: "listening", FirstPromptInjected: true }) return false;
+                var users = vm.ProbeRowsOf(probeWs, createPromptLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return users.Count == 1 && users[0] == createPromptExpected;
+            }, 30000);
+            var createPromptUsers = createPromptLocal.Length > 0
+                ? vm.ProbeRowsOf(probeWs, createPromptLocal).Where(r => r.Kind == "user").Select(r => r.Text).ToList()
+                : [];
+            var createPromptSlot = MasterWorkerStore.FindSlotByName(probeWs, createPromptWorker);
+            var createPromptAgentText = createPromptLocal.Length > 0
+                ? vm.ProbeSessionAgentText(probeWs, createPromptLocal)
+                : "";
+            var deletePromptWorker = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = createPromptWorker,
+            });
+            Check("MW12g/worker-create-prompt",
+                createWithPrompt.IsError == false && createWithPrompt.Structured["ok"]?.GetValue<bool>() == true &&
+                createPromptWorker == "dev1" &&
+                (string?)createWithPrompt.Structured["directory"] == ".wci/worktrees/dev1" &&
+                createPromptDone &&
+                createPromptUsers.Count == 1 && createPromptUsers[0] == createPromptExpected &&
+                createPromptAgentText == createPromptExpected &&
+                createPromptSlot is { Role: "worker", FirstPromptInjected: true } &&
+                deletePromptWorker.Structured["ok"]?.GetValue<bool>() == true &&
+                deletePromptWorker.Structured["directoryRemoved"]?.GetValue<bool>() == false &&
+                Directory.Exists(dev1),
+                $"create='{Shorten(createWithPrompt.Structured.ToJsonString(), 130)}' worker='{createPromptWorker}' " +
+                $"local='{createPromptLocal}' done={createPromptDone} users={createPromptUsers.Count} " +
+                $"last='{Shorten(createPromptUsers.LastOrDefault() ?? "", 100)}' " +
+                $"agentEq={createPromptAgentText == createPromptExpected} " +
+                $"slot=({createPromptSlot?.State},{createPromptSlot?.FirstPromptInjected}) " +
+                $"delete='{Shorten(deletePromptWorker.Structured.ToJsonString(), 100)}' dirExists={Directory.Exists(dev1)}");
+            Save();
+
+            // ── MW13：退出主从模式后新会话回到普通工作区根目录 ──
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                vm.ToggleMasterWorkerCommand.Execute(FindRow(vm)));
+            await Task.Delay(150);
+            var rowDisabled = FindRow(vm);
+            var cfgDisabled = MasterWorkerStore.Load(probeWs);
+            await vm.ProbeNewSessionAsync();
+            await vm.ProbeWaitReadyAsync(60000);
+            normalLocal = vm.ProbeActiveLocalId;
+            var normalInfo = normalLocal.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, normalLocal) : "<missing>";
+            var createdNormal = normalLocal.Length > 0 && normalInfo.Contains("role= slot= ");
+            var normalBadge = normalLocal.Length > 0 ? vm.ProbeSlotBadgeOf(normalLocal) : "<missing>";
+            Check("MW13/disable",
+                rowDisabled is { IsMasterWorker: false } &&
+                rowDisabled.MasterWorkerMenuText == "Convert to Master-Worker workspace" &&
+                !cfgDisabled.Enabled &&
+                createdNormal &&
+                normalInfo.Contains("role= slot= ") && normalInfo.Contains($"exec={probeWs}") &&
+                normalInfo.Contains($"sessionCwd={probeWs}") && normalBadge == "",
+                $"rowMw={rowDisabled?.IsMasterWorker} menu='{rowDisabled?.MasterWorkerMenuText}' " +
+                $"enabled={cfgDisabled.Enabled} created={createdNormal} normal='{normalInfo}' badge='{normalBadge}'");
+            Save();
+
+            // ── MW13b：退出主从模式后侧栏视觉标记复原为普通工作区（含折叠 rail） ──
+            var visualOff = await ProbeMwVisualAsync(probeWs, false);
+            var railOff = await ProbeMwRailAsync(vm, probeWs, false);
+            Check("MW13b/visual-restored", visualOff.Ok && railOff.Ok, visualOff.Detail + " | " + railOff.Detail);
+            Save();
+        }
+        catch (Exception ex)
+        {
+            Add($"[FATAL] {ex.GetType().Name}: {ex.Message}");
+            Add(ex.StackTrace ?? "");
+            failed++;
+        }
+        finally
+        {
+            elicitation?.Dispose();
+            toastWatch?.Dispose();
+            if (feishu is not null) feishu.Dispose();
+            try { FeishuChannelStore.Delete("probe-mw"); } catch (Exception) { /* 隔离 home */ }
+
+            CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-final.master-worker.json");
+            CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
+                "91-master-worker-final.notifications.jsonl");
+            foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal })
+            {
+                if (string.IsNullOrEmpty(local) || _vm is not { } closing || closing.ProbeRowCount(local) < 0) continue;
+                try
+                {
+                    closing.ProbeCloseSession(local);
+                    var closed = await MwWaitAsync(() => _vm is { } v && v.ProbeRowCount(local) < 0, 20000);
+                    Add($"[CLEANUP] close-session local='{local}' closed={closed}");
+                }
+                catch (Exception ex)
+                {
+                    Add($"[CLEANUP] close-session local='{local}' failed {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            foreach (var summaryDir in seededSummaryDirs)
+            {
+                try
+                {
+                    if (Directory.Exists(summaryDir)) Directory.Delete(summaryDir, true);
+                }
+                catch (Exception)
+                {
+                    // 隔离目录留待外层清理。
+                }
+            }
+            try
+            {
+                if (_vm is not null && !string.Equals(_vm.Cwd, original, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(original))
+                {
+                    await OpenWorkspaceInProcessAsync(original, null);
+                    await Task.Delay(600);
+                }
+            }
+            catch (Exception ex)
+            {
+                Add($"[CLEANUP] back-to-origin failed {ex.GetType().Name}: {ex.Message}");
+            }
+            try { WorkspaceLauncher.Forget(probeWs); } catch (Exception) { /* 注册表不可写 */ }
+            try { _vm?.RefreshWorkspacesCommand.Execute(null); } catch (Exception) { /* 退出前刷新 */ }
+            try { await vm.ProbeReleaseWorkspaceAsync(probeWs); } catch (Exception) { /* 已停止 */ }
+            string deleted;
+            // 子进程（MockAgent / AcpHost）退出与新工作区运行时释放有短暂句柄延迟：有界重试删除。
+            for (var attempt = 0; attempt < 24 && Directory.Exists(probeWs); attempt++)
+            {
+                try { Directory.Delete(probeWs, true); }
+                catch (Exception) { await Task.Delay(250); }
+            }
+            if (!Directory.Exists(probeWs)) deleted = "deleted";
+            else
+            {
+                try
+                {
+                    Directory.Delete(probeWs, true);
+                    deleted = Directory.Exists(probeWs) ? "failed" : "deleted";
+                }
+                catch (Exception)
+                {
+                    deleted = Directory.Exists(probeWs) ? "failed" : "absent";
+                }
+            }
+            Add($"[CLEANUP] workspace={probeWs} delete={deleted}");
+            Check("MW90/restore",
+                !string.Equals(_vm?.Cwd, probeWs, StringComparison.OrdinalIgnoreCase) &&
+                (deleted is "deleted" or "absent"),
+                $"cwd='{_vm?.Cwd}' probeWsDir='{deleted}'");
+            Save();
+        }
+    }
+
+    private static async Task<bool> MwWaitAsync(Func<bool?> condition, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        while (Environment.TickCount64 < deadline)
+        {
+            if (await Dispatcher.UIThread.InvokeAsync(condition) is true) return true;
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    private sealed record MwToolResult(int Status, JsonObject Structured, bool IsError, string Raw);
+
+    private static async Task<MwToolResult> MwToolAsync(MainWindowViewModel vm, string cwd, string tool,
+        JsonObject args)
+    {
+        var body = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = tool,
+                ["arguments"] = args,
+            },
+        }.ToJsonString();
+        var (status, raw) = await vm.ProbeMcpCallAsync(cwd, "/mcp/master", "master", body);
+        var root = raw is not null ? JsonNode.Parse(raw) as JsonObject : null;
+        var result = root?["result"] as JsonObject;
+        var structured = result?["structuredContent"] as JsonObject ?? new JsonObject();
+        var isError = result?["isError"] is JsonValue ev && ev.TryGetValue<bool>(out var value) && value;
+        return new MwToolResult(status, structured, isError, raw ?? "");
+    }
+
+    private static string Shorten(string text, int max)
+    {
+        var flat = text.Replace("\r", " ").Replace("\n", "\\n");
+        return flat.Length <= max ? flat : flat[..max] + "…";
+    }
+
+    private sealed record MwVisualProbe(bool Ok, string Detail);
+
+    private static double RelativeLuminance(Color c)
+    {
+        static double Linear(byte channel)
+        {
+            var s = channel / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+    }
+
+    private static double ContrastRatio(Color a, Color b)
+    {
+        var la = RelativeLuminance(a);
+        var lb = RelativeLuminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    private async Task<MwVisualProbe> ProbeMwVisualAsync(string workspacePath, bool expectMw, int timeoutMs = 4000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        MwVisualProbe last = new(false, "not-run");
+        while (true)
+        {
+            last = await Dispatcher.UIThread.InvokeAsync(() => ProbeMwVisual(workspacePath, expectMw));
+            if (last.Ok || Environment.TickCount64 >= deadline) return last;
+            await Task.Delay(100);
+        }
+    }
+
+    /// <summary>真实可视树回读主从工作区侧栏标记：分组底色/描边/左侧强调条、MW 实心徽章、Master/Worker 槽位徽章。</summary>
+    private MwVisualProbe ProbeMwVisual(string workspacePath, bool expectMw)
+    {
+        var tree = this.FindControl<ItemsControl>("WorkspaceTree");
+        if (tree is null) return new(false, "no WorkspaceTree");
+        var descendants = tree.GetVisualDescendants().ToList();
+        var group = descendants.OfType<Border>().FirstOrDefault(b =>
+            b.Classes.Contains("sideWsGroup") &&
+            b.DataContext is WorkspaceRow w &&
+            string.Equals(w.Path, workspacePath, StringComparison.OrdinalIgnoreCase));
+        if (group is null) return new(false, "group missing");
+        var hasMw = group.Classes.Contains("mw");
+        var groupBg = group.Background as ISolidColorBrush;
+        var groupBorder = group.BorderBrush as ISolidColorBrush;
+        var rail = group.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Classes.Contains("sideMwRail"));
+        var badge = group.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Classes.Contains("mwBadge"));
+        var badgeText = badge?.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault();
+        var badgeBg = badge?.Background as ISolidColorBrush;
+        var badgeFg = badgeText?.Foreground as ISolidColorBrush;
+        var slots = group.GetVisualDescendants().OfType<Border>()
+            .Where(b => b.Classes.Contains("slotBadge") && b.IsVisible).ToList();
+        var master = slots.Where(b => b.Classes.Contains("master")).ToList();
+        var worker = slots.Where(b => b.Classes.Contains("worker")).ToList();
+        var masterBg = master.FirstOrDefault()?.Background as ISolidColorBrush;
+        var workerBorder = worker.FirstOrDefault()?.BorderBrush as ISolidColorBrush;
+        var workerThickness = worker.FirstOrDefault()?.BorderThickness.Left ?? 0;
+        var contrast = badgeBg is not null && badgeFg is not null ? ContrastRatio(badgeBg.Color, badgeFg.Color) : 0;
+        var normalGroup = descendants.OfType<Border>()
+            .FirstOrDefault(b => b.Classes.Contains("sideWsGroup") && !b.Classes.Contains("mw") &&
+                b.DataContext is WorkspaceRow nw &&
+                !string.Equals(nw.Path, workspacePath, StringComparison.OrdinalIgnoreCase));
+        var normalBg = normalGroup?.Background as ISolidColorBrush;
+        var icon = group.GetVisualDescendants().OfType<CoaxIcon>()
+            .FirstOrDefault(i => i.Classes.Contains("sideWsIcon"));
+        var iconFg = icon?.Foreground as ISolidColorBrush;
+        var iconMw = icon?.Classes.Contains("mw") == true;
+        var normalIcon = normalGroup?.GetVisualDescendants().OfType<CoaxIcon>()
+            .FirstOrDefault(i => i.Classes.Contains("sideWsIcon"));
+        var normalIconFg = normalIcon?.Foreground as ISolidColorBrush;
+        var wsRow = group.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b.Classes.Contains("sideWsRow"));
+        var wsRowMw = wsRow?.Classes.Contains("mw") == true;
+        var wsRowBg = wsRow?.Background as ISolidColorBrush;
+        static string B(ISolidColorBrush? b) =>
+            b is null ? "null" : $"A{b.Color.A}/{b.Color.R:X2}{b.Color.G:X2}{b.Color.B:X2}";
+        var detail = $"mw={hasMw} bg={B(groupBg)} border={B(groupBorder)} bt={group.BorderThickness.Left:0.#} " +
+                     $"rail={rail is { IsVisible: true }}/{rail?.Width:0.#} badge={badge is { IsVisible: true }}/'{badgeText?.Text}'/" +
+                     $"{B(badgeBg)}/{B(badgeFg)}/contrast={contrast:0.0} slots={slots.Count}/master={master.Count}({B(masterBg)})/" +
+                     $"worker={worker.Count}({B(workerBorder)}/{workerThickness:0.#}) " +
+                     $"iconMw={iconMw} iconFg={B(iconFg)} normalIconFg={B(normalIconFg)} " +
+                     $"rowMw={wsRowMw} rowBg={B(wsRowBg)} normalBg={B(normalBg)}";
+        if (expectMw)
+        {
+            var ok = hasMw &&
+                     groupBg is { Color.A: > 0 and < 200 } &&
+                     groupBorder is { Color.A: > 0 } && group.BorderThickness.Left >= 1 &&
+                     rail is { IsVisible: true } && rail.Width >= 3 &&
+                     badge is { IsVisible: true } && badgeText?.Text == "MW" &&
+                     badgeBg is { Color.A: 255 } && contrast >= 4.5 &&
+                     master.Count >= 1 && masterBg is { Color.A: 255 } &&
+                     worker.Count >= 1 && workerBorder is { Color.A: > 0 } && workerThickness >= 1 &&
+                     icon is not null && iconMw && iconFg is not null &&
+                     (normalIconFg is null || iconFg.Color != normalIconFg.Color) &&
+                     wsRow is not null && wsRowMw &&
+                     (normalGroup is null || normalBg is null || normalBg.Color.A == 0);
+            return new(ok, detail);
+        }
+        var off = !hasMw &&
+                  (groupBg is null || groupBg.Color.A == 0) &&
+                  group.BorderThickness.Left == 0 &&
+                  rail is not { IsVisible: true } &&
+                  badge is not { IsVisible: true } &&
+                  icon is not null && !iconMw && iconFg is not null &&
+                  (normalIconFg is null || iconFg.Color == normalIconFg.Color) &&
+                  wsRow is not null && !wsRowMw &&
+                  (normalGroup is null || normalBg is null || normalBg.Color.A == 0);
+        return new(off, detail);
+    }
+
+    /// <summary>短暂切到折叠 rail 形态回读工作区按钮的主从高亮样式，读完恢复原形态。</summary>
+    private async Task<MwVisualProbe> ProbeMwRailAsync(MainWindowViewModel vm, string workspacePath, bool expectMw,
+        int timeoutMs = 4000, string? evidenceSuffix = null, string? evidenceDir = null)
+    {
+        var previous = await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var prev = vm.SidebarRailShown;
+            vm.SidebarRailShown = true;
+            return prev;
+        });
+        try
+        {
+            await Task.Delay(150);
+            var deadline = Environment.TickCount64 + timeoutMs;
+            MwVisualProbe last = new(false, "not-run");
+            while (true)
+            {
+                last = await Dispatcher.UIThread.InvokeAsync(() => ProbeMwRail(workspacePath, expectMw));
+                if (last.Ok || Environment.TickCount64 >= deadline) break;
+                await Task.Delay(100);
+            }
+            if (evidenceSuffix is { Length: > 0 } && evidenceDir is { Length: > 0 } &&
+                Environment.GetEnvironmentVariable("COAX_PROBE_FAST") != "1")
+            {
+                await Task.Delay(150);
+                await ShotAsync(evidenceDir, "91-master-worker-" + evidenceSuffix);
+                await DumpTreeAsync(evidenceDir, "91-master-worker-" + evidenceSuffix);
+            }
+            return last;
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => vm.SidebarRailShown = previous);
+        }
+    }
+
+    private MwVisualProbe ProbeMwRail(string workspacePath, bool expectMw)
+    {
+        var rail = this.FindControl<StackPanel>("SidebarRail");
+        if (rail is null) return new(false, "no SidebarRail");
+        var buttons = rail.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("wsRailBtn")).ToList();
+        var btn = buttons.FirstOrDefault(b =>
+            b.DataContext is WorkspaceRow w &&
+            string.Equals(w.Path, workspacePath, StringComparison.OrdinalIgnoreCase));
+        if (btn is null) return new(false, $"rail button missing (buttons={buttons.Count})");
+        var hasMw = btn.Classes.Contains("mw");
+        var bg = btn.Background as ISolidColorBrush;
+        var border = btn.BorderBrush as ISolidColorBrush;
+        var thickness = btn.BorderThickness.Left;
+        var glyph = btn.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Classes.Contains("wsRailGlyph"));
+        var glyphMw = glyph?.Classes.Contains("mw") == true;
+        var fg = glyph?.Foreground as ISolidColorBrush;
+        static string B(ISolidColorBrush? b) =>
+            b is null ? "null" : $"A{b.Color.A}/{b.Color.R:X2}{b.Color.G:X2}{b.Color.B:X2}";
+        var detail = $"railButton mw={hasMw} bg={B(bg)} border={B(border)} bt={thickness:0.#} " +
+                     $"glyph='{glyph?.Text}' glyphMw={glyphMw} fg={B(fg)} visible={btn.IsEffectivelyVisible} " +
+                     $"railVisible={rail.IsEffectivelyVisible}";
+        var ok = expectMw
+            ? hasMw && btn.IsEffectivelyVisible && rail.IsEffectivelyVisible &&
+              bg is { Color.A: > 0 } && border is { Color.A: > 0 } && thickness >= 1 &&
+              glyph is not null && glyphMw && fg is { Color.A: 255 }
+            : !hasMw && !glyphMw && (bg is null || bg.Color.A == 0);
+        return new(ok, detail);
+    }
+
+    private static string? MwSeedSummary(string cwd, string sessionId, string title, List<string> createdDirs)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("o");
+        var body = new JsonObject
+        {
+            ["info"] = new JsonObject
+            {
+                ["id"] = sessionId,
+                ["cwd"] = cwd,
+                ["title"] = title,
+            },
+            ["session_summary"] = title,
+            ["created_at"] = now,
+            ["updated_at"] = now,
+            ["current_model_id"] = "grok-4.7",
+            ["num_chat_messages"] = 12,
+        };
+        foreach (var dir in GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd))
+        {
+            var target = Path.Combine(GrokSessionDisk.GetGrokSessionsRoot(), dir, sessionId);
+            try
+            {
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(target, "summary.json"), body.ToJsonString());
+                createdDirs.Add(target);
+                return target;
+            }
+            catch (Exception)
+            {
+                // 换下一个编码候选。
+            }
+        }
+        return null;
+    }
+
+    /// <summary>记录整个探针期间出现过的 toast 文本（3.2 s 自动消失，轮询防漏）。</summary>
+    private sealed class ToastWatcher : IDisposable
+    {
+        private readonly MainWindowViewModel _vm;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ConcurrentDictionary<string, byte> _seen = new(StringComparer.Ordinal);
+
+        private ToastWatcher(MainWindowViewModel vm)
+        {
+            _vm = vm;
+            _ = Task.Run(async () =>
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var texts = await Dispatcher.UIThread.InvokeAsync(() => _vm.ProbeToastTexts());
+                        foreach (var text in texts) _seen[text] = 1;
+                        await Task.Delay(50, _cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        // 退出期调度器关闭，忽略。
+                    }
+                }
+            });
+        }
+
+        public static ToastWatcher Start(MainWindowViewModel vm) => new(vm);
+
+        public IReadOnlyList<string> Snapshot() => _seen.Keys.ToList();
+
+        public void Dispose()
+        {
+            try { _cts.Cancel(); } catch (Exception) { /* 已释放 */ }
+            _cts.Dispose();
+        }
+    }
+
+    /// <summary>自动提交探针工作区里出现的 mock elicitation 表单（等同用户点提交），让完整回合不挂起。</summary>
+    private sealed class ElicitationAutoResponder : IDisposable
+    {
+        private readonly MainWindowViewModel _vm;
+        private readonly string _cwd;
+        private readonly CancellationTokenSource _cts = new();
+
+        private ElicitationAutoResponder(MainWindowViewModel vm, string cwd)
+        {
+            _vm = vm;
+            _cwd = cwd;
+            _ = Task.Run(async () =>
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            var state = _vm.ProbeWorkspaceAt(_cwd);
+                            if (state is null) return;
+                            foreach (var runtime in state.Sessions.ToList())
+                            {
+                                foreach (var row in runtime.Rows.ToList())
+                                {
+                                    if (row is ElicitationCardRow { IsResolved: false } card)
+                                        card.SubmitCommand.Execute(null);
+                                }
+                            }
+                        });
+                        await Task.Delay(50, _cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        // 退出期调度器关闭，忽略。
+                    }
+                }
+            });
+        }
+
+        public static ElicitationAutoResponder Start(MainWindowViewModel vm, string cwd) => new(vm, cwd);
+
+        public void Dispose()
+        {
+            try { _cts.Cancel(); } catch (Exception) { /* 已释放 */ }
+            _cts.Dispose();
+        }
+    }
+
+    /// <summary>本地最小 HTTP 接收端（飞书 webhook 假端点），捕获 POST 请求体并回 200 {"code":0}。</summary>
+    private sealed class MwFeishuServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ConcurrentQueue<string> _bodies = new();
+
+        private MwFeishuServer(TcpListener listener, string url)
+        {
+            _listener = listener;
+            Url = url;
+            _ = Task.Run(AcceptLoopAsync);
+        }
+
+        public string Url { get; }
+
+        public static MwFeishuServer Start()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            return new MwFeishuServer(listener, $"http://127.0.0.1:{port}/hook");
+        }
+
+        public async Task<IReadOnlyList<string>> WaitForBodiesAsync(int count, int timeoutMs)
+        {
+            var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+            while (_bodies.Count < count && Environment.TickCount64 < deadline)
+                await Task.Delay(50);
+            return _bodies.ToArray();
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_cts.Token);
+                    using var stream = client.GetStream();
+                    var body = await ReadRequestAsync(stream, _cts.Token);
+                    if (body is not null) _bodies.Enqueue(body);
+                    var response = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n" +
+                        "Connection: close\r\n\r\n{\"code\":0}");
+                    await stream.WriteAsync(response, _cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    // 客户端提前关闭 / 监听停止，继续接收下一条。
+                }
+            }
+        }
+
+        private static async Task<string?> ReadRequestAsync(NetworkStream stream, CancellationToken ct)
+        {
+            var buffer = new byte[8192];
+            using var collected = new MemoryStream();
+            var headerEnd = -1;
+            while (headerEnd < 0)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read <= 0) return null;
+                collected.Write(buffer, 0, read);
+                headerEnd = FindHeaderEnd(collected.GetBuffer(), (int)collected.Length);
+                if (collected.Length > 1_000_000) return null;
+            }
+            var bytes = collected.GetBuffer();
+            var length = (int)collected.Length;
+            var headerText = Encoding.ASCII.GetString(bytes, 0, headerEnd);
+            var contentLength = 0;
+            foreach (var line in headerText.Split("\r\n"))
+            {
+                if (!line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) continue;
+                _ = int.TryParse(line["Content-Length:".Length..].Trim(), out contentLength);
+            }
+            var bodyStart = headerEnd + 4;
+            var total = bodyStart + Math.Max(0, contentLength);
+            while (collected.Length < total)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read <= 0) break;
+                collected.Write(buffer, 0, read);
+            }
+            bytes = collected.GetBuffer();
+            length = (int)collected.Length;
+            if (length <= bodyStart) return "";
+            var count = Math.Min(Math.Max(0, contentLength), length - bodyStart);
+            return Encoding.UTF8.GetString(bytes, bodyStart, count);
+        }
+
+        private static int FindHeaderEnd(byte[] bytes, int length)
+        {
+            for (var i = 0; i + 3 < length; i++)
+            {
+                if (bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n')
+                    return i;
+            }
+            return -1;
+        }
+
+        public void Dispose()
+        {
+            try { _cts.Cancel(); } catch (Exception) { /* 已释放 */ }
+            try { _listener.Stop(); } catch (Exception) { /* 已停止 */ }
+            _cts.Dispose();
+        }
+    }
+}
+#endif

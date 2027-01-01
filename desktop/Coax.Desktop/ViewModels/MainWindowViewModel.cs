@@ -1102,6 +1102,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     public IRelayCommand CancelRenameWorkspaceCommand => Sidebar.CancelRenameWorkspaceCommand;
     public IRelayCommand ConfirmRenameWorkspaceCommand => Sidebar.ConfirmRenameWorkspaceCommand;
     public IRelayCommand<WorkspaceRow?> RemoveWorkspaceCommand => Sidebar.RemoveWorkspaceCommand;
+    public IRelayCommand<WorkspaceRow?> ToggleMasterWorkerCommand => Sidebar.ToggleMasterWorkerCommand;
     public IRelayCommand RefreshWorkspacesCommand => Sidebar.RefreshWorkspacesCommand;
 
     private void LoadWorkspaces() => Sidebar.LoadWorkspaces();
@@ -1659,6 +1660,20 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     {
         OnPropertyChanged(nameof(WorkspaceName));
         OnPropertyChanged(nameof(ShellTitle));
+    }
+
+    void ISidebarHost.OnMasterWorkerChanged(string path, bool enabled)
+    {
+        var label = WorkspaceLauncher.DisplayName(path);
+        Post(() =>
+        {
+            var text = enabled
+                ? $"Master-Worker workspace enabled: {label}"
+                : $"Master-Worker mode off: {label}";
+            AddLog(text, "masterworker");
+            ShowToast(text);
+            RefreshSessionTabs();
+        });
     }
 
     /// <summary>工作区入口的可见反馈（路径不存在 / 建立失败）；宿主侧也调它。</summary>

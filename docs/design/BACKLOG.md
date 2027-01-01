@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2026-12-24（登记五维审计 TODO 入口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2027-01-01（登记单仓库多 worktree 任务路由 TODO 入口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -336,6 +336,22 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 | `font-switch` 冷整形 | 4 次改字号各 200 ms 级（改后 55.8 ms）；可在可见行重整形或分批派生资源键 | 未做 |
 | AOT 口径 | release 未编译 `COAX_PROBE`，未取 AOT 帧耗；需要时用 `build-aot-stage.ps1 -WithMock` | 未取 |
 | JIT 冷路径 | 关分层编译后设置首开 1205 ms vs 2133 ms；生产走 AOT，不为 IL 迭代加开关 | 记录 |
+
+## 2.31 单 git 仓库多 worktree：主从工作区与 Master/Worker 会话路由（2027-01-01）
+
+来源：`done/2027-01-01-git-worktree-task-routing-todo.md`（P0 已实现并验收，2027-01-01 归档并同日修复复核）。目标是用户对底层 worktree 无感：右键把普通工作区转为「主从工作区」，Master/Worker 会话自动绑定槽位目录，MCP 工具管理与通知。
+
+> 验收：`probe.ps1 shot master-worker -NoBuild -Full` 29/29 通过（真实宿主 mock，90.1 s）；`build.ps1 -Dev -Fast -NoKill` 0 warning / 0 error；证据见 `artifacts/probe/last/91-master-worker-*`（5 组 PNG/布局树 + JSON/JSONL）。未验证项：SSH 远端、真实鼠标右键、浅色主题单独回读。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| P0-1 主从工作区开关与槽位绑定 | 工作区右键 `Convert to Master-Worker workspace` / `Leave Master-Worker mode`；`<ws>/.wci/master-worker.json` 槽位表；第 1 个会话绑工作区根为 Master，后续依次绑 `.wci/worktrees/dev0/dev1…` 为 Worker（目录缺失只创建目录）；槽位编号不跨应用进程延续：新建前清理失联绑定/移除失联 Worker 槽位（目录保留），重启后新会话从 Master→dev0 重新开始；关闭会话立即释放槽位；会话启动 cwd/历史/发现按绑定目录，侧栏显示 Master/devN 徽标；侧栏主从组紫色调底 + 3px 左强调条 + 实心 `MW` 徽章 + 折叠 rail 高亮，退出后完全复原 | 已完成（2027-01-01 验收，含 MW1b/MW4c/MW13b） |
+| P0-2 首次消息身份注入 | 每会话首条用户消息前置注入「你作为Master管理.wci/worktrees下共x个工作区」/「你是Worker在项目xxx的dev(x)工作区工作」；新 Master 会话首条消息必注入；Master 在 dev* 目录数量变化后的首条用户消息重注入；`dev*` 计数按 `.wci/worktrees` 下现存 `dev` 前缀目录 | 已完成（2027-01-01 验收，含 MW12e） |
+| P0-3 Master MCP 工具面 `chatacp-master` | `/mcp/master`，仅 Master 会话下发；`LocalMcpTokens` 统一桌面与 `Coax.AcpHost` 的 primary/worker/master token 校验，修复真实 Master 401；`worker_list / worker_create / worker_send / worker_wait / worker_cancel / worker_delete`；`worker_create` 带 `prompt` 立即发送；不设 designer/developer/reviewer，不设 duty/workflow | 已完成（2027-01-01 验收，含 MW2b/MW12g） |
+| P0-4 Worker 监听与完成通知 Master | Worker 回合结束回到 listening；完成/失败/取消生成通知入持久收件箱并宿主注入 Master（Master 忙碌/有排队消息时保留 pending 不提前 ack，回合结束或队列排空后送达并推进 ack；不占用户回合号；Master 缺失或被关闭时落盘，新 Master 建立后补投）；auto-continue 链只在链尾通知且不触发主回合 turn 作业；`worker_wait` 可消费 | 已完成（2027-01-01 验收，含 MW12d/MW12f） |
+| P0-5 任务完成通知用户 | Worker 回合结束即触发应用内 toast + 已有飞书渠道卡片，不等 5 分钟观察窗 | 已完成（2027-01-01 验收） |
+| P1 | 批量/连续派发与 TODO 自动驾驶接入槽位、git worktree 真正创建模式（D-1 已确认只建空目录；真实 worktree 作为 P1 可选）、任务/Worker 面板、环境引导与清理、Super `create_session` 批量放宽（单次调用已接入槽位与首次注入） | 待排期 |
+| P2 | SSH 远端、槽位回收池、同文件冲突串行化、合并队列/PR、端口与构建缓存共享、旧 `worktree` 脚本面改名 | 待评估 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |

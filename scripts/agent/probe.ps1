@@ -85,6 +85,8 @@ $scenarios = [ordered]@{
     'todo-aggregate'   = @{ Env = 'COAX_PROBE_TODO_AGGREGATE';     Value = '1'; Autorun = '' }
     # 绑定 TODO 的派发（§3.3.1）：临工作区 + 真实 TodoStore，mock agent 不触网。
     'todo-bound'       = @{ Env = 'COAX_PROBE_TODO_BOUND';          Value = '1'; Autorun = '' }
+    # 主从工作区（Master-Worker）：转换 / 槽位与空目录 / 注入 / MCP 工具 / 完成通知 / 历史重开。
+    'master-worker'    = @{ Env = 'COAX_PROBE_MASTER_WORKER';       Value = '1'; Autorun = '' }
     # 已完成分区删除入口：造 Done → ⋯ 菜单 → 删一条计数减一 → 全删后整块隐藏。
     'todo'             = @{ Env = 'COAX_PROBE_TODO_DELETE';         Value = '1'; Autorun = '' }
     # Super 审批矩阵策略（R1–R4）：TODO 文档级写入 0 卡、R3 负向对照、自动轮可行动错误、执行点授权。
@@ -129,6 +131,38 @@ function Build-AgentHostInto([string]$TargetDir) {
     Write-Output "AGENTHOST-COPY -> $TargetDir"
 }
 
+# ACP 宿主（Coax.AcpHost.exe）：MCP HTTP 监听与 agent 进程隔离都经它；开发影子目录缺它时
+# MCP 端点不会下发（BuildMcpServers 返回空），探针里的 chatacp-* 工具面就形同虚设。
+function Build-MockAgent {
+    $project = Join-Path $repo 'desktop\Coax.MockAgent\Coax.MockAgent.csproj'
+    dotnet build $project -c Release -p:UseSharedCompilation=false -v q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "MOCKAGENT-BUILD-FAILED exit=$LASTEXITCODE"
+        exit $LASTEXITCODE
+    }
+    Write-Output ("MOCKAGENT-BUILD -> {0}" -f (Join-Path $repo 'desktop\Coax.MockAgent\bin\Release\net11.0\Coax.MockAgent.exe'))
+}
+
+function Build-AcpHostInto([string]$TargetDir) {
+    $project = Join-Path $repo 'desktop\Coax.AcpHost\Coax.AcpHost.csproj'
+    if (-not (Test-Path -LiteralPath $project)) {
+        Write-Output "ACPHOST-PROJECT-MISSING $project"
+        return
+    }
+    dotnet build $project -c Release -p:UseSharedCompilation=false -v q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "ACPHOST-BUILD-FAILED exit=$LASTEXITCODE"
+        return
+    }
+    $bin = Join-Path $repo 'desktop\Coax.AcpHost\bin\Release\net11.0'
+    if (-not (Test-Path -LiteralPath $bin)) {
+        Write-Output "ACPHOST-BIN-MISSING $bin"
+        return
+    }
+    Copy-Item -Path (Join-Path $bin '*') -Destination $TargetDir -Recurse -Force
+    Write-Output "ACPHOST-COPY -> $TargetDir"
+}
+
 # 邮箱服务（Coax.MailService.exe）：桌面端只连这个子进程，影子目录必须有完整依赖（MailKit / MimeKit）才能起来。
 function Build-MailServiceInto([string]$TargetDir) {
     $project = Join-Path $repo 'desktop\Coax.MailService\Coax.MailService.csproj'
@@ -156,7 +190,9 @@ switch ($Command) {
         if ($Force) { $buildArgs.Force = $true }
         & (Join-Path $repo 'build.ps1') @buildArgs
         if ($LASTEXITCODE -eq 0) { Build-AgentHostInto $shadowDir }
+        if ($LASTEXITCODE -eq 0) { Build-AcpHostInto $shadowDir }
         if ($LASTEXITCODE -eq 0) { Build-MailServiceInto $shadowDir }
+        if ($LASTEXITCODE -eq 0) { Build-MockAgent }
         exit $LASTEXITCODE
     }
 
@@ -167,7 +203,9 @@ switch ($Command) {
                 & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
                 if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
                 Build-AgentHostInto $shadowDir
+                Build-AcpHostInto $shadowDir
                 Build-MailServiceInto $shadowDir
+                Build-MockAgent
             }
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -248,7 +286,9 @@ switch ($Command) {
             & (Join-Path $repo 'build.ps1') -Dev -Fast -OutDir $shadowDir -NoKill -NoElevate -Probe
             if ($LASTEXITCODE -ne 0) { Write-Output "PROBE-BUILD-FAILED exit=$LASTEXITCODE"; exit $LASTEXITCODE }
             Build-AgentHostInto $shadowDir
+            Build-AcpHostInto $shadowDir
             Build-MailServiceInto $shadowDir
+            Build-MockAgent
         }
 
         # 旧报告必须清掉：assert 只看 probe.json，留着上一轮的绿结果会掩盖本轮没跑完。
@@ -308,10 +348,10 @@ switch ($Command) {
         }
         # 探针工作区：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
         # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-agent-<8位hex> 等）补一次。
-        if ($Scenario -in @('todo-bound', 'mainpanel', 'todo-aggregate', 'todo')) {
+        if ($Scenario -in @('todo-bound', 'mainpanel', 'todo-aggregate', 'todo', 'master-worker')) {
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
             foreach ($probeDir in Get-ChildItem -LiteralPath $tempRoot -Directory -ErrorAction SilentlyContinue |
-                         Where-Object { $_.Name -match '^coax-(?:agent|mainpanel|todoagg2?|tododel)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
+                         Where-Object { $_.Name -match '^coax-(?:agent|mainpanel|todoagg2?|tododel|mw)-(?:[0-9a-f]{8}|probe-store-[0-9a-f]{8})$' }) {
                 # 变量名避开参数 $Dir / $Full（PowerShell 变量名大小写不敏感，且参数带类型约束）。
                 $probeFull = [IO.Path]::GetFullPath($probeDir.FullName).TrimEnd('\')
                 if (-not $probeFull.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }

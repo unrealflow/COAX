@@ -71,6 +71,9 @@ public sealed class McpToolSurfaceOptions
     /// 工作区还没起运行时为 null：端点照常初始化、tools/list 为空，不会广告一堆空工具。
     /// </summary>
     public Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? Todo { get; init; }
+
+    /// <summary>chatacp-master 的工具实现（主从工作区 Master 会话的 Worker 管理工具）。</summary>
+    public Func<string, JsonObject, string, CancellationToken, Task<JsonObject>>? MasterWorker { get; init; }
 }
 
 /// <summary>
@@ -139,6 +142,8 @@ public sealed class McpToolSurface
             _terminalAccess.Snapshot && _terminalAccess.History && _options.ReadTerminalContext is not null,
         "todo_list" or "todo_get" or "todo_note" or "todo_complete" or "todo_block" or "todo_append_check" =>
             _options.Todo is not null,
+        "worker_list" or "worker_create" or "worker_send" or "worker_wait" or "worker_cancel" or "worker_delete" =>
+            _options.MasterWorker is not null,
         _ => true,
     };
 
@@ -154,6 +159,20 @@ public sealed class McpToolSurface
 
     public Task<JsonObject> WorkersAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
         AuditedAsync("chatacp-workers", name, args, caller, () => WorkersCoreAsync(name, args, caller, ct));
+
+    // ───────────────────────── chatacp-master ─────────────────────────
+
+    public Task<JsonObject> MasterAsync(string name, JsonObject args, string caller, CancellationToken ct) =>
+        AuditedAsync("chatacp-master", name, args, caller, () => MasterCoreAsync(name, args, caller, ct));
+
+    private Task<JsonObject> MasterCoreAsync(string name, JsonObject args, string caller, CancellationToken ct)
+    {
+        if (!string.Equals(caller, McpPolicy.MasterCaller, StringComparison.Ordinal))
+            return Task.FromResult(Error("MASTER_ONLY", "只有主从工作区的 Master 会话可以调用 chatacp-master"));
+        if (_options.MasterWorker is null)
+            return Task.FromResult(Error("MASTER_WORKER_DISABLED", "该工作区未启用主从工作区工具面"));
+        return _options.MasterWorker(name, args, caller, ct);
+    }
 
     // ───────────────────────── chatacp-todo ─────────────────────────
 
@@ -648,6 +667,9 @@ public sealed class McpToolSurface
     public static IReadOnlyList<string> WantedServers(string role, bool injectMcpToPrimary) => role switch
     {
         "worker-readonly" or "worker" => new[] { "chatacp-tools", "chatacp-context" },
+        "master" => injectMcpToPrimary
+            ? new[] { "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo", "chatacp-master" }
+            : new[] { "chatacp-tools", "chatacp-context", "chatacp-master" },
         _ => injectMcpToPrimary
             ? new[] { "chatacp-tools", "chatacp-context", "chatacp-workers", "chatacp-todo" }
             : new[] { "chatacp-tools", "chatacp-context" },

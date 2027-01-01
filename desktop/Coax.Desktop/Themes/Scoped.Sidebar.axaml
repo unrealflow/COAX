@@ -473,6 +473,81 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
   </Style>
 
+  <!-- 主从工作区（Master-Worker）：整组紫色调底 + 左侧强调条 + 实心 MW 徽章；
+       会话槽位徽章 Master 实底、Worker 描边淡底。颜色全部来自 CoaxMw* 主题 token。 -->
+  <Style Selector="Border.sideWsGroup">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="Margin" Value="0" />
+  </Style>
+  <Style Selector="Border.sideWsGroup.mw">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwGroupBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMwGroupBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Margin" Value="5,1,5,0" />
+  </Style>
+  <Style Selector="Border.sideMwRail">
+    <Setter Property="Width" Value="3" />
+    <Setter Property="Margin" Value="3,10,0,10" />
+    <Setter Property="CornerRadius" Value="2" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="Background" Value="{DynamicResource CoaxMwAccent}" />
+  </Style>
+  <Style Selector="Border.mwBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwAccent}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="7,1" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="TextBlock.mwBadgeText">
+    <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMwAccentFg}" />
+  </Style>
+  <Style Selector="Button.rowBtn.sideWsRow.mw">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.rowBtn.sideWsRow.active.mw">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwGroupBgActive}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMwGroupBorder}" />
+  </Style>
+  <Style Selector="Button.rowBtn.sideWsRow.active.mw:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwGroupBgActive}" />
+  </Style>
+  <Style Selector="ctl|CoaxIcon.sideWsIcon.mw">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMwAccent}" />
+  </Style>
+  <Style Selector="Button.wsRailBtn.mw">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwGroupBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMwWorkerBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="TextBlock.wsRailGlyph.mw">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMwText}" />
+  </Style>
+  <Style Selector="Border.slotBadge">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwWorkerBg}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMwWorkerBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
+    <Setter Property="Padding" Value="6,1" />
+  </Style>
+  <Style Selector="Border.slotBadge TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMwText}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Border.slotBadge.master">
+    <Setter Property="Background" Value="{DynamicResource CoaxMwAccent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxMwAccent}" />
+  </Style>
+  <Style Selector="Border.slotBadge.master TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxMwAccentFg}" />
+  </Style>
+
   <!-- 底部读数：上缘分隔线 + 全大写小字。 -->
   <Style Selector="TextBlock.sideFooterText">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />

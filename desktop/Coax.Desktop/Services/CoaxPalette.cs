@@ -374,6 +374,18 @@ public sealed record CoaxPalette(
         B("CoaxRunning", RunningValue);
         B("CoaxPurple", PurpleValue);
 
+        // 主从工作区（Master-Worker）标识色：沿用紫色语义但独立成组 token，
+        // 侧栏整组底色 / 左侧强调条 / 实心 MW 徽章与会话槽位徽章都走这一组。
+        var mwAccent = PurpleValue;
+        B("CoaxMwAccent", mwAccent);
+        B("CoaxMwAccentFg", BestContrastForeground(mwAccent));
+        B("CoaxMwGroupBg", Alpha(mwAccent, Dark ? 0.16 : 0.11));
+        B("CoaxMwGroupBgActive", Alpha(mwAccent, Dark ? 0.26 : 0.18));
+        B("CoaxMwGroupBorder", Alpha(mwAccent, Dark ? 0.50 : 0.42));
+        B("CoaxMwWorkerBg", Alpha(mwAccent, Dark ? 0.28 : 0.14));
+        B("CoaxMwWorkerBorder", Alpha(mwAccent, Dark ? 0.65 : 0.50));
+        B("CoaxMwText", Mix(mwAccent, Text, Dark ? 0.35 : 0.25));
+
         // 上下文压缩卡（ChatACP `.compaction-*`：橙色强调边 + 顶部 7% 渐变）。
         var compact = Compact;
         B("CoaxCompact", compact);
@@ -910,6 +922,23 @@ public sealed record CoaxPalette(
     }
 
     private static double LuminanceOf(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+
+    /// <summary>实心徽章文字色：按 WCAG 相对亮度在白 / 深墨之间选对比度更高的一侧。</summary>
+    private static Color BestContrastForeground(Color background)
+    {
+        static double Linear(byte channel)
+        {
+            var s = channel / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        var lb = 0.2126 * Linear(background.R) + 0.7152 * Linear(background.G) + 0.0722 * Linear(background.B);
+        var white = Colors.White;
+        var ink = Color.Parse("#101216");
+        var li = 0.2126 * Linear(ink.R) + 0.7152 * Linear(ink.G) + 0.0722 * Linear(ink.B);
+        var whiteContrast = 1.05 / (lb + 0.05);
+        var inkContrast = (Math.Max(lb, li) + 0.05) / (Math.Min(lb, li) + 0.05);
+        return whiteContrast >= inkContrast ? white : ink;
+    }
 }
 
 

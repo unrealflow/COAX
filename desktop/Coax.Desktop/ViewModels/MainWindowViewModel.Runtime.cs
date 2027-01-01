@@ -805,6 +805,8 @@ public partial class MainWindowViewModel
             TerminalIdle = id => _ui.InvokeAsync(() => CliTerminalIdleState(id)),
             // TODO 自动驾驶：调度器需要的会话 / 忙闲 / git 端口都由窗口侧实现。
             TodoHost = () => CreateTodoHost(state),
+            // 主从工作区：Master 会话的 worker_* MCP 工具落到窗口侧的槽位 / 会话管理。
+            MasterWorker = (name, args, caller, ct) => MasterWorkerMcpAsync(state, name, args, caller, ct),
         });
         state.Runtime = runtime;
         // F8：MCP 工具面的审计结果汇入检查器的「MCP 审计」通道（展示层，落盘由 McpAuditLog 负责）。

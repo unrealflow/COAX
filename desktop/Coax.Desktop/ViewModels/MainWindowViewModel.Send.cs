@@ -97,6 +97,14 @@ public partial class MainWindowViewModel
                 ? SendDispatchResult.Sent
                 : SendDispatchResult.Rejected;
         if (runtime.Controller is not { } controller) return SendDispatchResult.Rejected;
+        // 主从工作区：首次用户消息（及 Master 的 dev* 数量变化后的首条用户消息）前置身份提示；
+        // 注入后的完整文本就是实际发往 agent 的文本，OnSendBegin 原样显示（不隐蔽）。
+        // 宿主注入通知（revisionEligible=false）不触发身份注入。
+        if (revisionEligible)
+            text = ApplyMasterWorkerInjection(runtime, text);
+#if COAX_PROBE
+        runtime.ProbeLastAgentText = text;
+#endif
         return await controller.SendWithResultAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued)
             .ConfigureAwait(true);
     }
@@ -933,7 +941,10 @@ public partial class MainWindowViewModel
             // 失败一次后该会话不再重问；这里补一次「上报值 ?? 模型窗口」，分母不会一直停在缺省 250000。
             ApplySessionContextWindow(runtime, runtime.Session!.ContextWindowTokens);
             RefreshSessionTabs();
-            AddLog($"会话 {runtime.SessionId} 已建立（{workspace.Cwd}）", "agent");
+            AddLog($"会话 {runtime.SessionId} 已建立（{runtime.ExecutionCwd}）", "agent");
+            // Master 就绪时补投此前因 Master 不存在而留在收件箱的 Worker 完成通知。
+            if (runtime.SlotRole == "master")
+                _ = DeliverPendingNoticesToMasterAsync(workspace);
         });
     }
 
@@ -1156,6 +1167,8 @@ public partial class MainWindowViewModel
     /// </summary>
     public void OnPrimaryTurnCompleted(SessionRuntime runtime, string agentText, int userTurnSeq)
     {
+        // 主从工作区的 Worker 回合完成由 OnMasterWorkerTurnEnded 单独通知 Master/用户，不再触发主回合 turn 作业。
+        if (runtime.SlotRole == "worker") return;
         var finalText = TurnAnswerSegment.Of(runtime.Rows, agentText);
         runtime.PendingPrimaryTurn = new PrimaryTurnTrigger(finalText, userTurnSeq,
             runtime.Session!.SessionId, runtime.AgentName);
@@ -1212,6 +1225,10 @@ public partial class MainWindowViewModel
                     : runtime.TurnAssistantText);
         // 绑定 TODO 的执行会话：与派发观察窗同一个回合结束信号，只在这里收口一次（§3.3.1）。
         ReclaimBoundTodo(runtime);
+        // 主从工作区 Worker 回合结束：落槽位状态、入完成通知队列并通知 Master / 用户。
+        // auto-continue 链中只在最后一段发完成通知，避免中间续跑被当成 Worker 已完成。
+        if (runtime.SlotRole == "worker" && !info.ChainContinues)
+            OnMasterWorkerTurnEnded(runtime, info);
         // agent 回合可能改写了工作树：状态栏的仓库 / 分支 / ahead-behind 与脏标记跟着重扫。
         if (runtime.Workspace is null || ReferenceEquals(runtime.Workspace, _state)) RefreshStatusBarGit();
         // 回合快照的 end 在 OnTurnIdle 拍：auto-continue 的中间段不单独成轮。
@@ -1323,6 +1340,9 @@ public partial class MainWindowViewModel
         _ = Task.Run(MemoryGuard.TrimIfHigh);
         // 无续跑才排空队列（排空发生在链尾释放回合槽之后；槽保护防止与续跑并发）。
         Post(() => DrainQueueObserved(runtime));
+        // Master 回合结束后补投此前被拒绝 / 等待中的 Worker 完成通知（收件箱未 ack 的部分）。
+        if (runtime.SlotRole == "master" && runtime.Workspace is { } masterWorkspace)
+            _ = DeliverPendingNoticesToMasterAsync(masterWorkspace);
     }
 
     /// <summary>回合槽 / wake 锁存变化后按运行时 Busy 刷新页头忙碌态（链异常提前退出也收口）。</summary>
@@ -1357,6 +1377,11 @@ public partial class MainWindowViewModel
             else if (t.IsCanceled)
             {
                 Post(() => AddLog($"[queue] {runtime.LocalId} 排空队列被取消", "error"));
+            }
+            else if (runtime.SlotRole == "master" && runtime.Workspace is { } masterWorkspace)
+            {
+                // 排队消息全部送达后，把等待中的 Worker 完成通知补投给 Master。
+                _ = DeliverPendingNoticesToMasterAsync(masterWorkspace);
             }
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }

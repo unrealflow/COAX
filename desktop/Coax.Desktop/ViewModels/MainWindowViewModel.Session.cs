@@ -762,7 +762,7 @@ public partial class MainWindowViewModel
             var cwd = runtime?.Workspace?.Cwd;
             var dir = string.IsNullOrEmpty(sessionId)
                 ? null
-                : SessionDiscovery.FindSessionDirectory(sessionId, cwd);
+                : SessionDiscovery.FindSessionDirectory(sessionId, runtime?.ExecutionCwd ?? cwd);
             if (dir is null)
             {
                 await _ui.InvokeAsync(() => row.Pending = false);

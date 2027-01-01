@@ -16,6 +16,7 @@ public static class McpPolicy
 {
     public const string PrimaryCaller = "primary";
     public const string WorkerCaller = "worker";
+    public const string MasterCaller = "master";
 
     private static readonly HashSet<string> WriteTools = new(StringComparer.Ordinal)
     {
@@ -26,6 +27,7 @@ public static class McpPolicy
     public static bool RequiresWrite(string server, string tool, JsonObject args)
     {
         if (server == "chatacp-workers") return tool == "workers" && IsMutatingWorkerAction(args);
+        if (server == "chatacp-master") return tool is not ("worker_list" or "worker_wait");
         // TODO 自动驾驶：list / get 只读，其余（note / complete / block / append_check）都会写队列。
         if (server == "chatacp-todo") return tool is not ("todo_list" or "todo_get");
         if (server == "chatacp-tools")

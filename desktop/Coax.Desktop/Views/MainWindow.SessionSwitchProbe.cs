@@ -54,6 +54,7 @@ public partial class MainWindow
         OrchestratorPanelProbeWire();
         MainPanelProbeWire();
         TodoBoundProbeWire();
+        MasterWorkerProbeWire();
         AutomationSuperProbeWire();
     }
 

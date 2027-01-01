@@ -44,6 +44,20 @@ public sealed partial class WorkspaceRow : ObservableObject
     [ObservableProperty]
     private bool _isFilterVisible = true;
 
+    /// <summary>主从工作区（Master-Worker workspace）：首个会话为 Master，后续为 devN Worker。</summary>
+    [ObservableProperty]
+    private bool _isMasterWorker;
+
+    public string MasterWorkerMenuText => IsMasterWorker
+        ? "Leave Master-Worker mode"
+        : "Convert to Master-Worker workspace";
+
+    partial void OnIsMasterWorkerChanged(bool value)
+    {
+        OnPropertyChanged(nameof(MasterWorkerMenuText));
+        OnPropertyChanged(nameof(MetaText));
+    }
+
     private string _filterQuery = "";
 
     /// <summary>该工作区当前启动的 agent（由宿主就地刷新，行的滚动位置与手势状态保持不动）。</summary>
@@ -62,6 +76,7 @@ public sealed partial class WorkspaceRow : ObservableObject
     public string MetaText => IsMissing
         ? "Directory missing · " + Path
         : $"{PathTail} · {AgentCountText}" +
+          (IsMasterWorker ? " · Master-Worker" : "") +
           (RunningCount > 0 ? $" · {RunningCount} running" : "") +
           (IsCurrent ? " · Current workspace" : "");
 

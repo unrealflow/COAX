@@ -179,9 +179,13 @@ public sealed class GrokSessionOptions
         return Clone(Log, merged);
     }
 
-    private GrokSessionOptions Clone(Action<string>? log, IReadOnlyDictionary<string, string> env) => new()
+    /// <summary>主从工作区：会话绑定槽位目录时替换执行 cwd，其余启动配置原样保留。</summary>
+    public GrokSessionOptions WithCwd(string cwd) => Clone(Log, ExtraEnv, cwd);
+
+    private GrokSessionOptions Clone(Action<string>? log, IReadOnlyDictionary<string, string> env,
+        string? cwd = null) => new()
     {
-        Cwd = Cwd,
+        Cwd = string.IsNullOrWhiteSpace(cwd) ? Cwd : cwd,
         ExecutablePath = ExecutablePath,
         Model = Model,
         ReasoningEffort = ReasoningEffort,
