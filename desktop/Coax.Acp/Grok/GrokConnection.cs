@@ -138,6 +138,8 @@ internal sealed class GrokConnection
 
     private CancellationTokenSource? _reconnectCts;
 
+    private string? _resolvedExecutable;
+
     internal async Task StartAsync(CancellationToken ct = default)
     {
         _intentionalStop = false;
@@ -301,32 +303,96 @@ internal sealed class GrokConnection
 
     private async Task EnsureGrokExecutableAsync(CancellationToken ct)
     {
-        // 逐字命令行预设（kimi / codex 等）与显式可执行文件不触发 Grok CLI 自动安装。
-        if (!string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)
-            || !string.IsNullOrWhiteSpace(_owner.Options.CommandOverride))
-            return;
+        _resolvedExecutable = null;
+        // 逐字命令行预设（kimi / codex 等）保持完全不触发 Grok CLI 解析与自动安装。
+        if (!string.IsNullOrWhiteSpace(_owner.Options.CommandOverride)) return;
+
+        var raw = _owner.Options.ExecutablePath;
+        var configured = string.IsNullOrWhiteSpace(raw) ? null : raw!.Trim();
+        var bareCommand = configured is not null && IsBareGrokCommand(configured);
 
         if (_owner.Options.Remote is { } remote)
         {
-            if (!string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable)) return;
-            // SshRemote 侧是同步长超时调用：放到后台线程，避免阻塞 UI 线程。
-            await Task.Run(() => remote.EnsureGrokExecutable(_owner.Options.Log), ct).ConfigureAwait(false);
+            // 已是远端 Profile 的绝对路径：直接使用，不安装。
+            if (configured is not null && !bareCommand
+                && string.Equals(configured, remote.Profile.GrokExecutable, StringComparison.OrdinalIgnoreCase))
+            {
+                _resolvedExecutable = remote.Profile.GrokExecutable;
+                return;
+            }
+
+            // 空路径或裸命令 grok / grok.exe：使用远端 Profile；缺失时先在远端官方安装。
+            if (configured is null || bareCommand)
+            {
+                if (string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable))
+                {
+                    // SshRemote 侧是同步长超时调用：放到后台线程，避免阻塞 UI 线程。
+                    await Task.Run(() => remote.EnsureGrokExecutable(_owner.Options.Log), ct).ConfigureAwait(false);
+                }
+                if (string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable))
+                    throw new SshRemoteException("远端未找到 grok 可执行文件（~/.grok/bin/grok.exe 与 PATH 均不存在）");
+                _resolvedExecutable = remote.Profile.GrokExecutable;
+                return;
+            }
+
+            // 其它显式路径（自定义 / mock 等）：保持原行为。
+            _resolvedExecutable = raw;
             return;
         }
 
-        if (GrokLocation.TryResolveExecutable() is not null) return;
-        await GrokLocation.EnsureExecutableAsync(_owner.Options.Log, ct).ConfigureAwait(false);
+        // 本机：空路径、裸命令 grok / grok.exe、或 ~/.grok/bin 下失效的旧路径 → 解析，缺失则官方安装。
+        if (configured is null || bareCommand || IsMissingGrokBinPath(configured))
+        {
+            if (GrokLocation.TryResolveExecutable() is { } found)
+            {
+                _resolvedExecutable = found;
+                return;
+            }
+            _resolvedExecutable = await GrokLocation.EnsureExecutableAsync(_owner.Options.Log, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // 其它显式路径（Coax.MockAgent.exe / 自定义路径 / 显式不存在的路径）：保持原行为，不安装 grok。
+        _resolvedExecutable = raw;
+    }
+
+    private static bool IsBareGrokCommand(string value) =>
+        string.Equals(value, "grok", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(value, "grok.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMissingGrokBinPath(string path)
+    {
+        if (File.Exists(path)) return false;
+        string full;
+        string binPrefix;
+        try
+        {
+            full = Path.GetFullPath(path);
+            var bin = Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Path.Combine(GrokLocation.GrokHome, "bin")));
+            binPrefix = bin + Path.DirectorySeparatorChar;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return full.StartsWith(binPrefix, comparison);
     }
 
     private string? ResolveLaunchExecutable()
     {
         if (!string.IsNullOrWhiteSpace(_owner.Options.CommandOverride)) return null;
+        if (!string.IsNullOrWhiteSpace(_resolvedExecutable)) return _resolvedExecutable;
         if (_owner.Options.Remote is { } remote) return RemoteLeaderExecutable(remote);
         return _owner.Options.ExecutablePath;
     }
 
     private string RemoteLeaderExecutable(SshRemote remote)
     {
+        if (!string.IsNullOrWhiteSpace(_resolvedExecutable)) return _resolvedExecutable!;
         if (!string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)) return _owner.Options.ExecutablePath!;
         if (!string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable)) return remote.Profile.GrokExecutable;
         throw new SshRemoteException("远端未找到 grok 可执行文件（~/.grok/bin/grok.exe 与 PATH 均不存在）");
@@ -468,9 +534,11 @@ internal sealed class GrokConnection
         StatusLine: true,
         UserMessageEcho: true);
 
-    private string LeaderExecutable => string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)
-        ? GrokLocation.ResolveExecutable()
-        : _owner.Options.ExecutablePath!;
+    private string LeaderExecutable => !string.IsNullOrWhiteSpace(_resolvedExecutable)
+        ? _resolvedExecutable!
+        : string.IsNullOrWhiteSpace(_owner.Options.ExecutablePath)
+            ? GrokLocation.ResolveExecutable()
+            : _owner.Options.ExecutablePath!;
 
     private Dictionary<string, string> BuildLeaderEnv()
     {

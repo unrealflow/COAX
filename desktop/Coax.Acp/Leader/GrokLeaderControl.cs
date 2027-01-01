@@ -171,6 +171,12 @@ public static class GrokLeaderControl
         {
             if (SshRemote.Current is { IsConnected: true } remote)
             {
+                if (string.IsNullOrWhiteSpace(options.ExecutablePath)
+                    && string.IsNullOrWhiteSpace(remote.Profile.GrokExecutable))
+                {
+                    // 远端缺 grok：与远端会话启动保持一致，先在后台触发官方安装再尝试连接。
+                    await Task.Run(() => remote.EnsureGrokExecutable(log), ct).ConfigureAwait(false);
+                }
                 leader = await SshRemoteLeader.ConnectAsync(remote, BuildCapabilities(options),
                     options.ClientName, log, ct).ConfigureAwait(false);
             }

@@ -59,9 +59,33 @@
 | 多会话并发启动 | 本地与远端各由静态单飞门串行，第二个调用在二次检查命中已安装路径，只安装一次 |
 | `CommandOverride` / 显式 `ExecutablePath` | 完全不触发自动安装与路径解析 |
 
+## 补充修复：`preset.Command = "grok"` 解析与缓存
+
+验收发现默认 `~/.chatacp/agents.json` 的 grok 预设为
+`{ id: "grok", command: "grok", args: ["agent","--always-approve","stdio"] }`，
+`MainWindowViewModel.Agent.cs` 的 `BuildProfile` 与 `WorkerPool.LaunchAsync` 会把 `preset.Command`（裸命令
+`"grok"`）填进 `GrokSessionOptions.ExecutablePath`。上一版 `EnsureGrokExecutableAsync` 看到非空
+`ExecutablePath` 即跳过安装，且 leader / stdio 仍直接使用 `"grok"`；Windows 官方安装器不刷新 `PATH`，
+新装的 `~/.grok/bin/grok.exe` 不会被裸命令找到。
+
+修复（`GrokConnection` 内统一解析并缓存 `_resolvedExecutable`）：
+
+- `CommandOverride` 非空（kimi / codex 等）保持完全不解析、不安装、不改行为。
+- **本机**：`ExecutablePath` 为空，或 `Trim` 后是不带目录的裸命令 `grok` / `grok.exe`（不区分大小写）时，
+  先 `GrokLocation.TryResolveExecutable()`（`~/.grok/bin` → `PATH`），仍缺失则
+  `GrokLocation.EnsureExecutableAsync` 官方安装并缓存绝对路径；显式路径位于 `~/.grok/bin` 且文件不存在
+  （失效旧路径）也走解析/安装；其它显式路径（`Coax.MockAgent.exe`、自定义路径、任意不存在路径）保持原行为、不安装 grok。
+- **SSH 远端**：`ExecutablePath` 为空或裸命令 `grok` / `grok.exe` 时，使用 `remote.Profile.GrokExecutable`，
+  为空则经 `Task.Run` 调 `remote.EnsureGrokExecutable` 安装后缓存并返回远端 Profile 绝对路径；
+  `ExecutablePath` 已是远端 Profile 路径时直接使用；其它显式路径保持原行为。
+- `LeaderExecutable`、`ResolveLaunchExecutable`、`RemoteLeaderExecutable` 优先使用缓存/解析后的绝对路径，
+  本地 stdio、本地 leader、远端 stdio、远端 leader 均不再依赖裸命令与 PATH；mock 模式（显式存在的 `Coax.MockAgent.exe`）不受影响。
+- `GrokLeaderControl.OpenAsync` 的 SSH 分支：`options.ExecutablePath` 为空且 `remote.Profile.GrokExecutable` 为空时，
+  先经 `Task.Run` 调 `remote.EnsureGrokExecutable` 再连接 leader。
+
 ## 已验证
 
-- `pwsh -File build.ps1 -Dev -Fast`：所有项目 0 warnings / 0 errors。
+- `pwsh -File build.ps1 -Dev -Fast`：所有项目 0 warnings / 0 errors（补充修复后复跑）。
 - 从 `RemoteHostSource.cs` 抽取守护进程源码，用 Windows PowerShell 5.1 `Add-Type`（C# 5 编译器）单独编译通过。
 - `https://x.ai/cli/install.ps1` HEAD 请求返回 HTTP 200（仅验证可达，未执行安装）。
 - 本机已存在 `%USERPROFILE%\.grok\bin\grok.exe`，未改写本机安装。
@@ -70,5 +94,6 @@
 
 - 真实缺 Grok 的本机上从安装到 `local leader` / `local stdio` 启动的端到端流程（为不覆盖本机现有 `~/.grok` 未执行安装器）。
 - 真实 SSH 远端 Windows 主机缺 Grok 时的 `grok.install` 端到端安装与随后 leader / stdio 启动。
+- 裸命令 `"grok"` / 失效 `~/.grok/bin` 路径在真实默认预设下的安装与启动时序（本轮为代码审查 + 构建验证）。
 - 真实运行中的 15 分钟超时杀进程树、非零退出诊断与并发单飞时序（仅代码层面核对）。
 - 安装脚本执行后当前进程 `PATH` 是否刷新不影响结果：解析优先直查 `~/.grok/bin/grok.exe`（官方安装落点）。
