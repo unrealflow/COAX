@@ -62,7 +62,7 @@ public static class ToolLabelContract
                 var runningN = runningCounts.GetValueOrDefault(kind);
                 var done = Math.Max(0, count - runningN);
                 parts.Add(runningN > 0 && done > 0
-                    ? $"正在运行 {runningN} 个子任务，已完成 {done} 个"
+                    ? $"Running {Counted(runningN, "subagent", "subagents")}, {done} completed"
                     : LabelOf(kind, count, runningN > 0));
                 continue;
             }
@@ -74,24 +74,35 @@ public static class ToolLabelContract
             parts.Add(LabelOf(kind, displayCount, anyRunning));
         }
 
-        var label = string.Join("，", parts);
-        return failed > 0 ? $"{label} · {failed} 个失败" : label;
+        // 首项保持句首大写，后续分桶把动词首字母降为小写：Running 2 commands, reading 1 file。
+        for (var i = 1; i < parts.Count; i++)
+        {
+            if (parts[i].Length > 0)
+                parts[i] = char.ToLowerInvariant(parts[i][0]) + parts[i][1..];
+        }
+        var label = string.Join(", ", parts);
+        return failed > 0 ? $"{label} · {failed} failed" : label;
     }
 
     public static string LabelOf(string kind, int count, bool running) => kind switch
     {
-        "read" => running ? $"正在读取 {count} 个文件" : $"读取 {count} 个文件",
-        "skill" => running ? $"正在读取 {count} 个技能" : $"读取 {count} 个技能",
-        "search" => running ? $"正在搜索 {count} 个模式" : $"搜索 {count} 个模式",
-        "list" => running ? $"正在列出 {count} 个目录" : $"列出 {count} 个目录",
-        "web_search" => running ? $"正在搜索 {count} 个网站" : $"搜索 {count} 个网站",
-        "web_fetch" => running ? $"正在抓取 {count} 个网站" : $"抓取 {count} 个网站",
-        "memory_search" => running ? $"正在搜索 {count} 条记忆" : $"搜索 {count} 条记忆",
-        "integration_search" => running ? $"正在搜索 {count} 个 MCP 工具" : $"搜索 {count} 个 MCP 工具",
-        "mcp_call" => running ? $"正在调用 {count} 个 MCP 工具" : $"调用 {count} 个 MCP 工具",
-        "execute" => running ? $"正在执行 {count} 条命令" : $"执行 {count} 条命令",
-        "edit" => running ? $"正在修改 {count} 个文件" : $"修改 {count} 个文件",
-        "subagent" => running ? $"正在运行 {count} 个子任务" : $"运行 {count} 个子任务",
-        _ => running ? $"正在运行 {count} 个工具" : $"运行 {count} 个工具",
+        "read" => Format(running, count, "Reading", "Read", "file", "files"),
+        "skill" => Format(running, count, "Reading", "Read", "skill", "skills"),
+        "search" => Format(running, count, "Searching", "Searched", "pattern", "patterns"),
+        "list" => Format(running, count, "Listing", "Listed", "directory", "directories"),
+        "web_search" => Format(running, count, "Searching", "Searched", "site", "sites"),
+        "web_fetch" => Format(running, count, "Fetching", "Fetched", "site", "sites"),
+        "memory_search" => Format(running, count, "Searching", "Searched", "memory", "memories"),
+        "integration_search" => Format(running, count, "Searching", "Searched", "MCP tool", "MCP tools"),
+        "mcp_call" => Format(running, count, "Calling", "Called", "MCP tool", "MCP tools"),
+        "execute" => Format(running, count, "Running", "Ran", "command", "commands"),
+        "edit" => Format(running, count, "Editing", "Edited", "file", "files"),
+        "subagent" => Format(running, count, "Running", "Ran", "subagent", "subagents"),
+        _ => Format(running, count, "Running", "Ran", "tool", "tools"),
     };
+
+    private static string Format(bool running, int count, string present, string past, string one, string many) =>
+        $"{(running ? present : past)} {Counted(count, one, many)}";
+
+    private static string Counted(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
 }

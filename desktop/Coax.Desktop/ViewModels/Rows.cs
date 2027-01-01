@@ -2547,7 +2547,7 @@ internal static class ToolLabel
 
 /// <summary>
 /// 连续同类工具行的合并行（nx `.spine-row.tool-row--batch`）。
-/// 折叠时只留一行摘要（`查看 N 个文件` / `执行 N 条命令`）与右栏状态；
+/// 折叠时只留一行摘要（`Reading N files` / `Running N commands`）与右栏状态；
 /// 展开后按 `.tool-batch-list` 的紧凑样式逐条列出（16px 珠列、无连接线、11px 弱化标签）。
 /// </summary>
 public sealed partial class ToolBatchRow : TranscriptRow
@@ -2605,8 +2605,10 @@ public sealed partial class ToolBatchRow : TranscriptRow
     private static readonly ObservableCollection<TranscriptRow> EmptyEntries = [];
 
     /// <summary>
-    /// 摘要文案：按工具动词分桶（读取 / 搜索 / 列出 / 抓取 / 执行 / 修改 / 其它），
-    /// 运行中用现在时（`正在读取 …`），完成用过去时；任一失败追加 ` · N 个失败`。
+    /// 摘要文案：按工具动词分桶（read / search / list / fetch / execute / edit / 其它），
+    /// 运行中用现在时（`Running 2 commands`），完成用过去时（`Ran 2 commands`）；
+    /// 多桶用 `, ` 连接且首项首字母大写、后续项小写（`Running 2 commands, reading 1 file`）；
+    /// 任一失败追加 ` · N failed`。
     /// </summary>
     public string Label => ToolLabel.Compose(Items) is { Length: > 0 } label
         ? label
