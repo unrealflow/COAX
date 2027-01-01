@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2027-01-01。目录按状态划分，193 篇文档：待实现 8 篇、已完成 164 篇、废弃 21 篇。
+> 最后整理：2027-01-01。目录按状态划分，197 篇文档：待实现 8 篇、已完成 168 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 8 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 164 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 168 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -43,10 +43,14 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（164）
+## 3. 已完成（168）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `2027-01-01-compaction-card-and-slash-no-inject.md` | live 压缩事件走 `_x.ai/session_notification`：新增 `ParseCompactionNotification` 把 `compaction_checkpoint` / `auto_compact_completed` 接入既有 Update → PendingUpdateQueue → ApplyCore → ApplyCompaction 链路，修复 `/compact` 后压缩卡不显示；主从身份注入跳过前导空白后 `/` 开头的命令，且不消耗首次注入、不改 Master 的 `dev*` 计数基线 | 实施完成：`build.ps1 -Dev -Fast` 0 警告 / 0 错误；合并后 `probe.ps1 shot compaction -NoBuild -Full` 8/8、`master-worker` 48/48（含 MW6/MW6aa/MW12e 斜杠断言）；未在真实 Grok CLI 消耗额度重发 `/compact` |
+| `2027-01-01-compaction-probe-stability.md` | compaction 探针隔离副本每次生成新 fixture sessionId 切断与活跃真实会话的 `SessionDiscovery` 碰撞；自动发现跳过 30 秒内写入 / 超 64MB / 压缩事件不够靠尾部的样本；一致性快照（重试、长度/时间/换行/UTF-8 校验）+ 确定性长尾夹具回退；每次回放前完整重置 Rows/ToolRows 等运行时状态 | 只改探针，不改产品回放逻辑；隔离 TEMP 下 `compaction` 8/8 连续两轮通过，真实 dev1 快照 `COAX_PROBE_COMPACTION_SESSION` 覆盖亦 8/8（`cards=2 firstAt=407 lastAt=451/453`） |
+| `2027-01-01-worktree-links.md` | 新增 `.wci/worktree-links.json` 配置（`{"directories":[...]}`），每次新建 Worker 会话（含用户新会话、原地替换 Worker、`worker_create`）前在 `.wci/worktrees/devN` 创建 / 刷新指向主工作区同路径目录的 `mklink /J` 目录联接；配置缺失或非法时新建 Worker 失败并提示配置要求且不泄漏槽位，Master 可正常拉起，已有会话不受影响；错误目标更新、过期托管链接清理、普通目录 / 文件 / 符号链接冲突拒绝覆盖 | 实施完成：强制构建 0 警告 / 0 错误；合并后 `master-worker` 48/48（MW3c/MW3d/MW14a–MW14d、MW16a）；SSH 远端不支持 Windows 联接返回 `WORKTREE_LINKS_UNSUPPORTED`（未实机验证） |
+| `2027-01-01-inplace-new-session-replace.md` | Chat 右上角 New Session、Ctrl+N 与命令面板统一原地替换当前会话：复用 `LocalId` 与标签位建立全新对话，Master 仍为 Master（工作区根、`chatacp-master` 工具与注入）、Worker 仍在同一 `devN` 槽位 / 目录、普通会话仍为根目录普通会话；旧会话完整 teardown 关闭，启动失败保留原会话并回滚槽位绑定；双击工作区仍新开额外会话，Super 表面新对话不变 | 实施完成：强制构建 0 警告 / 0 错误；合并后 `master-worker` 48/48（MW16/MW16a–MW16d/MW17）；未通过真实鼠标点击按钮（经按钮绑定的 `NewSessionCommand` 驱动） |
 | `2027-01-01-compaction-memory-local.md` | compact 记录转 memory 改为本地零 token 合并：删除 `wci.llm` 合并调用与提示词 / 退避；`compactions.md` 超 10 条时本地并入 `store.md`（条目文本去重、超 80k 字符丢最旧条目、按已消费字节截断日志）；去重标记改自有 `coax-compaction`；删除旧 `.vscode/.wci/memory` 复制迁移（`WorkspaceMemory.EnsureMigrated`） | 实施完成：`build.ps1 -Dev -Fast -NoKill` 0/0；临时控制台探针验证阈值 10 条、11 条触发合并 2372 字符、重复喂入不变、12×20k 裁剪到 60,433 字符留最新 3 条、旧目录 `no_memory_dir`；`probe.ps1 shot compaction` fast 因本机缺 Grok 样本会话 `source-missing`；真实宿主端到端未验证 |
 | `2027-01-01-grok-auto-install.md` | 缺少 Grok CLI 时在本地与 SSH 远端执行机自动按官方方式安装：Windows 官方 PowerShell 脚本 `https://x.ai/cli/install.ps1`（Unix `install.sh`），远端守护进程新增 `grok.install` op；`agents.json` 预设的裸命令 `grok`/`grok.exe` 统一解析为安装后的绝对路径，本地与远端 stdio/leader 均不依赖 PATH；`CommandOverride` 与其它显式路径不触发；单飞执行、15 分钟超时杀进程树、错误含退出码与输出尾部 | 实施完成：`build.ps1 -Dev -Fast -NoKill` 0/0；`RemoteHostSource` 经 Windows PowerShell 5.1 `Add-Type` 单独编译通过；官方 `install.ps1` 可达（HTTP 200）；本机与 SSH 远端真实缺 Grok 的端到端安装未执行（避免改写本机现有 `~/.grok`），列为未验证 |
 | `2027-01-01-git-worktree-task-routing-todo.md` | 主从工作区（Master-Worker Workspace）：右键转换普通工作区；首个会话绑定工作区根为 Master、后续会话依次绑定 `.wci/worktrees/dev0/dev1…` 为 Worker（只建空目录）；每会话首条用户消息注入 Master/Worker 身份提示，会话流原样显示实际发给 agent 的文本，Master 在 `dev*` 目录数变化后重注入；`chatacp-master` MCP 六工具（list/create/send/wait/cancel/delete），桌面与 AcpHost 共享 `LocalMcpTokens` 修复真实 Master 401；Super `create_session` 接入槽位路由；Worker 回合结束通知 Master（忙碌入队、重启补投）并推送用户 toast + 飞书；侧栏主从组紫色底/左强调条/实心 `MW` 胶囊/槽位徽章与折叠 rail 高亮；不设 developer/reviewer 职责 | 已完成（2027-01-01 归档，含同日修复复核）：`build.ps1 -Dev -Fast -NoKill` 0 warning / 0 error；`probe.ps1 shot master-worker -NoBuild -Full` 29/29 通过（真实宿主 mock，90.1 s），截图/布局树/JSON/JSONL 见 `artifacts/probe/last/91-master-worker-*`；槽位编号不跨应用进程持久化（失效绑定清理后新会话从 Master→dev0 重新开始）；未验证项见文档 §9.4（SSH 远端、真实鼠标右键、浅色主题单独回读） |
