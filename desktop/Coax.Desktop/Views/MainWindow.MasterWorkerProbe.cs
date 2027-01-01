@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -651,7 +652,14 @@ public partial class MainWindow
                             feishuBody1.Contains("completed", StringComparison.Ordinal);
             var mw6Notice = notice1.StartsWith(notice1Prefix, StringComparison.Ordinal) &&
                             notice1.Contains("状态: completed", StringComparison.Ordinal) &&
-                            notice1.Contains("摘要: ", StringComparison.Ordinal);
+                            notice1.Contains("摘要: ", StringComparison.Ordinal) &&
+                            notice1.Contains("变更证据: 不可用", StringComparison.Ordinal) &&
+                            notice1.Contains("not a git repository", StringComparison.Ordinal) &&
+                            notice1.Contains("验收提示: ", StringComparison.Ordinal) &&
+                            notice1.Contains("确认后再合并到主工作区", StringComparison.Ordinal);
+            var mw6JsonEvidence = jsonl1.Contains("\"evidence\":{", StringComparison.Ordinal) &&
+                                  jsonl1.Contains("\"available\":false", StringComparison.Ordinal) &&
+                                  jsonl1.Contains("\"acceptanceHint\":\"", StringComparison.Ordinal);
             Check("MW6/worker-send-notify",
                 send1.IsError == false && send1.Structured["ok"]?.GetValue<bool>() == true &&
                 send1.Structured["delivered"]?.GetValue<bool>() == true &&
@@ -663,7 +671,7 @@ public partial class MainWindow
                 dev0SlotAfter1 is { State: "listening", FirstPromptInjected: true } &&
                 dev0SlotAfter1.LastSummary == workerSummary && dev0SlotAfter1.LastError == "" &&
                 dev0EntriesAfter1 > 0 && mockNotesInDev0 &&
-                mw6Notice &&
+                mw6Notice && mw6JsonEvidence &&
                 masterTurnSeq == 3 &&
                 toastHit1 && mw6Feishu &&
                 jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) &&
@@ -674,13 +682,125 @@ public partial class MainWindow
                 $"userEq={mw6UserEq} agentEq={mw6AgentEq} expectedW='{Shorten(expectedWorker1, 100)}' " +
                 $"actualW='{Shorten(workerUserRows1.FirstOrDefault() ?? "", 100)}' actualAgent='{Shorten(vm.ProbeSessionAgentText(probeWs, workerLocal), 100)}' " +
                 $"assistant={workerAssistant1.Count} slot=({dev0SlotAfter1?.State},first={dev0SlotAfter1?.FirstPromptInjected},summaryEq={dev0SlotAfter1?.LastSummary == workerSummary},err='{dev0SlotAfter1?.LastError}') " +
-                $"entries={dev0EntriesAfter1} notes={mockNotesInDev0} noticeOk={mw6Notice} notice='{Shorten(notice1, 140)}' turnSeq={masterTurnSeq} " +
+                $"entries={dev0EntriesAfter1} notes={mockNotesInDev0} noticeOk={mw6Notice} jsonEvidence={mw6JsonEvidence} notice='{Shorten(notice1, 200)}' turnSeq={masterTurnSeq} " +
                 $"toast={toastHit1} feishu={feishuBodies1.Count} feishuOk={mw6Feishu} feishuTail='{Shorten(feishuBody1.Length > 160 ? feishuBody1[^160..] : feishuBody1, 160)}' " +
                 $"ack='{ack1}' jsonlOk={jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) && jsonl1.Contains("\"status\":\"completed\"", StringComparison.Ordinal)}");
             Save();
             CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-completed.notifications.jsonl");
             await EvidenceAsync("completed-notice");
+
+            // ── MW6b：变更证据采集（git 可用 / 非 git 降级 / 文本与 JSON / 旧通知兼容） ──
+            var evRepo = Path.Combine(Path.GetTempPath(), "coax-mw-evidence-" + tag);
+            var evOk = true;
+            var evGitErr = "";
+            try
+            {
+                Directory.CreateDirectory(evRepo);
+                var g1 = await MwGitAsync(evRepo, "init", "-q", "-b", "main");
+                if (g1.ExitCode != 0) { evOk = false; evGitErr = g1.Error; }
+                var g2 = await MwGitAsync(evRepo, "config", "user.email", "probe@coax.local");
+                if (g2.ExitCode != 0) { evOk = false; evGitErr = g2.Error; }
+                var g3 = await MwGitAsync(evRepo, "config", "user.name", "Coax Probe");
+                if (g3.ExitCode != 0) { evOk = false; evGitErr = g3.Error; }
+                File.WriteAllText(Path.Combine(evRepo, "a.txt"), "line1\nline2\n");
+                var g4 = await MwGitAsync(evRepo, "add", "a.txt");
+                if (g4.ExitCode != 0) { evOk = false; evGitErr = g4.Error; }
+                var g5 = await MwGitAsync(evRepo, "commit", "-q", "-m", "initial evidence");
+                if (g5.ExitCode != 0) { evOk = false; evGitErr = g5.Error; }
+                File.WriteAllText(Path.Combine(evRepo, "a.txt"), "line1\nline2 changed\nline3\n");
+                File.WriteAllText(Path.Combine(evRepo, "b.txt"), "new file\n");
+            }
+            catch (Exception ex)
+            {
+                evOk = false;
+                evGitErr = ex.Message;
+            }
+            var evSw = Stopwatch.StartNew();
+            var evidence = await WorkerEvidenceCollector.CaptureAsync(evRepo, "Evidence Probe", evRepo);
+            evSw.Stop();
+            var evNonGitSw = Stopwatch.StartNew();
+            var evidenceNonGit = await WorkerEvidenceCollector.CaptureAsync(probeWs, displayName, dev0);
+            evNonGitSw.Stop();
+            var evidenceMissing = await WorkerEvidenceCollector.CaptureAsync(probeWs, displayName,
+                Path.Combine(probeWs, "missing-dir"));
+            var aEntry = evidence.Files.FirstOrDefault(f => f.Path == "a.txt");
+            var bEntry = evidence.Files.FirstOrDefault(f => f.Path == "b.txt");
+            var lastEntry = evidence.LastCommitFiles.FirstOrDefault();
+            var evidenceNotice = new WorkerNotice
+            {
+                Seq = 90, Worker = "dev0", Status = "completed", Ok = true,
+                Summary = "evidence summary", Evidence = evidence,
+            };
+            var evidenceJson = evidenceNotice.ToJson();
+            var evidenceJsonText = evidenceJson.ToJsonString();
+            var jsonRound = JsonNode.Parse(evidenceJsonText) is JsonObject roundObj
+                ? WorkerNotice.FromJson(roundObj)
+                : null;
+            var evidenceText = MainWindowViewModel.ProbeBuildMasterNoticeText(evidenceNotice);
+            var legacy = WorkerNotice.FromJson(new JsonObject
+            {
+                ["seq"] = 91,
+                ["worker"] = "dev0",
+                ["sessionLocalId"] = "legacy-local",
+                ["sessionAgentId"] = "legacy-agent",
+                ["status"] = "completed",
+                ["success"] = true,
+                ["summary"] = "legacy summary",
+                ["finishedAt"] = 123,
+            });
+            var legacyText = legacy is null ? "" : MainWindowViewModel.ProbeBuildMasterNoticeText(legacy);
+            MwForceDeleteTree(evRepo);
+            var evRepoGone = !Directory.Exists(evRepo);
+            Check("MW6b/evidence-and-legacy",
+                evOk && evRepoGone && evidence.Available &&
+                evidence.Workspace == "Evidence Probe" && evidence.Branch == "main" &&
+                evidence.Head.Length >= 4 && evidence.LastCommit == $"{evidence.Head} initial evidence" &&
+                evidence.Dirty && evidence.Files.Count == 2 &&
+                aEntry is { Status: "M", Added: 2, Deleted: 1 } &&
+                bEntry is { Status: "??", Added: 0, Deleted: 0 } &&
+                evidence.Insertions == 2 && evidence.Deletions == 1 &&
+                evidence.DiffStat == "2 files changed, 2 insertions(+), 1 deletion(-)" &&
+                evidence.LastCommitFiles.Count == 1 && lastEntry is { Path: "a.txt", Added: 2, Deleted: 0 } &&
+                evidence.LastCommitInsertions == 2 && evidence.LastCommitDeletions == 0 &&
+                evidence.LastCommitDiffStat == "1 file changed, 2 insertions(+)" &&
+                evidenceText.Contains("变更证据:\n", StringComparison.Ordinal) &&
+                evidenceText.Contains("分支: main", StringComparison.Ordinal) &&
+                evidenceText.Contains($"HEAD: {evidence.Head}", StringComparison.Ordinal) &&
+                evidenceText.Contains("最近提交: ", StringComparison.Ordinal) &&
+                evidenceText.Contains("未提交变更: 2 files changed, 2 insertions(+), 1 deletion(-)", StringComparison.Ordinal) &&
+                evidenceText.Contains("M a.txt (+2 -1)", StringComparison.Ordinal) &&
+                evidenceText.Contains("?? b.txt", StringComparison.Ordinal) &&
+                evidenceText.Contains("最近提交变更: 1 file changed, 2 insertions(+)", StringComparison.Ordinal) &&
+                evidenceText.Contains("- a.txt (+2 -0)", StringComparison.Ordinal) &&
+                evidenceText.Contains("验收提示: ", StringComparison.Ordinal) &&
+                evidenceText.Contains("确认后再合并到主工作区", StringComparison.Ordinal) &&
+                evidenceJson["evidence"] is JsonObject &&
+                evidenceJson["acceptanceHint"] is JsonValue &&
+                jsonRound?.Evidence is { Available: true, Branch: "main" } roundEv &&
+                roundEv.Files.Count == 2 && roundEv.LastCommitFiles.Count == 1 &&
+                !evidenceNonGit.Available &&
+                evidenceNonGit.Error.Contains("not a git repository", StringComparison.Ordinal) &&
+                evNonGitSw.ElapsedMilliseconds < 1000 &&
+                !evidenceMissing.Available &&
+                evidenceMissing.Error.Contains("worker directory missing", StringComparison.Ordinal) &&
+                legacy is not null && legacy.Evidence is null && legacy.Summary == "legacy summary" &&
+                legacy.ToJson()["evidence"] is null &&
+                legacyText.Contains("legacy summary", StringComparison.Ordinal) &&
+                legacyText.Contains("验收提示: ", StringComparison.Ordinal) &&
+                !legacyText.Contains("变更证据:", StringComparison.Ordinal) &&
+                evidenceText.Contains("[Worker dev0 completed]", StringComparison.Ordinal) &&
+                evSw.ElapsedMilliseconds < 5000,
+                $"evOk={evOk}({Shorten(evGitErr, 60)}) gone={evRepoGone} available={evidence.Available} " +
+                $"ws='{evidence.Workspace}' branch='{evidence.Branch}' head='{evidence.Head}' last='{evidence.LastCommit}' " +
+                $"files={evidence.Files.Count} a=(status={aEntry?.Status},+{aEntry?.Added},-{aEntry?.Deleted}) " +
+                $"b=(status={bEntry?.Status},+{bEntry?.Added},-{bEntry?.Deleted}) diff='{evidence.DiffStat}' " +
+                $"commitFiles={evidence.LastCommitFiles.Count} commitDiff='{evidence.LastCommitDiffStat}' ms={evSw.ElapsedMilliseconds} " +
+                $"nonGit=({evidenceNonGit.Available},'{evidenceNonGit.Error}',{evNonGitSw.ElapsedMilliseconds}ms) " +
+                $"missing=({evidenceMissing.Available},'{evidenceMissing.Error}') " +
+                $"legacy=(null={legacy is null},evNull={legacy?.Evidence is null},hint={legacyText.Contains("验收提示: ", StringComparison.Ordinal)}) " +
+                $"textEvidence={evidenceText.Contains("变更证据: 可用", StringComparison.Ordinal) || evidenceText.Contains("证据:", StringComparison.Ordinal)}");
+            Save();
 
             // ── MW7：第二条消息不再注入 Worker 身份；worker_wait 独立消费通知 ──
             var rawWorker2 = "Worker 探针：第二条消息 [mock-stop:end_turn]";
@@ -1262,6 +1382,91 @@ public partial class MainWindow
                 $"delete='{Shorten(deletePromptWorker.Structured.ToJsonString(), 100)}' dirExists={Directory.Exists(dev1)}");
             Save();
 
+            // ── MW12h：worker_delete / purge 路径安全（越界路径与符号链接 / 重解析点拒绝） ──
+            var outsideDir = Path.Combine(Path.GetTempPath(), "coax-mw-outside-" + tag);
+            var linkTargetDir = Path.Combine(Path.GetTempPath(), "coax-mw-linktarget-" + tag);
+            Directory.CreateDirectory(outsideDir);
+            Directory.CreateDirectory(linkTargetDir);
+            var linkPath = Path.Combine(worktrees, "linkx");
+            var junction = await MwCreateJunctionAsync(linkPath, linkTargetDir);
+            var cfgForSafety = MasterWorkerStore.Load(probeWs);
+            cfgForSafety.Slots.Add(new MasterWorkerSlot
+            {
+                Name = "outsiderel",
+                Role = "worker",
+                Directory = Path.GetRelativePath(worktrees, outsideDir),
+            });
+            cfgForSafety.Slots.Add(new MasterWorkerSlot
+            {
+                Name = "outsideabs",
+                Role = "worker",
+                Directory = outsideDir,
+            });
+            cfgForSafety.Slots.Add(new MasterWorkerSlot
+            {
+                Name = "linkx",
+                Role = "worker",
+                Directory = ".wci/worktrees/linkx",
+            });
+            MasterWorkerStore.Save(probeWs, cfgForSafety);
+            var delOutsideRel = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "outsiderel", ["purge"] = true,
+            });
+            var delOutsideAbs = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "outsideabs", ["purge"] = false,
+            });
+            var delLink = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
+            {
+                ["worker"] = "linkx", ["purge"] = true,
+            });
+            var safetySlotsStill = new[] { "outsiderel", "outsideabs", "linkx" }
+                .All(n => MasterWorkerStore.FindSlotByName(probeWs, n) is { Role: "worker" });
+            var outsideIntact = Directory.Exists(outsideDir);
+            var linkTargetIntact = Directory.Exists(linkTargetDir);
+            var linkIntact = junction.Ok && Directory.Exists(linkPath);
+            var safetyCfg = MasterWorkerStore.Load(probeWs);
+            safetyCfg.Slots.RemoveAll(s => s.Name is "outsiderel" or "outsideabs" or "linkx");
+            MasterWorkerStore.Save(probeWs, safetyCfg);
+            var linkRemoved = false;
+            if (junction.Ok)
+            {
+                try
+                {
+                    await MwRunProcessAsync("cmd.exe", ["/c", "rmdir", linkPath], probeWs);
+                    linkRemoved = !Directory.Exists(linkPath);
+                }
+                catch (Exception)
+                {
+                    // 清理失败按未清理记录。
+                }
+                if (!linkRemoved)
+                {
+                    try { Directory.Delete(linkPath, false); linkRemoved = !Directory.Exists(linkPath); }
+                    catch (Exception) { /* 同上 */ }
+                }
+            }
+            try { Directory.Delete(outsideDir, false); } catch (Exception) { /* 空目录清理 */ }
+            try { Directory.Delete(linkTargetDir, false); } catch (Exception) { /* 空目录清理 */ }
+            Check("MW12h/delete-path-safety",
+                junction.Ok && linkIntact &&
+                delOutsideRel.Structured["ok"]?.GetValue<bool>() == false &&
+                delOutsideRel.Structured["error"]?.GetValue<string>() == "UNSAFE_WORKER_DIRECTORY" &&
+                delOutsideAbs.Structured["ok"]?.GetValue<bool>() == false &&
+                delOutsideAbs.Structured["error"]?.GetValue<string>() == "UNSAFE_WORKER_DIRECTORY" &&
+                delLink.Structured["ok"]?.GetValue<bool>() == false &&
+                delLink.Structured["error"]?.GetValue<string>() == "UNSAFE_WORKER_DIRECTORY" &&
+                safetySlotsStill && outsideIntact && linkTargetIntact && linkIntact &&
+                linkRemoved && !Directory.Exists(outsideDir) && !Directory.Exists(linkTargetDir),
+                $"junction={junction.Ok}('{Shorten(junction.Detail, 80)}') " +
+                $"rel='{Shorten(delOutsideRel.Structured.ToJsonString(), 110)}' " +
+                $"abs='{Shorten(delOutsideAbs.Structured.ToJsonString(), 110)}' " +
+                $"link='{Shorten(delLink.Structured.ToJsonString(), 110)}' " +
+                $"slotsStill={safetySlotsStill} outside={outsideIntact} target={linkTargetIntact} " +
+                $"linkIntact={linkIntact} cleaned={linkRemoved}");
+            Save();
+
             // ── MW13：退出主从模式后新会话回到普通工作区根目录 ──
             await Dispatcher.UIThread.InvokeAsync(() =>
                 vm.ToggleMasterWorkerCommand.Execute(FindRow(vm)));
@@ -1383,6 +1588,94 @@ public partial class MainWindow
                 (deleted is "deleted" or "absent"),
                 $"cwd='{_vm?.Cwd}' probeWsDir='{deleted}'");
             Save();
+        }
+    }
+
+    private static async Task<(int ExitCode, string Output, string Error)> MwRunProcessAsync(
+        string fileName, IReadOnlyList<string> args, string workingDirectory)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        using var process = new Process { StartInfo = psi };
+        try
+        {
+            if (!process.Start()) return (-1, "", "process did not start");
+        }
+        catch (Exception ex)
+        {
+            return (-1, "", ex.Message);
+        }
+        var outTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var errTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        using var cts = new CancellationTokenSource(15000);
+        try
+        {
+            await process.WaitForExitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (Exception) { /* 已退出 */ }
+            return (-1, "", "process timed out");
+        }
+        var stdout = await outTask;
+        var stderr = await errTask;
+        return (process.ExitCode, stdout, stderr);
+    }
+
+    private static async Task<(int ExitCode, string Output, string Error)> MwGitAsync(string dir,
+        params string[] args)
+    {
+        var all = new List<string> { "-C", dir };
+        all.AddRange(args);
+        return await MwRunProcessAsync("git", all, dir);
+    }
+
+    private static async Task<(bool Ok, string Detail)> MwCreateJunctionAsync(string linkPath, string targetPath)
+    {
+        var result = await MwRunProcessAsync("cmd.exe", ["/c", "mklink", "/J", linkPath, targetPath],
+            Path.GetTempPath());
+        var detail = $"{result.Output} {result.Error}".Trim();
+        return (result.ExitCode == 0 && Directory.Exists(linkPath), detail);
+    }
+
+    private static void MwForceDeleteTree(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        try
+        {
+            Directory.Delete(dir, true);
+            return;
+        }
+        catch (Exception)
+        {
+            // git 对象文件在 Windows 上是只读的：清掉只读属性后再删。
+        }
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                try { File.SetAttributes(file, FileAttributes.Normal); } catch (Exception) { /* 忽略 */ }
+            }
+            foreach (var sub in Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories))
+            {
+                try { File.SetAttributes(sub, FileAttributes.Normal); } catch (Exception) { /* 忽略 */ }
+            }
+            try { File.SetAttributes(dir, FileAttributes.Normal); } catch (Exception) { /* 忽略 */ }
+            Directory.Delete(dir, true);
+        }
+        catch (Exception)
+        {
+            // 临时目录清理失败不影响探针断言。
         }
     }
 

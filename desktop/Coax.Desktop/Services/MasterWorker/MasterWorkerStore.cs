@@ -746,6 +746,123 @@ public static class MasterWorkerStore
         return list;
     }
 
+    /// <summary>
+    /// 校验 Worker 槽位目录：归一化后必须严格位于工作区 <c>.wci/worktrees</c> 内，
+    /// 且路径各段不存在符号链接 / 重解析点（worker_delete / purge 的路径安全入口）。
+    /// </summary>
+    public static bool TryResolveSafeWorkerDirectory(string workspace, MasterWorkerSlot slot,
+        out string fullPath, out string error)
+    {
+        fullPath = "";
+        error = "";
+        if (slot.Role != "worker")
+        {
+            error = "只接受 Worker 槽位路径";
+            return false;
+        }
+        var root = NormalizeRoot(workspace);
+        if (root.Length == 0)
+        {
+            error = "工作区路径为空";
+            return false;
+        }
+        var raw = (slot.Directory ?? "").Trim();
+        if (raw.Length == 0)
+        {
+            error = "槽位目录为空";
+            return false;
+        }
+        foreach (var segment in raw.Split('/', '\\'))
+        {
+            if (segment == "..")
+            {
+                error = "槽位路径不得包含 ..";
+                return false;
+            }
+        }
+        string candidate;
+        try
+        {
+            var normalized = raw.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            candidate = NormalizeRoot(Path.IsPathRooted(normalized)
+                ? Path.GetFullPath(normalized)
+                : Path.GetFullPath(Path.Combine(root, normalized)));
+        }
+        catch (Exception)
+        {
+            error = "槽位路径无效";
+            return false;
+        }
+        if (!IsSafeWorkerDirectory(root, candidate, out error)) return false;
+        fullPath = candidate;
+        return true;
+    }
+
+    /// <summary>已归一化的目录路径是否安全落在工作区 <c>.wci/worktrees</c> 内且无链接 / 重解析点。</summary>
+    public static bool IsSafeWorkerDirectory(string workspace, string path, out string error)
+    {
+        error = "";
+        var root = NormalizeRoot(workspace);
+        if (root.Length == 0)
+        {
+            error = "工作区路径为空";
+            return false;
+        }
+        string worktrees, candidate;
+        try
+        {
+            worktrees = NormalizeRoot(Path.Combine(root, ".wci", "worktrees"));
+            candidate = NormalizeRoot(Path.GetFullPath(path));
+        }
+        catch (Exception)
+        {
+            error = "槽位路径无效";
+            return false;
+        }
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (candidate.Length <= worktrees.Length ||
+            !candidate.StartsWith(worktrees + Path.DirectorySeparatorChar, comparison))
+        {
+            error = "槽位路径越出工作区 .wci/worktrees";
+            return false;
+        }
+        if (WorkspaceStore.IsRemote) return true;
+        var rel = Path.GetRelativePath(root, candidate);
+        var current = root;
+        foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileAttributes attrs;
+            try
+            {
+                if (!Directory.Exists(current) && !File.Exists(current)) continue;
+                attrs = File.GetAttributes(current);
+            }
+            catch (Exception)
+            {
+                error = "无法校验路径段：" + part;
+                return false;
+            }
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                error = "路径包含符号链接或重解析点：" + part;
+                return false;
+            }
+            if ((attrs & FileAttributes.Directory) == 0)
+            {
+                error = "路径段不是目录：" + part;
+                return false;
+            }
+        }
+        if (File.Exists(candidate) && !Directory.Exists(candidate))
+        {
+            error = "槽位路径不是目录";
+            return false;
+        }
+        return true;
+    }
+
     /// <summary>目录是否为空（worker_delete purge 用）。</summary>
     public static bool DirectoryIsEmpty(string dir)
     {

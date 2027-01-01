@@ -187,9 +187,9 @@
 | `worker_send` | `worker`（`devN` 或 sessionLocalId）、`message`、`wait?`、`timeoutMs?` | 把消息发到对应 Worker 会话；忙碌时按现有会话输入队列排队并返回 `queued` 状态；发送后 Worker 进入 `running`，回合结束回到 `listening`；`wait=true` 时等待该轮结束或超时后返回结果摘要；不回传内部 worktree 术语 |
 | `worker_wait` | `worker?`（缺省任一）、`timeoutMs?` | 取一条尚未读取的 Worker 完成通知（走独立 `wait.cursor`，消费一次，不改 Master 注入的 pending/ack）。默认开启 `masterWorker.workerWaitImmediate`（`~/.chatacp/agents.json`，缺省 `true`，设置页「Instant worker_wait」可切换）：立即返回——已有匹配且 `seq > wait.cursor` 的通知则立即返回并推进游标；没有则立即返回 `{ ok:false, timeout:true, immediate:true }`（保留 `timeout` 兼容调用方），不等待、不轮询。关闭开关后恢复原长轮询行为：等到通知返回其 JSON，超时返回 `{ ok:false, timeout:true }`。Worker 完成通知始终由宿主自动注入 Master（`OnMasterWorkerTurnEnded` → `DeliverPendingNoticesToMasterAsync`，pending/ack），不因该开关或 `worker_wait` 消费而改变 |
 | `worker_cancel` | `worker`、`force?` | 取消该 Worker 正在执行的回合（复用现有会话取消/停止路径）；Worker 回到 `listening`（或 `stopped` 若会话已结束）；返回 `ok` |
-| `worker_delete` | `worker`、`purge?` | 停止并删除该 Worker 会话、释放槽位（`worker_list` 不再出现；下次新建可复用 `devN`）。默认保留目录；`purge=true` 仅当目录为空时删除目录，非空拒绝并返回错误；不得静默丢失改动 |
+| `worker_delete` | `worker`、`purge?` | 停止并删除该 Worker 会话、释放槽位（`worker_list` 不再出现；下次新建可复用 `devN`）。默认保留目录；`purge=true` 仅当目录为空时删除目录，非空拒绝并返回错误；不得静默丢失改动。删除前校验归一化槽位目录严格位于工作区 `.wci/worktrees` 内且路径各段不含符号链接 / 重解析点，越界或不安全路径拒绝（`UNSAFE_WORKER_DIRECTORY`） |
 
-- **错误码**：`MASTER_ONLY`（非 Master 会话调用）、`MASTER_WORKER_DISABLED`（工作区未启用主从模式）、`WORKER_NOT_FOUND`、`BAD_ARGUMENT`、`PURGE_NOT_EMPTY`、`SESSION_CREATE_FAILED` 等。
+- **错误码**：`MASTER_ONLY`（非 Master 会话调用）、`MASTER_WORKER_DISABLED`（工作区未启用主从模式）、`WORKER_NOT_FOUND`、`BAD_ARGUMENT`、`PURGE_NOT_EMPTY`、`UNSAFE_WORKER_DIRECTORY`（槽位目录越界 / 链接 / 重解析点）、`SESSION_CREATE_FAILED` 等。
 - **参考与取舍**：形态参考 `chatacp-workers` 的 `list / send / wait / stop / sessions` 与 `WorkerPool` 的 `CreateAsync / SendAsync / WaitAsync / StopAsync`；但**不设 duty、不设 designer/developer/reviewer、不设 Next 链与 workflow 编排**；Worker 就是绑定到 `devN` 目录的普通 COAX 会话，拥有与普通会话一致的文件/终端/审批能力（不含 `chatacp-master` 工具）。
 - **实现承载**：新增 `desktop/Coax.Desktop/Services/MasterWorker/MasterWorkerService.cs`（每工作区一个，挂在 `WorkspaceRuntime` 或按工作区路径单例）：槽位分配、目录创建、会话创建/恢复绑定、`worker_send` 转发到现有会话发送管线、取消/删除、通知收件箱与注入；MCP 工具定义放 `McpBridge`/`McpToolSurface`，会话角色判定经 `SessionRuntime.SlotRole` 传入 `BuildSessionMcpServers`。
 
@@ -201,7 +201,7 @@
   - 应用重启后会话若已被回收（现有空闲会话回收策略）：槽位保留绑定；再次 `worker_send` 时按 `sessionAgentId` / `sessionLocalId` 恢复原会话并继续绑定原目录。会话不存在或无法恢复则返回错误，不静默丢弃消息。
 - **完成通知（Worker → Master）**：
   - 触发点：Worker 会话的回合结束（成功 / 失败 / 取消）事件（`OnTurnEnded` / `SessionController` 收尾链路，任务会话分支）。
-  - 通知模型：复用 `WorkerCompletionNotice` 字段形态（去掉 duty / chain 字段）：`{ seq, workspace, worker, role: "worker", sessionLocalId, sessionAgentId, status: completed|failed|cancelled, ok, summary（最后助手回复截断）, diffStat?, finishedAt, text }`。
+  - 通知模型：`WorkerNotice` 字段形态：`{ seq, workspace, worker, sessionLocalId, sessionAgentId, status: completed|failed|cancelled, ok, summary（最后助手回复截断）, error?, acceptanceHint, evidence?, finishedAt }`。`evidence` 为结构化的可核实变更证据（工作区 / 目录 / 分支 / HEAD / 最近提交 / 工作树与最近提交的变更文件列表、numstat 与 diffstat；非 git 或采集失败时 `available:false` + `error` 优雅降级）；`acceptanceHint` 与注入文本末尾的「验收提示」提醒 Master 先核对变更证据并运行必要测试后再合并。旧版通知缺少 `evidence` 字段仍可解析并渲染（向后兼容）。
   - 收件箱：`<workspace>/.wci/master-worker/notifications.jsonl`（或复用 `WorkspaceStore` 追加），带 seq 与 ack 游标；应用重启后未消费通知可补投；`worker_wait` 可消费一条未读通知（独立 `wait.cursor`，poll/ack 语义参考 `NotifyInbox`）。`worker_wait` 默认立即返回不阻塞（`masterWorker.workerWaitImmediate` 缺省 `true`），而 Worker 完成通知的宿主自动注入（pending/ack）始终生效，两者互不干扰。
   - 注入 Master：通知事件到达后把通知文本作为宿主消息注入 Master 会话——Master 空闲则直接发送并启动一轮 Master 回合（`SendTextAsync(..., target: masterRuntime, revisionEligible: false)` 的宿主语义）；Master 忙碌则排入 Master 会话输入队列，当前回合结束后按序送达；Master 不存在（已删除/未创建）则只保留收件箱并在 Master 重建时投递。注入文本包含 `[Worker dev0 完成]`、状态、摘要与需要 Master 处理提示（由 Master 注入模板配套约定）。
   - 用户侧通知（延续首轮需求）：同一完成事件同时驱动应用内 toast + 飞书卡片（复用 `FeishuChannelStore` / `FeishuCard.SendAsync`；字段：工作区、Master/Worker 槽位、结果、摘要、时间），P0-5 先接应用内与飞书；不再等待 `DispatchedSessionTracker` 的 5 分钟窗口。
@@ -376,3 +376,15 @@
 - **修复**：`MasterWorkerStore` 在探针构建的探针运行（`--shot` 或 `COAX_PROBE_*`）启动时开启写保护 `EnableProbeGuard()`；`IsProbeProtected(workspace)` 对未登记工作区为 true，真实/外部工作区不参与槽位解析与绑定、不注入身份、不下发 `chatacp-master`、不产生完成通知；`SaveCore` 与 `MasterWorkerCoordinator` 的通知 / ack / wait.cursor 写入在受保护工作区直接跳过，`EnsureSlotDirectory` 不创建目录。仅 `master-worker` 探针对其 `%TEMP%\coax-mw-*` 临时工作区调用 `AllowProbeWorkspace` 放行；正常应用运行时 `IsProbeProtected` 恒为 false，`master-worker` 探针的临时工作区读写路径不变。
 - **回归断言**：`master-worker` 探针新增 MW0：用未登记的临时工作区（种子内容模拟真实仓库已启用主从且绑定会话）执行 `ReserveNewSlot` / `SetEnabled` / `ReconcileBindings` / `UpdateMasterContextCount` / `UpdateSlotState`，断言 `IsProbeProtected` 为 true、分配返回 null、配置文件逐字节不变，同时 `master-worker` 临时工作区与当前探针工作区均受保护（`originalProtected=true`、`probeAllowed=true`）。
 - **验证**：`fold` 快档在带真实 `.wci/master-worker.json` 副本的隔离工作区（`--cwd` 隔离临时目录）运行通过 `total=37 pass=37 fail=0`（232.6 s），运行前后配置 SHA256 一致（`6C6AFC80…`），`.wci/master-worker/` 通知目录与 `.wci/worktrees/` 未被创建；`master-worker` 探针 `total=31 pass=31 fail=0`（含 MW0，90.2 s）；真实仓库 `D:\SDK\COAX\.wci\master-worker.json` 测试前后与备份哈希一致（`6C6AFC80…`，mtime 未变）。
+
+### 9.6 第一批优化：完成通知证据化与删除路径安全
+
+- **变更证据（`Services/MasterWorker/WorkerEvidence.cs`、`WorkerNotice`、`MainWindowViewModel.MasterWorker.cs`）**：
+  - `WorkerEvidenceCollector.CaptureAsync` 在后台（不占 UI 线程）只读采集 Worker 目录的 git 证据：`git status --porcelain=v1 --branch --untracked-files=all`（分支 + 工作树状态）、`git log -1 --format=%h%x09%s`（HEAD 与最近提交）、`git diff HEAD --numstat`（工作树增删统计，无 HEAD 时回退 `git diff --numstat`）、`git show -1 --numstat --format= HEAD`（最近提交的变更文件与增删统计）。总预算 1.5 s，git 子进程超时杀进程树；仅当 Worker 目录自身存在 `.git`（目录或 worktree 文件）才采集，否则立即降级 `available=false` + `error`（不拖慢通知、不误报父仓库状态）。
+  - `WorkerNotice` 新增可为空的 `evidence` 对象（字段见 §4.5），`ToJson` 仅在存在时写入，`FromJson` 对旧通知（无 `evidence`）返回 null；`ToJson` 同时输出 `acceptanceHint`。
+  - `OnMasterWorkerTurnEnded` 异步补全证据后在 UI 线程重新校验槽位 / `_deletingWorkers` / 启用状态，再执行原有的槽位状态更新、`Enqueue`、toast、Master 自动注入、`worker_wait` 与飞书推送；pending/ack、`wait.cursor`、自动注入与 `worker_wait` 立即返回语义均未改变。`BuildMasterNoticeText` 在摘要 / 错误后渲染「变更证据」块（最多列 10 个文件，超出注明数量）并追加「验收提示」。
+  - 回归断言：MW6 验证非 git Worker 目录的降级证据（`变更证据: 不可用`、JSON `"evidence":{"available":false...}`、`acceptanceHint`、验收提示）；MW6b 用临时 git 仓库验证可用证据（branch / HEAD / lastCommit / 工作树 M+?? 文件 / numstat / diffstat / HEAD 提交文件统计）、文本渲染、JSON 往返、旧通知无 `evidence` 兼容、非 git 与缺失目录快速降级（0–数 ms，git 仓库采集约 0.27 s）。
+- **删除路径安全（`MasterWorkerStore.TryResolveSafeWorkerDirectory` / `IsSafeWorkerDirectory`、`WorkerDeleteAsync`、`TryRemoveEmptySlotDirectoryAsync`）**：
+  - 归一化 `slot.Directory`（拒绝 `..` 段）；候选路径必须严格位于 `<workspace>/.wci/worktrees` 子路径（不允许等于根或越出，大小写按平台比较）；从工作区根逐段检查 `.wci` / `worktrees` / 槽位路径，任一段为符号链接 / 重解析点（junction）或非目录即拒绝；巡检与 `purge` 删除循环均在删前重新校验，保持「`purge=true` 只删空目录」承诺。
+  - 越界或不安全路径统一返回 `UNSAFE_WORKER_DIRECTORY`，不关闭会话、不移除槽位、不删除目录。回归断言 MW12h 构造三类恶意槽位（相对 `..` 逃逸、绝对路径越界、junction 指向外部空目录）调用 `worker_delete` / `purge=true`，断言全部拒绝、槽位与外部目标保持原样，并清理 junction。
+- **验收**：`build.ps1 -Dev -Fast` 0 警告 / 0 错误；探针影子构建 0 警告 / 0 错误；`master-worker` 探针快档新增 MW6b / MW12h 后全部通过（`MW99 RESULT: PASS pass=32 fail=0`）。

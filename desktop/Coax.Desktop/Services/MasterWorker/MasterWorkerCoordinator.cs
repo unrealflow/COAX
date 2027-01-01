@@ -16,6 +16,14 @@ public sealed class WorkerNotice
     public string Summary { get; set; } = "";
     public string Error { get; set; } = "";
     public long FinishedAt { get; set; }
+    /// <summary>可核实的变更证据；旧版通知没有该字段，反序列化为 null（向后兼容）。</summary>
+    public WorkerEvidence? Evidence { get; set; }
+
+    /// <summary>给 Master 的验收提示：先核对证据 / 测试，再决定是否合并。</summary>
+    public static string AcceptanceHintFor(string status) =>
+        string.Equals(status, "completed", StringComparison.Ordinal)
+            ? "请先核对以上变更证据（分支 / HEAD / 变更文件与 diffstat）并运行必要测试，确认后再合并到主工作区。"
+            : "请先核对失败原因与变更证据，确认影响后再决定重试、修复或合并到主工作区。";
 
     public JsonObject ToJson()
     {
@@ -30,8 +38,10 @@ public sealed class WorkerNotice
             ["success"] = Ok,
             ["summary"] = Summary,
             ["finishedAt"] = FinishedAt,
+            ["acceptanceHint"] = AcceptanceHintFor(Status),
         };
         if (!string.IsNullOrWhiteSpace(Error)) o["error"] = Error;
+        if (Evidence is not null) o["evidence"] = Evidence.ToJson();
         return o;
     }
 
@@ -50,6 +60,7 @@ public sealed class WorkerNotice
             Summary = (string?)o["summary"] ?? "",
             Error = (string?)o["error"] ?? "",
             FinishedAt = o["finishedAt"] is JsonValue fv && fv.TryGetValue<long>(out var at) ? at : 0,
+            Evidence = o["evidence"] is JsonObject ev ? WorkerEvidence.FromJson(ev) : null,
         };
     }
 }

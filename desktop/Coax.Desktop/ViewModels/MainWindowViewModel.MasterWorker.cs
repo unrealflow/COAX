@@ -469,7 +469,8 @@ public partial class MainWindowViewModel
         var purge = Json.BoolOf(args, "purge") ?? false;
         var slot = MasterWorkerStore.FindWorkerSlotByNameOrSession(root, workerRef);
         if (slot is null) return MasterWorkerError("WORKER_NOT_FOUND", "没有这个 Worker：" + workerRef);
-        var dir = MasterWorkerStore.AbsoluteDirectory(root, slot);
+        if (!MasterWorkerStore.TryResolveSafeWorkerDirectory(root, slot, out var dir, out var pathError))
+            return MasterWorkerError("UNSAFE_WORKER_DIRECTORY", pathError);
         if (purge && WorkspaceStore.DirectoryExists(dir) && !MasterWorkerStore.DirectoryIsEmpty(dir))
             return MasterWorkerError("PURGE_NOT_EMPTY", "目录非空，拒绝 purge：" + slot.Directory);
         var runtime = FindSlotRuntime(state, slot);
@@ -527,6 +528,11 @@ public partial class MainWindowViewModel
         while (true)
         {
             if (!WorkspaceStore.DirectoryExists(dir)) return false;
+            if (!MasterWorkerStore.IsSafeWorkerDirectory(root, dir, out var unsafeError))
+            {
+                AddLog($"[masterworker] 拒绝删除不安全目录 {relative}：{unsafeError}", "masterworker");
+                return false;
+            }
             if (!MasterWorkerStore.DirectoryIsEmpty(dir))
             {
                 AddLog($"[masterworker] 目录非空，保留 {relative}", "masterworker");
@@ -600,24 +606,66 @@ public partial class MainWindowViewModel
         if (string.IsNullOrWhiteSpace(summary)) summary = "(无文本输出)";
         var shortSummary = summary.Length > 600 ? summary[..600] + "…" : summary;
         var error = info.Error ?? "";
-        MasterWorkerStore.UpdateSlotState(root, runtime.SlotName,
-            status == "failed" ? "error" : "listening", error, shortSummary, updateSummary: true);
-        var notice = MasterWorkerCoordinator.For(root).Enqueue(new WorkerNotice
+        var slotName = runtime.SlotName;
+        var localId = runtime.LocalId;
+        var sessionId = runtime.SessionId;
+        var workerDirectory = runtime.BoundDirectory.Length > 0 ? runtime.BoundDirectory : runtime.ExecutionCwd;
+        var workspaceName = WorkspaceLauncher.DisplayName(root);
+        // 变更证据在后台采集（有界预算，失败 / 非 git 优雅降级），不阻塞 UI 线程。
+        _ = CompleteMasterWorkerTurnAsync(state, root, slotName, localId, sessionId, workerDirectory,
+            workspaceName, status, shortSummary, error);
+    }
+
+    private async Task CompleteMasterWorkerTurnAsync(WorkspaceState state, string root, string slotName,
+        string localId, string sessionId, string workerDirectory, string workspaceName, string status,
+        string shortSummary, string error)
+    {
+        WorkerEvidence evidence;
+        try
         {
-            Worker = runtime.SlotName,
-            SessionLocalId = runtime.LocalId,
-            SessionAgentId = runtime.SessionId,
-            Status = status,
-            Ok = status == "completed",
-            Summary = shortSummary,
-            Error = error,
-            FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-        });
-        RefreshSessionTabsFor(state);
-        ShowToast($"Worker {notice.Worker} {status}: {ShortNoticeText(shortSummary)}");
-        AddLog($"[masterworker] Worker {notice.Worker} 回合结束（{status}）", "masterworker");
-        _ = DeliverPendingNoticesToMasterAsync(state);
-        _ = NotifyWorkerCompletionToUserAsync(notice, state);
+            evidence = await WorkerEvidenceCollector.CaptureAsync(root, workspaceName, workerDirectory, slotName)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            evidence = new WorkerEvidence
+            {
+                Workspace = workspaceName,
+                Error = "git evidence failed: " + ex.GetType().Name,
+            };
+        }
+        try
+        {
+            await _ui.InvokeAsync(() =>
+            {
+                if (MasterWorkerStore.IsProbeProtected(root) || !MasterWorkerStore.IsEnabled(root)) return;
+                if (_deletingWorkers.Contains(WorkerKey(root, slotName))) return;
+                if (MasterWorkerStore.FindSlotByName(root, slotName) is not { Role: "worker" }) return;
+                MasterWorkerStore.UpdateSlotState(root, slotName,
+                    status == "failed" ? "error" : "listening", error, shortSummary, updateSummary: true);
+                var notice = MasterWorkerCoordinator.For(root).Enqueue(new WorkerNotice
+                {
+                    Worker = slotName,
+                    SessionLocalId = localId,
+                    SessionAgentId = sessionId,
+                    Status = status,
+                    Ok = status == "completed",
+                    Summary = shortSummary,
+                    Error = error,
+                    FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    Evidence = evidence,
+                });
+                RefreshSessionTabsFor(state);
+                ShowToast($"Worker {notice.Worker} {status}: {ShortNoticeText(shortSummary)}");
+                AddLog($"[masterworker] Worker {notice.Worker} 回合结束（{status}）", "masterworker");
+                _ = DeliverPendingNoticesToMasterAsync(state);
+                _ = NotifyWorkerCompletionToUserAsync(notice, state);
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AddLog($"[masterworker] 补全 Worker 完成通知失败：{ex.Message}", "masterworker");
+        }
     }
 
     private static string ShortNoticeText(string text)
@@ -635,7 +683,73 @@ public partial class MainWindowViewModel
             sb.Append("摘要: ").Append(notice.Summary.Trim()).Append('\n');
         if (!string.IsNullOrWhiteSpace(notice.Error))
             sb.Append("错误: ").Append(notice.Error.Trim()).Append('\n');
+        AppendWorkerEvidence(sb, notice.Evidence);
+        sb.Append("验收提示: ").Append(WorkerNotice.AcceptanceHintFor(notice.Status)).Append('\n');
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendWorkerEvidence(StringBuilder sb, WorkerEvidence? evidence)
+    {
+        if (evidence is null) return;
+        if (!evidence.Available)
+        {
+            sb.Append("变更证据: 不可用");
+            if (!string.IsNullOrWhiteSpace(evidence.Error))
+                sb.Append("（").Append(evidence.Error.Replace('\r', ' ').Replace('\n', ' ').Trim()).Append("）");
+            sb.Append('\n');
+            return;
+        }
+        sb.Append("变更证据:\n");
+        sb.Append("  工作区: ").Append(evidence.Workspace);
+        if (!string.IsNullOrWhiteSpace(evidence.Directory))
+            sb.Append("（").Append(evidence.Directory).Append("）");
+        sb.Append('\n');
+        sb.Append("  分支: ").Append(string.IsNullOrWhiteSpace(evidence.Branch) ? "(未知)" : evidence.Branch);
+        if (!string.IsNullOrWhiteSpace(evidence.Head)) sb.Append(" · HEAD: ").Append(evidence.Head);
+        if (!string.IsNullOrWhiteSpace(evidence.LastCommit))
+            sb.Append(" · 最近提交: ").Append(evidence.LastCommit);
+        sb.Append('\n');
+        if (evidence.Dirty)
+        {
+            sb.Append("  未提交变更: ");
+            sb.Append(string.IsNullOrWhiteSpace(evidence.DiffStat)
+                ? $"{evidence.Files.Count} 个文件有变更"
+                : evidence.DiffStat);
+            sb.Append('\n');
+            AppendEvidenceFiles(sb, evidence.Files, 10);
+        }
+        else
+        {
+            sb.Append("  未提交变更: 无\n");
+        }
+        if (evidence.LastCommitFiles.Count > 0)
+        {
+            sb.Append("  最近提交变更: ");
+            sb.Append(string.IsNullOrWhiteSpace(evidence.LastCommitDiffStat)
+                ? $"{evidence.LastCommitFiles.Count} 个文件有变更"
+                : evidence.LastCommitDiffStat);
+            sb.Append('\n');
+            AppendEvidenceFiles(sb, evidence.LastCommitFiles, 10);
+        }
+    }
+
+    private static void AppendEvidenceFiles(StringBuilder sb, IReadOnlyList<WorkerEvidenceFile> files, int limit)
+    {
+        if (files.Count == 0) return;
+        var take = Math.Min(files.Count, limit);
+        for (var i = 0; i < take; i++)
+        {
+            var file = files[i];
+            sb.Append("    - ");
+            if (!string.IsNullOrWhiteSpace(file.Status)) sb.Append(file.Status).Append(' ');
+            sb.Append(file.Path);
+            if (file.Binary) sb.Append(" (binary)");
+            else if (file.Added > 0 || file.Deleted > 0)
+                sb.Append(" (+").Append(file.Added).Append(" -").Append(file.Deleted).Append(')');
+            sb.Append('\n');
+        }
+        if (files.Count > take)
+            sb.Append("    … 另有 ").Append(files.Count - take).Append(" 个文件\n");
     }
 
     /// <summary>
@@ -731,6 +845,8 @@ public partial class MainWindowViewModel
     }
 #if COAX_PROBE
     // ─────────────────────────── 探针入口（仅 COAX_PROBE） ───────────────────────────
+
+    internal static string ProbeBuildMasterNoticeText(WorkerNotice notice) => BuildMasterNoticeText(notice);
 
     internal string ProbeSessionAgentText(string cwd, string localId) =>
         ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.ProbeLastAgentText ?? "";
