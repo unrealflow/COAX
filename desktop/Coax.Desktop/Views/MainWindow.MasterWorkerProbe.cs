@@ -461,14 +461,98 @@ public partial class MainWindow
             Save();
             await EvidenceAsync("master-injection");
 
-            // ── MW3b：普通「新建会话」自动路由到 .wci/worktrees/dev0（空目录） ──
+            var linksConfigPath = Path.Combine(probeWs, ".wci", "worktree-links.json");
+            var sharedMaster = Path.Combine(probeWs, "shared");
+            var assetsCacheMaster = Path.Combine(probeWs, "assets", "cache");
+
+            // ── MW3c：未配置 worktree-links.json：Master 可正常拉起（MW2/MW3），用户新建 Worker 失败并提示配置 ──
+            var beforeUserFailSessions = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var beforeUserFailSlots = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var beforeUserFailToasts = vm.ProbeToastTexts().Count;
+            await vm.ProbeNewSessionAsync();
+            var userFailToastHit = await MwWaitAsync(() =>
+            {
+                var recent = vm.ProbeToastTexts().Skip(beforeUserFailToasts).ToList();
+                return recent.Any(t => t.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                                       t.Contains("directories", StringComparison.Ordinal) &&
+                                       t.Contains("worktree", StringComparison.OrdinalIgnoreCase));
+            }, 5000);
+            var userFailToast = vm.ProbeToastTexts().Skip(beforeUserFailToasts)
+                .FirstOrDefault(t => t.Contains("worktree-links.json", StringComparison.Ordinal)) ?? "";
+            var afterUserFailSessions = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var afterUserFailCfg = MasterWorkerStore.Load(probeWs);
+            var afterUserFailSlots = afterUserFailCfg.Slots.Select(s => s.Name).ToList();
+            var masterInfoAfterUserFail = vm.ProbeSessionSlotInfo(probeWs, masterLocal);
+            Check("MW3c/missing-links-user-session",
+                !File.Exists(linksConfigPath) &&
+                beforeUserFailSessions == 1 && afterUserFailSessions == 1 &&
+                userFailToastHit &&
+                userFailToast.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                userFailToast.Contains("directories", StringComparison.Ordinal) &&
+                masterInfoAfterUserFail.Contains("role=master") && masterInfoAfterUserFail.Contains("slot=master") &&
+                vm.ProbeActiveLocalId == masterLocal &&
+                afterUserFailSlots.SequenceEqual(beforeUserFailSlots) &&
+                !afterUserFailSlots.Contains("dev0") && !Directory.Exists(dev0),
+                $"configExists={File.Exists(linksConfigPath)} sessions={beforeUserFailSessions}->{afterUserFailSessions} " +
+                $"toastHit={userFailToastHit} toast='{Shorten(userFailToast, 180)}' " +
+                $"active='{vm.ProbeActiveLocalId}' slots=[{string.Join(',', afterUserFailSlots)}] " +
+                $"dev0Exists={Directory.Exists(dev0)} masterInfo='{Shorten(masterInfoAfterUserFail, 80)}'");
+            Save();
+
+            // ── MW3d：缺配置时 worker_create 返回要求配置的结构化错误，不泄漏槽位 / 目录 / 会话 ──
+            var failCreate = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject
+            {
+                ["title"] = "无配置 Worker",
+            });
+            var failCreateError = (string?)failCreate.Structured["error"] ?? "";
+            var failCreateMessage = (string?)failCreate.Structured["message"] ?? "";
+            var afterFailCreateCfg = MasterWorkerStore.Load(probeWs);
+            var afterFailCreateSessions = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            Check("MW3d/missing-links-worker-create",
+                failCreate.Structured["ok"]?.GetValue<bool>() == false &&
+                failCreateError == WorktreeLinksResult.NotConfiguredError &&
+                failCreateMessage.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                failCreateMessage.Contains("directories", StringComparison.Ordinal) &&
+                afterFailCreateCfg.Slots.Select(s => s.Name).SequenceEqual(beforeUserFailSlots) &&
+                !afterFailCreateCfg.Slots.Any(s => s.Role == "worker") &&
+                !Directory.Exists(dev0) && afterFailCreateSessions == 1,
+                $"error='{failCreateError}' message='{Shorten(failCreateMessage, 180)}' " +
+                $"slots=[{string.Join(',', afterFailCreateCfg.Slots.Select(s => s.Name))}] " +
+                $"dev0Exists={Directory.Exists(dev0)} sessions={afterFailCreateSessions}");
+            Save();
+
+            // 配置好 worktree-links.json（含反斜杠路径；assets\cache 主工作区源目录缺失，按策略创建空目录）。
+            Directory.CreateDirectory(sharedMaster);
+            File.WriteAllText(Path.Combine(sharedMaster, "shared.txt"), "from-master");
+            File.WriteAllText(linksConfigPath,
+                "{\"directories\":[\"shared\",\"assets\\\\cache\"]}", new UTF8Encoding(false));
+
+            // ── MW3b：普通「新建会话」自动路由到 .wci/worktrees/dev0，并按配置建立复用目录 junction ──
             await vm.ProbeNewSessionAsync();
             await vm.ProbeWaitReadyAsync(60000);
             autoDev0Local = vm.ProbeActiveLocalId;
             var autoDev0Info = autoDev0Local.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, autoDev0Local) : "<missing>";
             var autoDev0Badge = autoDev0Local.Length > 0 ? vm.ProbeSlotBadgeOf(autoDev0Local) : "";
             var autoDev0Slot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
-            var autoDev0Entries = Directory.Exists(dev0) ? Directory.GetFileSystemEntries(dev0).Length : -1;
+            var dev0Shared = Path.Combine(dev0, "shared");
+            var dev0SharedTarget = MwJunctionTarget(dev0Shared);
+            var dev0AssetsCache = Path.Combine(dev0, "assets", "cache");
+            var dev0AssetsCacheTarget = MwJunctionTarget(dev0AssetsCache);
+            var dev0ReadMaster = File.Exists(Path.Combine(dev0Shared, "shared.txt"))
+                ? File.ReadAllText(Path.Combine(dev0Shared, "shared.txt")) : "";
+            var dev0WriteMaster = false;
+            try
+            {
+                File.WriteAllText(Path.Combine(dev0Shared, "from-worker.txt"), "written-through-link");
+                dev0WriteMaster = File.Exists(Path.Combine(sharedMaster, "from-worker.txt")) &&
+                                  File.ReadAllText(Path.Combine(sharedMaster, "from-worker.txt")) == "written-through-link";
+            }
+            catch (Exception)
+            {
+                // 读写失败由断言记录。
+            }
+            var assetsCacheCreatedEmpty = Directory.Exists(assetsCacheMaster) &&
+                                          Directory.GetFileSystemEntries(assetsCacheMaster).Length == 0;
             var autoDev0Closed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(autoDev0Local));
             var autoDev0Removed = await MwWaitAsync(() => vm.ProbeRowCount(autoDev0Local) < 0 &&
                 vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == autoDev0Local) == false, 15000);
@@ -480,18 +564,23 @@ public partial class MainWindow
                 autoDev0Info.Contains($"exec={dev0}") && autoDev0Info.Contains($"sessionCwd={dev0}") &&
                 autoDev0Badge == "dev0" &&
                 autoDev0Slot is { Role: "worker" } && autoDev0Slot.SessionLocalId == autoDev0Local &&
-                Directory.Exists(dev0) && autoDev0Entries == 0 &&
+                Directory.Exists(dev0) &&
+                MwSamePath(dev0SharedTarget, sharedMaster) &&
+                MwSamePath(dev0AssetsCacheTarget, assetsCacheMaster) && assetsCacheCreatedEmpty &&
+                dev0ReadMaster == "from-master" && dev0WriteMaster &&
                 autoDev0Closed && autoDev0Removed &&
                 dev0SlotReleased is { Role: "worker" } &&
                 dev0SlotReleased.SessionLocalId.Length == 0 &&
                 vm.ProbeActiveLocalId == masterLocal,
                 $"local='{autoDev0Local}' badge='{autoDev0Badge}' info='{autoDev0Info}' " +
-                $"slot=(role={autoDev0Slot?.Role},local={autoDev0Slot?.SessionLocalId}) entries={autoDev0Entries} " +
+                $"slot=(role={autoDev0Slot?.Role},local={autoDev0Slot?.SessionLocalId}) " +
+                $"sharedTarget='{dev0SharedTarget}' assetsTarget='{dev0AssetsCacheTarget}' " +
+                $"read='{dev0ReadMaster}' write={dev0WriteMaster} srcCreated={assetsCacheCreatedEmpty} " +
                 $"closed={autoDev0Closed}/{autoDev0Removed} released=(local={dev0SlotReleased?.SessionLocalId}) " +
                 $"active='{vm.ProbeActiveLocalId}'");
             Save();
 
-            // ── MW4：chatacp-master worker_create 只创建空目录并后台建 Worker 会话 ──
+            // ── MW4：chatacp-master worker_create 按配置建立 / 复用链接并后台建 Worker 会话 ──
             var create = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject
             {
                 ["title"] = "探针 Worker",
@@ -500,8 +589,8 @@ public partial class MainWindow
             workerLocal = (string?)create.Structured["sessionLocalId"] ?? "";
             workerSessionId = (string?)create.Structured["sessionId"] ?? "";
             var createDirRel = (string?)create.Structured["directory"] ?? "";
-            var dev0EntriesImmediately = Directory.Exists(dev0)
-                ? Directory.GetFileSystemEntries(dev0).Length : -1;
+            var dev0SharedAfterCreate = MwJunctionTarget(dev0Shared);
+            var dev0AssetsAfterCreate = MwJunctionTarget(dev0AssetsCache);
             var workerInfo = workerLocal.Length > 0 ? vm.ProbeSessionSlotInfo(probeWs, workerLocal) : "<no-session>";
             var workerBadge = workerLocal.Length > 0 ? vm.ProbeSlotBadgeOf(workerLocal) : "";
             var workerTabStatus = workerLocal.Length > 0 ? vm.ProbeTabStatusOf(workerLocal) : "";
@@ -517,7 +606,10 @@ public partial class MainWindow
                 create.IsError == false && create.Structured["ok"]?.GetValue<bool>() == true &&
                 workerName == "dev0" && workerLocal.Length > 0 && workerSessionId.Length > 0 &&
                 createDirRel == ".wci/worktrees/dev0" &&
-                Directory.Exists(dev0) && dev0EntriesImmediately == 0 &&
+                Directory.Exists(dev0) &&
+                MwSamePath(dev0SharedAfterCreate, sharedMaster) &&
+                MwSamePath(dev0AssetsAfterCreate, assetsCacheMaster) &&
+                File.Exists(Path.Combine(dev0SharedAfterCreate, "from-worker.txt")) &&
                 workerInfo.Contains("role=worker") && workerInfo.Contains("slot=dev0") &&
                 workerInfo.Contains($"exec={dev0}") && workerInfo.Contains($"sessionCwd={dev0}") &&
                 dev0Slot is { Role: "worker" } && dev0Slot.SessionLocalId == workerLocal &&
@@ -529,10 +621,10 @@ public partial class MainWindow
                 dev0ListEntry is not null && (string?)dev0ListEntry["state"] == "listening" &&
                 workerList1.Structured["count"]?.GetValue<int>() == 1,
                 $"createOk={create.Structured["ok"]} worker='{workerName}' local='{workerLocal}' id='{workerSessionId}' " +
-                $"dir='{createDirRel}' entries={dev0EntriesImmediately} info='{workerInfo}' " +
-                $"slot=(state={dev0Slot?.State},first={dev0Slot?.FirstPromptInjected}) active='{activeAfterCreate}' " +
-                $"badge='{workerBadge}' tab='{workerTabStatus}' slots=[{string.Join(',', slotNames1)}] " +
-                $"count={workerList1.Structured["count"]}");
+                $"dir='{createDirRel}' sharedTarget='{dev0SharedAfterCreate}' assetsTarget='{dev0AssetsAfterCreate}' " +
+                $"info='{workerInfo}' slot=(state={dev0Slot?.State},first={dev0Slot?.FirstPromptInjected}) " +
+                $"active='{activeAfterCreate}' badge='{workerBadge}' tab='{workerTabStatus}' " +
+                $"slots=[{string.Join(',', slotNames1)}] count={workerList1.Structured["count"]}");
             Save();
             CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-slots.master-worker.json");
             await EvidenceAsync("slots");
@@ -551,7 +643,8 @@ public partial class MainWindow
             var autoDev1Badge = autoDev1Local.Length > 0 ? vm.ProbeSlotBadgeOf(autoDev1Local) : "";
             var autoDev1Slot = MasterWorkerStore.FindSlotByName(probeWs, "dev1");
             var dev1ExistedAuto = Directory.Exists(dev1);
-            var dev1EntriesAuto = dev1ExistedAuto ? Directory.GetFileSystemEntries(dev1).Length : -1;
+            var dev1SharedTargetAuto = MwJunctionTarget(Path.Combine(dev1, "shared"));
+            var dev1AssetsTargetAuto = MwJunctionTarget(Path.Combine(dev1, "assets", "cache"));
             var autoDev1Closed = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(autoDev1Local));
             var autoDev1Removed = await MwWaitAsync(() => vm.ProbeRowCount(autoDev1Local) < 0 &&
                 vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == autoDev1Local) == false, 15000);
@@ -567,17 +660,22 @@ public partial class MainWindow
                 autoDev1Info.Contains($"exec={dev1}") && autoDev1Info.Contains($"sessionCwd={dev1}") &&
                 autoDev1Badge == "dev1" &&
                 autoDev1Slot is { Role: "worker" } && autoDev1Slot.SessionLocalId == autoDev1Local &&
-                dev1ExistedAuto && dev1EntriesAuto == 0 &&
+                dev1ExistedAuto &&
+                MwSamePath(dev1SharedTargetAuto, sharedMaster) &&
+                MwSamePath(dev1AssetsTargetAuto, assetsCacheMaster) &&
                 autoDev1Closed && autoDev1Removed &&
                 purgeAutoDev1.Structured["ok"]?.GetValue<bool>() == true &&
                 purgeAutoDev1.Structured["directoryRemoved"]?.GetValue<bool>() == true &&
                 !Directory.Exists(dev1) &&
+                File.Exists(Path.Combine(sharedMaster, "shared.txt")) &&
                 MasterWorkerStore.FindSlotByName(probeWs, "dev1") is null &&
                 vm.ProbeActiveLocalId == masterLocal,
                 $"local='{autoDev1Local}' badge='{autoDev1Badge}' info='{autoDev1Info}' " +
-                $"slot=(role={autoDev1Slot?.Role},local={autoDev1Slot?.SessionLocalId}) entries={dev1EntriesAuto} " +
+                $"slot=(role={autoDev1Slot?.Role},local={autoDev1Slot?.SessionLocalId}) " +
+                $"sharedTarget='{dev1SharedTargetAuto}' assetsTarget='{dev1AssetsTargetAuto}' " +
                 $"closed={autoDev1Closed}/{autoDev1Removed} purge='{Shorten(purgeAutoDev1.Structured.ToJsonString(), 100)}' " +
-                $"dirGone={!Directory.Exists(dev1)} active='{vm.ProbeActiveLocalId}'");
+                $"dirGone={!Directory.Exists(dev1)} masterShared={File.Exists(Path.Combine(sharedMaster, "shared.txt"))} " +
+                $"active='{vm.ProbeActiveLocalId}'");
             Save();
 
             // ── MW5：数量变化后 Master 重注入、数量不变不重复注入 ──
@@ -1044,7 +1142,8 @@ public partial class MainWindow
             // ── MW10：dev1 创建使数量 1→2 重注入；purge 删除空目录后 2→1 再重注入 ──
             var create1 = await MwToolAsync(vm, probeWs, "worker_create", new JsonObject { ["title"] = "探针 dev1" });
             var create1DirRel = (string?)create1.Structured["directory"] ?? "";
-            var dev1Entries = Directory.Exists(dev1) ? Directory.GetFileSystemEntries(dev1).Length : -1;
+            var dev1SharedTarget10 = MwJunctionTarget(Path.Combine(dev1, "shared"));
+            var dev1AssetsTarget10 = MwJunctionTarget(Path.Combine(dev1, "assets", "cache"));
             var raw4 = "主从探针：dev1 已创建 [mock-stop:end_turn]";
             var expected4 = "你作为Master管理.wci/worktrees下共2个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw4;
             await vm.ProbeSendAsync(raw4);
@@ -1062,16 +1161,21 @@ public partial class MainWindow
             var namesAfterDelete1 = (await MwToolAsync(vm, probeWs, "worker_list", new JsonObject())).Structured["workers"] as JsonArray;
             Check("MW10/count-dynamic-purge",
                 create1.Structured["worker"]?.GetValue<string>() == "dev1" &&
-                create1DirRel == ".wci/worktrees/dev1" && dev1Entries == 0 &&
+                create1DirRel == ".wci/worktrees/dev1" &&
+                MwSamePath(dev1SharedTarget10, sharedMaster) &&
+                MwSamePath(dev1AssetsTarget10, assetsCacheMaster) &&
                 masterLast4 == expected4 && count4 == 2 &&
                 deleteDev1.Structured["ok"]?.GetValue<bool>() == true &&
                 deleteDev1.Structured["directoryRemoved"]?.GetValue<bool>() == true &&
                 !Directory.Exists(dev1) &&
+                File.Exists(Path.Combine(sharedMaster, "shared.txt")) &&
                 masterLast5 == expected5 && count5 == 1 &&
                 (namesAfterDelete1?.Any(n => (string?)n?["name"] == "dev1") == false),
-                $"create1='{Shorten(create1.Structured.ToJsonString(), 100)}' entries={dev1Entries} " +
+                $"create1='{Shorten(create1.Structured.ToJsonString(), 100)}' " +
+                $"sharedTarget='{dev1SharedTarget10}' assetsTarget='{dev1AssetsTarget10}' " +
                 $"last4='{Shorten(masterLast4, 80)}' count4={count4} delete1='{Shorten(deleteDev1.Structured.ToJsonString(), 100)}' " +
-                $"last5='{Shorten(masterLast5, 80)}' count5={count5} dev1Gone={!Directory.Exists(dev1)}");
+                $"last5='{Shorten(masterLast5, 80)}' count5={count5} dev1Gone={!Directory.Exists(dev1)} " +
+                $"masterShared={File.Exists(Path.Combine(sharedMaster, "shared.txt"))}");
             Save();
 
             // ── MW11：Worker 会话可被发现（槽位目录），关闭标签后从历史重新打开回绑 dev0 ──
@@ -1467,6 +1571,167 @@ public partial class MainWindow
                 $"linkIntact={linkIntact} cleaned={linkRemoved}");
             Save();
 
+            // ── MW14a：非法 / 越界 worktree-links.json 均被拒绝且不泄漏槽位 / 会话 ──
+            var dev1SharedBeforeBad = MwJunctionTarget(Path.Combine(dev1, "shared"));
+            var badConfigs = new (string Name, string Json)[]
+            {
+                ("malformed", "{not-json"),
+                ("missing-directories", "{}"),
+                ("absolute", "{\"directories\":[\"/abs/path\"]}"),
+                ("drive", "{\"directories\":[\"C:\\\\outside\"]}"),
+                ("escape", "{\"directories\":[\"../outside\"]}"),
+                ("empty-item", "{\"directories\":[\"\"]}"),
+                ("duplicate", "{\"directories\":[\"shared\",\"SHARED\"]}"),
+                ("internal", "{\"directories\":[\".git/objects\"]}"),
+                ("nested", "{\"directories\":[\"assets\",\"assets/cache\"]}"),
+            };
+            var badAllRejected = true;
+            var badDetails = new List<string>();
+            foreach (var (badName, badJson) in badConfigs)
+            {
+                File.WriteAllText(linksConfigPath, badJson, new UTF8Encoding(false));
+                var cfgBeforeBad = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+                var sessionsBeforeBad = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+                var badCreate = await MwToolAsync(vm, probeWs, "worker_create",
+                    new JsonObject { ["title"] = "非法配置 " + badName });
+                var badError = (string?)badCreate.Structured["error"] ?? "";
+                var badOk = badCreate.Structured["ok"]?.GetValue<bool>() == false &&
+                            badError == WorktreeLinksResult.NotConfiguredError;
+                var cfgAfterBad = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+                var sessionsAfterBad = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+                var slotLeak = !cfgAfterBad.SequenceEqual(cfgBeforeBad);
+                if (!badOk || slotLeak || sessionsAfterBad != sessionsBeforeBad) badAllRejected = false;
+                badDetails.Add($"{badName}:ok={badOk},err={badError},leak={slotLeak},sessions={sessionsAfterBad}");
+            }
+            var dev1SharedAfterBad = MwJunctionTarget(Path.Combine(dev1, "shared"));
+            var dev1SharedIntactBad = MwSamePath(dev1SharedBeforeBad, dev1SharedAfterBad);
+            Check("MW14a/invalid-config-rejected",
+                badAllRejected && dev1SharedIntactBad,
+                $"results=[{string.Join(" | ", badDetails)}] sharedIntact={dev1SharedIntactBad}");
+            Save();
+
+            // ── MW14b：修改配置后再次 worker_create 刷新链接：错误目标 junction 更新、过期链接移除、新增链接创建 ──
+            var wrongTarget = Path.Combine(Path.GetTempPath(), "coax-mw-wrong-" + tag);
+            Directory.CreateDirectory(wrongTarget);
+            File.WriteAllText(Path.Combine(wrongTarget, "wrong.txt"), "wrong");
+            var dev1SharedLink = Path.Combine(dev1, "shared");
+            if (Directory.Exists(dev1SharedLink)) Directory.Delete(dev1SharedLink, false);
+            var wrongJunction = await MwCreateJunctionAsync(dev1SharedLink, wrongTarget);
+            var toolsCacheMaster = Path.Combine(probeWs, "tools", "cache");
+            File.WriteAllText(linksConfigPath,
+                "{\"directories\":[\"shared\",\"tools\\\\cache\"]}", new UTF8Encoding(false));
+            var refreshCreate = await MwToolAsync(vm, probeWs, "worker_create",
+                new JsonObject { ["title"] = "刷新链接 dev1" });
+            var refreshWorker = (string?)refreshCreate.Structured["worker"] ?? "";
+            var refreshLocal = (string?)refreshCreate.Structured["sessionLocalId"] ?? "";
+            var dev1SharedRefreshed = MwJunctionTarget(dev1SharedLink);
+            var dev1ToolsCache = Path.Combine(dev1, "tools", "cache");
+            var dev1ToolsTarget = MwJunctionTarget(dev1ToolsCache);
+            var dev1AssetsGone = !Directory.Exists(Path.Combine(dev1, "assets"));
+            var dev1ReadShared = File.Exists(Path.Combine(dev1SharedLink, "shared.txt"))
+                ? File.ReadAllText(Path.Combine(dev1SharedLink, "shared.txt")) : "";
+            var dev1WriteSharedToMaster = false;
+            try
+            {
+                File.WriteAllText(Path.Combine(dev1SharedLink, "from-dev1.txt"), "dev1-through-link");
+                dev1WriteSharedToMaster = File.Exists(Path.Combine(sharedMaster, "from-dev1.txt")) &&
+                                          File.ReadAllText(Path.Combine(sharedMaster, "from-dev1.txt")) ==
+                                          "dev1-through-link";
+            }
+            catch (Exception)
+            {
+                // 读写失败由断言记录。
+            }
+            var wrongTargetIntact = File.Exists(Path.Combine(wrongTarget, "wrong.txt")) &&
+                                    !File.Exists(Path.Combine(wrongTarget, "shared.txt"));
+            Check("MW14b/config-change-refresh",
+                wrongJunction.Ok && refreshCreate.Structured["ok"]?.GetValue<bool>() == true &&
+                refreshWorker == "dev1" && refreshLocal.Length > 0 &&
+                MwSamePath(dev1SharedRefreshed, sharedMaster) &&
+                Directory.Exists(toolsCacheMaster) &&
+                MwSamePath(dev1ToolsTarget, toolsCacheMaster) &&
+                dev1AssetsGone && dev1ReadShared == "from-master" && dev1WriteSharedToMaster &&
+                wrongTargetIntact,
+                $"wrongJunction={wrongJunction.Ok} create='{Shorten(refreshCreate.Structured.ToJsonString(), 120)}' " +
+                $"worker='{refreshWorker}' local='{refreshLocal}' sharedTarget='{dev1SharedRefreshed}' " +
+                $"toolsTarget='{dev1ToolsTarget}' assetsGone={dev1AssetsGone} read='{dev1ReadShared}' " +
+                $"write={dev1WriteSharedToMaster} wrongIntact={wrongTargetIntact}");
+            Save();
+            try { if (Directory.Exists(wrongTarget)) Directory.Delete(wrongTarget, true); } catch (Exception) { /* 临时目录 */ }
+
+            // ── MW14c：worktree 目标已有普通目录 → 拒绝覆盖、保留用户数据且不泄漏槽位 ──
+            var conflictMaster = Path.Combine(probeWs, "conflict");
+            Directory.CreateDirectory(conflictMaster);
+            var conflictWorktreeDir = Path.Combine(worktrees, "dev2", "conflict");
+            Directory.CreateDirectory(conflictWorktreeDir);
+            File.WriteAllText(Path.Combine(conflictWorktreeDir, "user.txt"), "keep-me");
+            File.WriteAllText(linksConfigPath,
+                "{\"directories\":[\"shared\",\"conflict\"]}", new UTF8Encoding(false));
+            var slotsBeforeConflict = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var sessionsBeforeConflict = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var conflictCreate = await MwToolAsync(vm, probeWs, "worker_create",
+                new JsonObject { ["title"] = "冲突目录" });
+            var conflictError = (string?)conflictCreate.Structured["error"] ?? "";
+            var slotsAfterConflict = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var sessionsAfterConflict = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var conflictUserKept = File.Exists(Path.Combine(conflictWorktreeDir, "user.txt")) &&
+                                   File.ReadAllText(Path.Combine(conflictWorktreeDir, "user.txt")) == "keep-me";
+            var dev2SharedPath = Path.Combine(worktrees, "dev2", "shared");
+            var conflictNoHalfLink = !Directory.Exists(dev2SharedPath) && MwJunctionTarget(dev2SharedPath).Length == 0;
+            Check("MW14c/conflict-no-overwrite",
+                conflictCreate.Structured["ok"]?.GetValue<bool>() == false &&
+                conflictError == WorktreeLinksResult.ConflictError &&
+                slotsAfterConflict.SequenceEqual(slotsBeforeConflict) &&
+                !slotsAfterConflict.Contains("dev2") &&
+                sessionsAfterConflict == sessionsBeforeConflict &&
+                conflictUserKept && conflictNoHalfLink,
+                $"create='{Shorten(conflictCreate.Structured.ToJsonString(), 150)}' " +
+                $"slots=[{string.Join(',', slotsAfterConflict)}] sessions={sessionsAfterConflict} " +
+                $"userKept={conflictUserKept} noHalfLink={conflictNoHalfLink}");
+            Save();
+            var delRefresh = await MwToolAsync(vm, probeWs, "worker_delete",
+                new JsonObject { ["worker"] = refreshWorker });
+
+            // ── MW14d：缺配置时已有 Master / Worker 会话不受影响，新 Worker 仍被拒绝且不泄漏槽位 ──
+            File.Delete(linksConfigPath);
+            // 先等前序 Worker 完成通知投递完、Master 空闲，避免测试消息因 Master 正忙而排队。
+            await MwWaitAsync(() =>
+            {
+                var master = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == masterLocal);
+                return master is { Busy: false } && master.Queue.Count == 0 &&
+                       MasterWorkerCoordinator.For(probeWs).PeekPending().Count == 0;
+            }, 15000);
+            await Task.Delay(300);
+            var masterExistingSend = await vm.ProbeSendAsync("主从探针：缺配置时已有 Master 可用 [mock-stop:end_turn]");
+            var existingWorkerSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：缺配置时已有 Worker 可用 [mock-stop:end_turn]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var slotsBeforeNoCfg = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var sessionsBeforeNoCfg = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var noCfgCreate = await MwToolAsync(vm, probeWs, "worker_create",
+                new JsonObject { ["title"] = "缺配置新 Worker" });
+            var noCfgError = (string?)noCfgCreate.Structured["error"] ?? "";
+            var slotsAfterNoCfg = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var sessionsAfterNoCfg = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            Check("MW14d/existing-sessions-unaffected",
+                delRefresh.Structured["ok"]?.GetValue<bool>() == true &&
+                masterExistingSend == SendDispatchResult.Sent &&
+                existingWorkerSend.Structured["ok"]?.GetValue<bool>() == true &&
+                noCfgCreate.Structured["ok"]?.GetValue<bool>() == false &&
+                noCfgError == WorktreeLinksResult.NotConfiguredError &&
+                slotsAfterNoCfg.SequenceEqual(slotsBeforeNoCfg) &&
+                sessionsAfterNoCfg == sessionsBeforeNoCfg,
+                $"delRefresh='{Shorten(delRefresh.Structured.ToJsonString(), 80)}' masterSend={masterExistingSend} " +
+                $"workerSend='{Shorten(existingWorkerSend.Structured.ToJsonString(), 100)}' " +
+                $"noCfg='{Shorten(noCfgCreate.Structured.ToJsonString(), 120)}' " +
+                $"slots=[{string.Join(',', slotsAfterNoCfg)}] sessions={sessionsAfterNoCfg}");
+            Save();
+            File.WriteAllText(linksConfigPath, "{\"directories\":[\"shared\"]}", new UTF8Encoding(false));
+
             // ── MW13：退出主从模式后新会话回到普通工作区根目录 ──
             await Dispatcher.UIThread.InvokeAsync(() =>
                 vm.ToggleMasterWorkerCommand.Execute(FindRow(vm)));
@@ -1563,17 +1828,20 @@ public partial class MainWindow
             try { _vm?.RefreshWorkspacesCommand.Execute(null); } catch (Exception) { /* 退出前刷新 */ }
             try { await vm.ProbeReleaseWorkspaceAsync(probeWs); } catch (Exception) { /* 已停止 */ }
             string deleted;
+            // 目录联接先单独删链接本身（.NET 递归删除遇到 junction 会拒绝），再由有界重试删整棵工作区。
+            MwRemoveJunctionsUnder(probeWs);
             // 子进程（MockAgent / AcpHost）退出与新工作区运行时释放有短暂句柄延迟：有界重试删除。
             for (var attempt = 0; attempt < 24 && Directory.Exists(probeWs); attempt++)
             {
                 try { Directory.Delete(probeWs, true); }
-                catch (Exception) { await Task.Delay(250); }
+                catch (Exception) { MwRemoveJunctionsUnder(probeWs); await Task.Delay(250); }
             }
             if (!Directory.Exists(probeWs)) deleted = "deleted";
             else
             {
                 try
                 {
+                    MwRemoveJunctionsUnder(probeWs);
                     Directory.Delete(probeWs, true);
                     deleted = Directory.Exists(probeWs) ? "failed" : "deleted";
                 }
@@ -1648,9 +1916,77 @@ public partial class MainWindow
         return (result.ExitCode == 0 && Directory.Exists(linkPath), detail);
     }
 
+    private static string MwJunctionTarget(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path)) return "";
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0) return "";
+            var raw = new DirectoryInfo(path).LinkTarget;
+            if (string.IsNullOrEmpty(raw)) return "";
+            var resolved = Path.IsPathRooted(raw) ? raw : Path.Combine(Path.GetDirectoryName(path) ?? "", raw);
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+    }
+
+    private static bool MwSamePath(string? left, string? right)
+    {
+        if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
+        try
+        {
+            var a = Path.TrimEndingDirectorySeparator(Path.GetFullPath(left));
+            var b = Path.TrimEndingDirectorySeparator(Path.GetFullPath(right));
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>探针清理：先删目录联接本身，避免递归删除遇到 junction 失败或误删目标内容。</summary>
+    private static void MwRemoveJunctionsUnder(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        var stack = new Stack<string>();
+        stack.Push(dir);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            IEnumerable<string> entries;
+            try { entries = Directory.EnumerateFileSystemEntries(current); }
+            catch (Exception) { continue; }
+            foreach (var entry in entries)
+            {
+                FileAttributes attrs;
+                try { attrs = File.GetAttributes(entry); }
+                catch (Exception) { continue; }
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    try
+                    {
+                        if ((attrs & FileAttributes.Directory) != 0) Directory.Delete(entry, false);
+                        else File.Delete(entry);
+                    }
+                    catch (Exception)
+                    {
+                        // 清理尽力而为。
+                    }
+                    continue;
+                }
+                if ((attrs & FileAttributes.Directory) != 0) stack.Push(entry);
+            }
+        }
+    }
+
     private static void MwForceDeleteTree(string dir)
     {
         if (!Directory.Exists(dir)) return;
+        MwRemoveJunctionsUnder(dir);
         try
         {
             Directory.Delete(dir, true);

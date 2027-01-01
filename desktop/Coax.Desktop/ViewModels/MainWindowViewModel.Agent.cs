@@ -730,13 +730,14 @@ public partial class MainWindowViewModel
     /// </summary>
     private async Task<SessionRuntime?> CreateSessionRuntimeAsync(string? loadSessionId, string? title = null,
         string? autoRunPrompt = null, SessionRuntime? replacing = null, WorkspaceState? workspace = null,
-        AgentPreset? agentPreset = null, MasterWorkerSlot? explicitSlot = null, bool activate = true)
+        AgentPreset? agentPreset = null, MasterWorkerSlot? explicitSlot = null, bool activate = true,
+        bool workerLinksPrepared = false)
     {
         // Registering a session mutates bound UI state; marshal background callers to the UI thread first.
         if (!_ui.CheckAccess())
         {
             return await _ui.InvokeAsync(() => CreateSessionRuntimeAsync(loadSessionId, title, autoRunPrompt,
-                replacing, workspace, agentPreset, explicitSlot, activate)).ConfigureAwait(false);
+                replacing, workspace, agentPreset, explicitSlot, activate, workerLinksPrepared)).ConfigureAwait(false);
         }
         var targetWorkspace = workspace ?? _state;
         var root = MasterWorkerStore.NormalizeRoot(targetWorkspace.Cwd);
@@ -746,10 +747,20 @@ public partial class MainWindowViewModel
         {
             slot = ResolveMasterWorkerSlotForSession(targetWorkspace, loadSessionId, replacing, out reservedByUs);
         }
-        else if (!string.IsNullOrEmpty(slot.Name))
+
+        // 每次新建 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建。
+        var isNewWorkerSession = slot is { Role: "worker" } && slot.Name.Length > 0 &&
+                                 string.IsNullOrEmpty(loadSessionId) && replacing is null;
+        if (isNewWorkerSession && !workerLinksPrepared)
         {
-            // 显式槽位（MCP worker_create）：创建前先固定 master-worker 里的起始态。
-            MasterWorkerStore.EnsureSlotDirectory(root, slot);
+            var links = WorktreeLinks.EnsureWorkerSlot(root, slot!);
+            if (!links.Ok)
+            {
+                if (reservedByUs) MasterWorkerStore.ReleaseUnboundSlot(root, slot!.Name);
+                AddLog($"[masterworker] 新建 Worker 会话失败：{links.Message}", "masterworker");
+                ShowToast(links.Message);
+                return null;
+            }
         }
 
         string? boundDirectory = null;

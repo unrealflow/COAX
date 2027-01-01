@@ -261,12 +261,20 @@ public partial class MainWindowViewModel
         var slot = MasterWorkerStore.ReserveWorkerSlot(root);
         if (slot is null)
             return MasterWorkerError("MASTER_WORKER_DISABLED", "该工作区未启用主从工作区模式");
+        // 新建 Worker 前按 .wci/worktree-links.json 检查并刷新槽位目录链接；失败释放槽位，不留半创建状态。
+        var links = WorktreeLinks.EnsureWorkerSlot(root, slot);
+        if (!links.Ok)
+        {
+            MasterWorkerStore.ReleaseUnboundSlot(root, slot.Name);
+            AddLog($"[masterworker] worker_create 失败：{links.Message}", "masterworker");
+            return MasterWorkerError(links.ErrorCode, links.Message);
+        }
         // 原话：目录不存在则只创建空目录（不自动 git worktree add / 不检出文件）。
         MasterWorkerStore.EnsureSlotDirectory(root, slot);
         var title = Json.StrOf(args, "title");
         if (string.IsNullOrWhiteSpace(title)) title = $"Worker {slot.Name}";
-        var runtime = await CreateSessionRuntimeAsync(null, title, null, null, state, null, slot, activate: false)
-            .ConfigureAwait(true);
+        var runtime = await CreateSessionRuntimeAsync(null, title, null, null, state, null, slot,
+            activate: false, workerLinksPrepared: true).ConfigureAwait(true);
         if (runtime is null)
         {
             MasterWorkerStore.ReleaseUnboundSlot(root, slot.Name);
@@ -471,8 +479,25 @@ public partial class MainWindowViewModel
         if (slot is null) return MasterWorkerError("WORKER_NOT_FOUND", "没有这个 Worker：" + workerRef);
         if (!MasterWorkerStore.TryResolveSafeWorkerDirectory(root, slot, out var dir, out var pathError))
             return MasterWorkerError("UNSAFE_WORKER_DIRECTORY", pathError);
-        if (purge && WorkspaceStore.DirectoryExists(dir) && !MasterWorkerStore.DirectoryIsEmpty(dir))
-            return MasterWorkerError("PURGE_NOT_EMPTY", "目录非空，拒绝 purge：" + slot.Directory);
+        if (purge && WorkspaceStore.DirectoryExists(dir))
+        {
+            if (WorkspaceStore.IsRemote)
+            {
+                if (!MasterWorkerStore.DirectoryIsEmpty(dir))
+                    return MasterWorkerError("PURGE_NOT_EMPTY", "目录非空，拒绝 purge：" + slot.Directory);
+            }
+            else
+            {
+                // 只清理受管理的 worktree 目录联接（删链接本身）与空目录；含用户数据 / 非托管链接时拒绝。
+                var purgePrep = WorktreeLinks.ClearManagedLinksForPurge(root, dir);
+                if (!purgePrep.Ok)
+                {
+                    return purgePrep.NotEmpty
+                        ? MasterWorkerError("PURGE_NOT_EMPTY", "目录非空，拒绝 purge：" + slot.Directory)
+                        : MasterWorkerError(WorktreeLinksResult.FailedError, purgePrep.Message);
+                }
+            }
+        }
         var runtime = FindSlotRuntime(state, slot);
         var deleteKey = WorkerKey(root, slot.Name);
         _deletingWorkers.Add(deleteKey);
