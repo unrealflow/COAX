@@ -1652,6 +1652,377 @@ public partial class MainWindow
                 $"agentEqRow={draftNoticeAgent == draftNoticeRow} row='{Shorten(draftNoticeRow, 90)}' agent='{Shorten(draftNoticeAgent, 90)}'");
             Save();
 
+            // ── MW12j：排队消息取得回合槽即出队并刷新排队条；编辑 / 取消 / 忙碌拒绝保留 / 多条顺序 ──
+            var queueWorkerLocal = MasterWorkerStore.FindSlotByName(probeWs, "dev0")?.SessionLocalId ?? workerLocal;
+            var queueNoticeSeqBase = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+            var queueAckPath = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            // 先让 Master 保持忙碌，阻塞 Worker 完成通知投递，避免通知回合的 mock 交互把活动视图切回 Master。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(restartMasterLocal));
+            var queueMasterBlocker = "排队探针：Master 占用-" + tag + " [mock-delay:14000] [mock-stop:end_turn]";
+            var queueMasterBlockerTask = vm.ProbeSendAsync(queueMasterBlocker);
+            var queueMasterBusy = await MwWaitAsync(() =>
+                vm.ProbeActiveLocalId == restartMasterLocal &&
+                vm.ProbeSessionStatusOf(probeWs, restartMasterLocal).Contains("|True|", StringComparison.Ordinal) &&
+                vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                    .Any(r => r.Kind == "user" && r.Text == queueMasterBlocker), 5000);
+            var queueReady = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var activated = queueWorkerLocal.Length > 0 && vm.ProbeActivate(queueWorkerLocal);
+                vm.InputText = "";
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return new
+                {
+                    Activated = activated,
+                    Active = vm.ProbeActiveLocalId,
+                    Idle = rt is { Busy: false },
+                    QueueCount = rt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                };
+            });
+            var queueSlowText = "排队探针：占用回合-" + tag + " [mock-delay:3500] [mock-stop:end_turn]";
+            var queueSlowTask = vm.ProbeSendAsync(queueSlowText);
+            var queueSlowBusy = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return rt is { Busy: true } && vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Any(r => r.Kind == "user" && r.Text == queueSlowText);
+            }, 10000);
+            var queue1Raw = "排队探针：第一条-" + tag + " [mock-delay:2200] [mock-stop:end_turn]";
+            var queue1Edited = "排队探针：第一条已编辑-" + tag + " [mock-delay:2200] [mock-stop:end_turn]";
+            var queue2Text = "排队探针：第二条-" + tag + " [mock-delay:2200] [mock-stop:end_turn]";
+            var queue3Text = "排队探针：第三条已取消-" + tag + " [mock-stop:end_turn]";
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = queue1Raw;
+                vm.SendCommand.Execute(null);
+                vm.InputText = queue2Text;
+                vm.SendCommand.Execute(null);
+            });
+            var queueTwoReady = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return rt is not null && rt.Queue.Count == 2 && vm.QueuedMessages.Count == 2 && vm.QueuedVisible;
+            }, 5000);
+            var queueTwo = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return new
+                {
+                    QueueCount = rt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    CountText = vm.QueuedCountText,
+                    Order = string.Join("|", rt?.Queue.Select(m => m.Text) ?? []),
+                    SameCollection = rt is not null && ReferenceEquals(vm.QueuedMessages, rt.Queue),
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = queue3Text;
+                vm.SendCommand.Execute(null);
+            });
+            var queueThreeReady = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return rt is not null && rt.Queue.Count == 3 &&
+                       vm.QueuedCountText.Contains("· 3", StringComparison.Ordinal);
+            }, 5000);
+            var queueEditCancel = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                if (rt is null || rt.Queue.Count < 3) return "<missing>";
+                var first = rt.Queue[0];
+                first.ToggleEditCommand.Execute(null);
+                var editing = first.Editing && first.ToggleText == "Done";
+                first.Text = queue1Edited;
+                first.ToggleEditCommand.Execute(null);
+                var edited = !first.Editing && first.ToggleText == "Edit" && first.Text == queue1Edited;
+                var third = rt.Queue[2];
+                third.RemoveCommand.Execute(null);
+                return $"editing={editing} edited={edited} count={rt.Queue.Count} visible={vm.QueuedVisible} " +
+                       $"text='{vm.QueuedCountText}' order='{string.Join("|", rt.Queue.Select(m => m.Text))}'";
+            });
+            var queueEditCancelExpected =
+                $"editing=True edited=True count=2 visible=True " +
+                $"text='Queued (sent one by one after this turn) · 2' order='{queue1Edited}|{queue2Text}'";
+            // 忙碌竞态 / 失败被拒：同一队列发送入口不得误删仍在队首的消息；慢回合结束后必须成功重试。
+            var queueRetainRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+            var queueRetainHead = queueRetainRt is { Queue.Count: > 0 } ? queueRetainRt.Queue[0] : null;
+            var queueRetainSent = queueRetainRt is not null && queueRetainHead is not null
+                ? await vm.SendQueuedAsync(queueRetainRt, queueRetainHead)
+                : true;
+            var queueRetain = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return new
+                {
+                    Sent = queueRetainSent,
+                    Count = rt?.Queue.Count ?? -1,
+                    HeadSame = rt is { Queue.Count: > 0 } && ReferenceEquals(rt.Queue[0], queueRetainHead),
+                    Visible = vm.QueuedVisible,
+                    Text = vm.QueuedCountText,
+                    Head = rt is { Queue.Count: > 0 } ? rt.Queue[0].Text : "",
+                };
+            });
+            var queueSlowSent = await queueSlowTask;
+            var queue1Running = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return rt is { Busy: true } && users.Contains(queue1Edited);
+            }, 10000);
+            var queue1During = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return new
+                {
+                    Busy = rt?.Busy == true,
+                    QueueCount = rt?.Queue.Count ?? -1,
+                    Head = rt is { Queue.Count: > 0 } ? rt.Queue[0].Text : "",
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    CountText = vm.QueuedCountText,
+                    Q1Rows = users.Count(u => u == queue1Edited),
+                    Q2Rows = users.Count(u => u == queue2Text),
+                };
+            });
+            var queue2Running = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return rt is { Busy: true } && users.Contains(queue2Text);
+            }, 10000);
+            var queue2During = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return new
+                {
+                    Busy = rt?.Busy == true,
+                    QueueCount = rt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    CountText = vm.QueuedCountText,
+                    Q1Rows = users.Count(u => u == queue1Edited),
+                    Q2Rows = users.Count(u => u == queue2Text),
+                };
+            });
+            var queueDrained = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return rt is { Busy: false } && rt.Queue.Count == 0 &&
+                       vm.QueuedMessages.Count == 0 && !vm.QueuedVisible &&
+                       users.Count(u => u == queueSlowText) == 1 &&
+                       users.Count(u => u == queue1Edited) == 1 &&
+                       users.Count(u => u == queue2Text) == 1;
+            }, 15000);
+            var queueFinal = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var rows = vm.ProbeRowsOf(probeWs, queueWorkerLocal);
+                var users = rows.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    Busy = rt?.Busy == true,
+                    QueueCount = rt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    SlowRows = users.Count(u => u == queueSlowText),
+                    Q1Rows = users.Count(u => u == queue1Edited),
+                    Q2Rows = users.Count(u => u == queue2Text),
+                    Q3Rows = users.Count(u => u == queue3Text),
+                    Q1BeforeQ2 = users.IndexOf(queue1Edited) >= 0 &&
+                                 users.IndexOf(queue1Edited) < users.IndexOf(queue2Text),
+                    LastUser = users.LastOrDefault() ?? "",
+                    AgentText = vm.ProbeSessionAgentText(probeWs, queueWorkerLocal),
+                };
+            });
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(restartMasterLocal));
+            var queueBlockerSent = await queueMasterBlockerTask;
+            var queueAfterBlockSeq = queueNoticeSeqBase + 3;
+            var queueAfterBlockAck = await MwWaitAsync(() =>
+            {
+                var masterRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                var latest = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+                var ack = File.Exists(queueAckPath) ? File.ReadAllText(queueAckPath).Trim() : "";
+                return latest == queueAfterBlockSeq && ack == queueAfterBlockSeq.ToString() &&
+                       masterRt is { Busy: false } && masterRt.Queue.Count == 0 &&
+                       MasterWorkerCoordinator.For(probeWs).PeekPending().Count == 0;
+            }, 45000);
+            Check("MW12j/queue-clears-when-started",
+                queueMasterBusy && queueWorkerLocal.Length > 0 && queueReady.Activated &&
+                queueReady.Active == queueWorkerLocal &&
+                queueReady.Idle && queueReady.QueueCount == 0 && queueReady.ComposerCount == 0 && !queueReady.Visible &&
+                queueSlowBusy &&
+                queueTwoReady && queueTwo.QueueCount == 2 && queueTwo.ComposerCount == 2 && queueTwo.Visible &&
+                queueTwo.CountText == "Queued (sent one by one after this turn) · 2" &&
+                queueTwo.Order == queue1Raw + "|" + queue2Text && queueTwo.SameCollection &&
+                queueThreeReady && queueEditCancel == queueEditCancelExpected &&
+                queueRetain.Sent == false && queueRetain.Count == 2 && queueRetain.HeadSame &&
+                queueRetain.Visible && queueRetain.Head == queue1Edited &&
+                queueRetain.Text == "Queued (sent one by one after this turn) · 2" &&
+                queueSlowSent == SendDispatchResult.Sent &&
+                queue1Running && queue1During.Busy && queue1During.QueueCount == 1 &&
+                queue1During.Head == queue2Text && queue1During.ComposerCount == 1 && queue1During.Visible &&
+                queue1During.CountText == "Queued (sent one by one after this turn) · 1" &&
+                queue1During.Q1Rows == 1 && queue1During.Q2Rows == 0 &&
+                queue2Running && queue2During.Busy && queue2During.QueueCount == 0 &&
+                queue2During.ComposerCount == 0 && !queue2During.Visible &&
+                queue2During.Q1Rows == 1 && queue2During.Q2Rows == 1 &&
+                queueDrained && queueFinal.Active == queueWorkerLocal && !queueFinal.Busy &&
+                queueFinal.QueueCount == 0 && queueFinal.ComposerCount == 0 && !queueFinal.Visible &&
+                queueFinal.SlowRows == 1 && queueFinal.Q1Rows == 1 && queueFinal.Q2Rows == 1 &&
+                queueFinal.Q3Rows == 0 && queueFinal.Q1BeforeQ2 &&
+                queueFinal.LastUser == queue2Text && queueFinal.AgentText == queue2Text &&
+                queueBlockerSent == SendDispatchResult.Sent && queueAfterBlockAck,
+                $"local='{queueWorkerLocal}' masterBusy={queueMasterBusy} ready=(activated={queueReady.Activated},active={queueReady.Active},idle={queueReady.Idle},q={queueReady.QueueCount},composer={queueReady.ComposerCount},visible={queueReady.Visible}) " +
+                $"slowBusy={queueSlowBusy} slowSent={queueSlowSent} " +
+                $"two=(ready={queueTwoReady},q={queueTwo.QueueCount},composer={queueTwo.ComposerCount},visible={queueTwo.Visible},text='{queueTwo.CountText}',orderEq={queueTwo.Order == queue1Raw + "|" + queue2Text},sameCol={queueTwo.SameCollection}) " +
+                $"threeReady={queueThreeReady} editCancel='{Shorten(queueEditCancel, 190)}' " +
+                $"retain=(sent={queueRetain.Sent},count={queueRetain.Count},headSame={queueRetain.HeadSame},visible={queueRetain.Visible},headEq={queueRetain.Head == queue1Edited},text='{queueRetain.Text}') " +
+                $"q1Run={queue1Running} q1=(busy={queue1During.Busy},q={queue1During.QueueCount},headEq2={queue1During.Head == queue2Text},composer={queue1During.ComposerCount},visible={queue1During.Visible},text='{queue1During.CountText}',q1Rows={queue1During.Q1Rows},q2Rows={queue1During.Q2Rows}) " +
+                $"q2Run={queue2Running} q2=(busy={queue2During.Busy},q={queue2During.QueueCount},composer={queue2During.ComposerCount},visible={queue2During.Visible},text='{queue2During.CountText}',q1Rows={queue2During.Q1Rows},q2Rows={queue2During.Q2Rows}) " +
+                $"drained={queueDrained} final=(active={queueFinal.Active},busy={queueFinal.Busy},q={queueFinal.QueueCount},composer={queueFinal.ComposerCount},visible={queueFinal.Visible},slow={queueFinal.SlowRows},q1={queueFinal.Q1Rows},q2={queueFinal.Q2Rows},q3={queueFinal.Q3Rows},order={queueFinal.Q1BeforeQ2},lastEq={queueFinal.LastUser == queue2Text},agentEq={queueFinal.AgentText == queue2Text}) " +
+                $"masterBlocker=(sent={queueBlockerSent},afterBlockAck={queueAfterBlockAck})");
+            Save();
+
+            // ── MW12k：非活动会话（Worker dev0）的排队消息在后台开始执行时出队；切回后排队条与 runtime.Queue 一致 ──
+            var bgSlowText = "排队探针：后台占用回合-" + tag + " [mock-delay:2800] [mock-stop:end_turn]";
+            var bgQueuedText = "排队探针：后台排入-" + tag + " [mock-delay:1600] [mock-stop:end_turn]";
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.ProbeActivate(queueWorkerLocal);
+                vm.InputText = "";
+            });
+            var bgStarted = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return vm.ProbeActiveLocalId == queueWorkerLocal && rt is { Busy: false } &&
+                       rt.Queue.Count == 0 && vm.QueuedMessages.Count == 0 && !vm.QueuedVisible;
+            }, 5000);
+            var bgSlowTask = vm.ProbeSendAsync(bgSlowText);
+            var bgSlowBusy = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return rt is { Busy: true } && vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Any(r => r.Kind == "user" && r.Text == bgSlowText);
+            }, 10000);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.InputText = bgQueuedText;
+                vm.SendCommand.Execute(null);
+            });
+            var bgQueued = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return rt is not null && rt.Queue.Count == 1 && vm.QueuedVisible &&
+                       vm.QueuedCountText.Contains("· 1", StringComparison.Ordinal);
+            }, 5000);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(restartMasterLocal));
+            var bgMasterView = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var masterRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                var workerRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    MasterQueue = masterRt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    SameCollection = masterRt is not null && ReferenceEquals(vm.QueuedMessages, masterRt.Queue),
+                    WorkerQueue = workerRt?.Queue.Count ?? -1,
+                };
+            });
+            var bgSlowSent = await bgSlowTask;
+            var bgRunning = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return rt is { Busy: true } && users.Contains(bgQueuedText);
+            }, 10000);
+            var bgDuring = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var workerRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var masterRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    WorkerBusy = workerRt?.Busy == true,
+                    WorkerQueue = workerRt?.Queue.Count ?? -1,
+                    MasterQueue = masterRt?.Queue.Count ?? -1,
+                    MasterComposerCount = vm.QueuedMessages.Count,
+                    MasterVisible = vm.QueuedVisible,
+                };
+            });
+            var bgDone = await MwWaitAsync(() =>
+            {
+                var rt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return rt is { Busy: false } && rt.Queue.Count == 0 && users.Count(u => u == bgQueuedText) == 1;
+            }, 12000);
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(queueWorkerLocal));
+            var bgSwitched = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var workerRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == queueWorkerLocal);
+                var users = vm.ProbeRowsOf(probeWs, queueWorkerLocal)
+                    .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    QueueCount = workerRt?.Queue.Count ?? -1,
+                    ComposerCount = vm.QueuedMessages.Count,
+                    Visible = vm.QueuedVisible,
+                    SameCollection = workerRt is not null && ReferenceEquals(vm.QueuedMessages, workerRt.Queue),
+                    Busy = workerRt?.Busy == true,
+                    BgRows = users.Count(u => u == bgQueuedText),
+                    WorkerAgentText = vm.ProbeSessionAgentText(probeWs, queueWorkerLocal),
+                };
+            });
+            // 回到 Master，等待本次队列测试触发的 Worker 完成通知全部投递并确认，避免干扰后续断言。
+            await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(restartMasterLocal));
+            var queueNoticeFinalSeq = queueNoticeSeqBase + 5;
+            var queueNoticesDrained = await MwWaitAsync(() =>
+            {
+                var masterRt = vm.ProbeWorkspaceAt(probeWs)?.Sessions.FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                var latest = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+                var ack = File.Exists(queueAckPath) ? File.ReadAllText(queueAckPath).Trim() : "";
+                return latest == queueNoticeFinalSeq &&
+                       masterRt is { Busy: false } && masterRt.Queue.Count == 0 &&
+                       MasterWorkerCoordinator.For(probeWs).PeekPending().Count == 0 &&
+                       ack == queueNoticeFinalSeq.ToString();
+            }, 20000);
+            Check("MW12k/queue-background-session-consistent",
+                bgStarted && bgSlowBusy && bgQueued &&
+                bgMasterView.Active == restartMasterLocal &&
+                bgMasterView.MasterQueue == 0 && bgMasterView.ComposerCount == 0 && !bgMasterView.Visible &&
+                bgMasterView.SameCollection && bgMasterView.WorkerQueue == 1 &&
+                bgSlowSent == SendDispatchResult.Sent &&
+                bgRunning && bgDuring.Active == restartMasterLocal && bgDuring.WorkerBusy &&
+                bgDuring.WorkerQueue == 0 &&
+                bgDuring.MasterQueue == 0 && bgDuring.MasterComposerCount == 0 && !bgDuring.MasterVisible &&
+                bgDone && bgSwitched.Active == queueWorkerLocal && !bgSwitched.Busy &&
+                bgSwitched.QueueCount == 0 && bgSwitched.ComposerCount == 0 && !bgSwitched.Visible &&
+                bgSwitched.SameCollection && bgSwitched.BgRows == 1 &&
+                bgSwitched.WorkerAgentText == bgQueuedText &&
+                queueNoticesDrained,
+                $"started={bgStarted} slowBusy={bgSlowBusy} queued={bgQueued} slowSent={bgSlowSent} " +
+                $"masterView=(active={bgMasterView.Active},masterQ={bgMasterView.MasterQueue},composer={bgMasterView.ComposerCount},visible={bgMasterView.Visible},same={bgMasterView.SameCollection},workerQ={bgMasterView.WorkerQueue}) " +
+                $"running={bgRunning} during=(active={bgDuring.Active},workerBusy={bgDuring.WorkerBusy},workerQ={bgDuring.WorkerQueue},masterQ={bgDuring.MasterQueue},masterComposer={bgDuring.MasterComposerCount},masterVisible={bgDuring.MasterVisible}) " +
+                $"done={bgDone} switched=(active={bgSwitched.Active},busy={bgSwitched.Busy},q={bgSwitched.QueueCount},composer={bgSwitched.ComposerCount},visible={bgSwitched.Visible},same={bgSwitched.SameCollection},bgRows={bgSwitched.BgRows},agentEq={bgSwitched.WorkerAgentText == bgQueuedText}) " +
+                $"noticeSeq={queueNoticeSeqBase}->{queueNoticeFinalSeq} noticesDrained={queueNoticesDrained}");
+            Save();
+
             // ── MW12g：worker_create 带 prompt 立即发送，首条 Worker 注入可见且完成后回到 listening ──
             var createPromptRaw = "Worker 探针：创建即发送 [mock-stop:end_turn]";
             var createPromptExpected = $"你是Worker在项目{displayName}的dev1工作区工作\n\n" + createPromptRaw;

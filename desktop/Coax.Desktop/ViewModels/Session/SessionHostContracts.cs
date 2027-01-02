@@ -84,6 +84,9 @@ public interface ISessionUiBridge
     void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
         bool revisionEligible, bool reviewChain);
 
+    /// <summary>排队消息已占用回合槽并开始执行：从该会话队列移除该条（未开始 / 被拒时不得调用）。</summary>
+    void OnQueuedMessageStarted(SessionRuntime runtime, QueuedMessage message);
+
     /// <summary>附图合计超预算：整条发送被拒，宿主给出可读提示。</summary>
     void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
         long totalBytes, long limitBytes);

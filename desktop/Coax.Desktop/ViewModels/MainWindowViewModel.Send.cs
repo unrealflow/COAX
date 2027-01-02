@@ -76,17 +76,19 @@ public partial class MainWindowViewModel
     /// </summary>
     private async Task<bool> SendTextAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
-        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false,
+        QueuedMessage? queuedMessage = null)
     {
         var result = await SendTextWithResultAsync(text, autoContinue, images, target, revisionEligible, reviewChain,
-            alreadyQueued).ConfigureAwait(true);
+            alreadyQueued, queuedMessage).ConfigureAwait(true);
         return result is SendDispatchResult.Sent or SendDispatchResult.RejectedConsumed;
     }
 
     /// <summary>C-27：同 <see cref="SendTextAsync"/>，返回实际派发结果供需要区分的调用方使用。</summary>
     private async Task<SendDispatchResult> SendTextWithResultAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null, SessionRuntime? target = null,
-        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false)
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false,
+        QueuedMessage? queuedMessage = null)
     {
         var runtime = target ?? ChatSurface;
         if (runtime is not null && ReferenceEquals(runtime, ChatSurface))
@@ -106,7 +108,8 @@ public partial class MainWindowViewModel
 #if COAX_PROBE
         runtime.ProbeLastAgentText = text;
 #endif
-        return await controller.SendWithResultAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued)
+        return await controller.SendWithResultAsync(text, autoContinue, images, revisionEligible, reviewChain,
+                alreadyQueued, queuedMessage)
             .ConfigureAwait(true);
     }
 
@@ -763,9 +766,10 @@ public partial class MainWindowViewModel
 
     public async Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
         // 返回值语义见 SendTextAsync：true 表示消息已被消费 / 处理（可出队），不保证开启回合。
+        // queuedMessage 让控制层在取得回合槽（真正开始执行）时立即通知界面出队并刷新排队条。
         await SendTextAsync(message.Text, images: message.Images, target: runtime,
             revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain,
-            alreadyQueued: true).ConfigureAwait(false);
+            alreadyQueued: true, queuedMessage: message).ConfigureAwait(false);
 
     /// <summary>排空异常的错误入口：记录会话与类型，门闩由控制器的 finally 释放。</summary>
     public void LogUpdateFlushError(SessionRuntime runtime, Exception ex)
@@ -1023,6 +1027,13 @@ public partial class MainWindowViewModel
             ScrollRequested?.Invoke();
         }
         AddLog($"消息已排队（当前回合结束后自动发送）：{Truncate(text, 40)}", "chat");
+    });
+
+    /// <summary>排队消息取得回合槽并开始执行：按引用从该会话队列移除，活动会话立即刷新排队条。</summary>
+    public void OnQueuedMessageStarted(SessionRuntime runtime, QueuedMessage message) => Post(() =>
+    {
+        if (!runtime.Queue.Remove(message)) return;
+        if (ReferenceEquals(runtime, _activeSession)) RefreshQueued();
     });
 
     /// <summary>

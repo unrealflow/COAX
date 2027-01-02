@@ -265,6 +265,9 @@ public static class TurnStopScenario
             runtime.Queue.Add(new QueuedMessage(text)
                 { Images = images, RevisionEligible = revisionEligible, ReviewChain = reviewChain });
 
+        public void OnQueuedMessageStarted(SessionRuntime runtime, QueuedMessage message) =>
+            runtime.Queue.Remove(message);
+
         public Task<bool> SendQueuedAsync(SessionRuntime runtime, QueuedMessage message) =>
             runtime.Controller!.SendAsync(message.Text, images: message.Images,
                 revisionEligible: message.RevisionEligible, reviewChain: message.ReviewChain, alreadyQueued: true);
@@ -452,6 +455,7 @@ public static class TurnStopScenario
         public void OnHostTransportFallback(string reason) => throw Unsupported();
         public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             bool revisionEligible, bool reviewChain) => throw Unsupported();
+        public void OnQueuedMessageStarted(SessionRuntime runtime, QueuedMessage message) => throw Unsupported();
         public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,
             long totalBytes, long limitBytes) => throw Unsupported();
         public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images,

@@ -107,6 +107,8 @@ public sealed class SessionHostAdapter : Coax.Desktop.ViewModels.ISessionControl
 
     public void OnMessageQueued(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, bool revisionEligible, bool reviewChain) => _vm.OnMessageQueued(runtime, text, images, revisionEligible, reviewChain);
 
+    public void OnQueuedMessageStarted(SessionRuntime runtime, QueuedMessage message) => _vm.OnQueuedMessageStarted(runtime, message);
+
     public void OnImagesRejected(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, long totalBytes, long limitBytes) => _vm.OnImagesRejected(runtime, text, images, totalBytes, limitBytes);
 
     public void OnSendBegin(SessionRuntime runtime, string text, IReadOnlyList<ImageAttachment> images, int userTurnSeq, bool revisionEligible,

@@ -693,15 +693,16 @@ public sealed class SessionController
     /// <summary>C-27：区分已开回合 / 已排队 / 已结算拒绝 / 未消费拒绝。</summary>
     public Task<SendDispatchResult> SendWithResultAsync(string text, bool autoContinue = false,
         IReadOnlyList<ImageAttachment>? images = null,
-        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false) =>
-        SendCoreAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued);
+        bool revisionEligible = true, bool reviewChain = false, bool alreadyQueued = false,
+        QueuedMessage? queuedMessage = null) =>
+        SendCoreAsync(text, autoContinue, images, revisionEligible, reviewChain, alreadyQueued, queuedMessage);
 
     /// <summary>
     /// 返回值表示消息已被消费 / 处理（可出队），不保证开启回合：空消息与图片超预算已结算返回 true，
     /// 排队 / 占用 / 重连返回 false（<paramref name="alreadyQueued"/> 为真时不重复入队）。
     /// </summary>
     private async Task<SendDispatchResult> SendCoreAsync(string text, bool autoContinue, IReadOnlyList<ImageAttachment>? images,
-        bool revisionEligible, bool reviewChain, bool alreadyQueued)
+        bool revisionEligible, bool reviewChain, bool alreadyQueued, QueuedMessage? queuedMessage)
     {
         images ??= [];
         // 空消息无事可做：视为已消费（返回 true），避免排空把队首留成死循环。
@@ -747,10 +748,34 @@ public sealed class SessionController
         }
 
         var chainEnded = false;
+        var queuedStarted = queuedMessage is null;
         try
         {
             while (true)
             {
+                // 排队消息取得回合槽即视为开始执行：立即通知界面出队并隐藏 / 更新排队条，
+                // 不等整轮 PromptAsync 结束。未取得槽（忙碌 / 重连 / 被拒）的路径不会到这里。
+                if (!queuedStarted)
+                {
+                    queuedStarted = true;
+                    var started = queuedMessage!;
+                    try
+                    {
+                        if (_ui.CheckAccess())
+                            _uiBridge.OnQueuedMessageStarted(runtime, started);
+                        else
+                            await _ui.InvokeAsync(() => _uiBridge.OnQueuedMessageStarted(runtime, started))
+                                .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _diag.PostAgentLog($"[turn] {runtime.LocalId} 排队消息出队通知失败：{ex.Message}");
+                    }
+                }
                 string? stopReason = null;
                 var ok = false;
                 var outcomeKind = TurnOutcomeKind.Completed;
@@ -1419,8 +1444,8 @@ public sealed class SessionController
                 }
                 catch (Exception ex)
                 {
-                    // 发送失败：消息留在队首，记日志后等待下一次触发重试。
-                    _diag.PostAgentLog($"[queue] {runtime.LocalId} 发送排队消息失败，消息保留在队首：" + ex.Message);
+                    // 发送异常：尚未开始的消息留在队首等待重试；已开始的消息已在取得回合槽时出队。
+                    _diag.PostAgentLog($"[queue] {runtime.LocalId} 发送排队消息异常（未开始的消息保留在队首）：" + ex.Message);
                     return;
                 }
                 if (!started)
@@ -1432,15 +1457,22 @@ public sealed class SessionController
                     return;
                 }
 
-                // 消息已被消费 / 处理后才出队（空消息 / 图片超预算结算同样返回 true，避免队首死循环）；
-                // 期间队列被替换 / 清空时按引用安全移除。
+                // 已开始执行的消息在取得回合槽时已由 OnQueuedMessageStarted 出队；这里兜底结算
+                // 未开启回合即被消费的条目（空消息 / 图片超预算返回 true，避免队首死循环），
+                // 期间队列被替换 / 清空时按引用安全移除。成功开始的消息此处找不到引用，不重复移除。
                 await _ui.InvokeAsync(() =>
                 {
+                    bool removed;
                     if (runtime.Queue.Count > 0 && ReferenceEquals(runtime.Queue[0], next))
+                    {
                         runtime.Queue.RemoveAt(0);
+                        removed = true;
+                    }
                     else
-                        runtime.Queue.Remove(next);
-                    if (_leader.IsActive(runtime)) _update.RefreshQueued();
+                    {
+                        removed = runtime.Queue.Remove(next);
+                    }
+                    if (removed && _leader.IsActive(runtime)) _update.RefreshQueued();
                 }).ConfigureAwait(false);
             }
         }
