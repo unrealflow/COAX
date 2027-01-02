@@ -81,6 +81,8 @@ $scenarios = [ordered]@{
     # 输入栏上下文用量 hover 面板（普通会话 + Super 全局会话）。
     'context-panel'    = @{ Env = 'COAX_PROBE_CTXPANEL';          Value = '1'; Autorun = '列出当前目录文件' }
     'mainpanel'        = @{ Env = 'COAX_PROBE_MAINPANEL';          Value = '1'; Autorun = '' }
+    # COAX 注入 MCP 工具条目（master / todo / context / tools / workers）折叠与展开展示。
+    'mcp-tools'        = @{ Env = 'COAX_PROBE_MCP_TOOLS';          Value = '1'; Autorun = '[mock-mcp]' }
     # TODO 面板跨工作区聚合：临时工作区 + 当前工作区共存，核对归属标签 / 筛选 / 失败提示 / 顺序。
     'todo-aggregate'   = @{ Env = 'COAX_PROBE_TODO_AGGREGATE';     Value = '1'; Autorun = '' }
     # 绑定 TODO 的派发（§3.3.1）：临工作区 + 真实 TodoStore，mock agent 不触网。

@@ -46,12 +46,69 @@ public sealed record GrokToolResult(
     /// <summary>结果里出现的文件位置（<c>locations</c> 与检索正文的命中首列），供 Quick Open 最近索引。</summary>
     public IReadOnlyList<string> Locations { get; init; } = [];
 
+    /// <summary>MCP 工具结果：<c>rawOutput.type == "MCP"</c>，载荷在 <c>output.OkayOutput/Error</c> 字符串里。</summary>
+    public bool IsMcp { get; init; }
+    public string? McpServer { get; init; }
+    public string? McpTool { get; init; }
+    public bool McpIsError { get; init; }
+    public bool McpHasEnvelope { get; init; }
+
+    /// <summary>原始 MCP rawOutput 信封 JSON（供详情 Raw JSON 切换）；超过预算返回 null，避免复制大正文。</summary>
+    public string? RawOutputEnvelopeJson(int maxChars = 64 * 1024)
+    {
+        if (Source["rawOutput"] is not { } node) return null;
+        var json = node.ToDisplayJson();
+        return json.Length <= maxChars ? json : null;
+    }
+
     public static GrokToolResult Parse(GrokToolCall call)
     {
         var raw = call.Raw;
         var operation = OperationOf(call.ToolName, call.Kind);
         var diffs = new List<GrokToolDiff>();
         var text = ContentText(raw["content"], diffs, depth: 0);
+        var isMcp = false;
+        var mcpHasEnvelope = false;
+        var mcpIsError = false;
+        string? mcpServer = null;
+        string? mcpTool = null;
+        if (Json.Obj(raw["rawOutput"]) is { } rawOutputObject &&
+            string.Equals(Json.StrOf(rawOutputObject, "type"), "MCP", StringComparison.OrdinalIgnoreCase))
+        {
+            isMcp = true;
+            mcpHasEnvelope = true;
+            mcpServer = Json.StrOf(rawOutputObject, "server_name") ?? Json.StrOf(rawOutputObject, "serverName");
+            mcpTool = Json.StrOf(rawOutputObject, "tool_name") ?? Json.StrOf(rawOutputObject, "toolName");
+            mcpIsError = Json.BoolOf(rawOutputObject, "is_error") ?? false;
+            string? payload = null;
+            if (rawOutputObject["output"] is JsonObject output)
+            {
+                payload = Json.StrOf(output, "OkayOutput");
+                if (payload is null)
+                {
+                    var error = Json.StrOf(output, "Error");
+                    if (error is not null)
+                    {
+                        payload = error;
+                        mcpIsError = true;
+                    }
+                    else
+                    {
+                        foreach (var pair in output)
+                        {
+                            if (Json.Str(pair.Value) is not { Length: > 0 } any) continue;
+                            payload = any;
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (Json.Str(rawOutputObject["output"]) is { } direct)
+            {
+                payload = direct;
+            }
+            if (payload is not null) text = payload;
+        }
 
         var fileContent = FileContentOf(raw);
         var path = FirstPath(diffs, call.Path, fileContent);
@@ -94,7 +151,15 @@ public sealed record GrokToolResult(
 
         var result = new GrokToolResult(operation, path, startLine, endLine, before, after, text,
             rawOutput, diffs, raw);
-        return result with { Locations = CollectLocations(raw, text) };
+        return result with
+        {
+            Locations = CollectLocations(raw, text),
+            IsMcp = isMcp,
+            McpServer = mcpServer,
+            McpTool = mcpTool,
+            McpIsError = mcpIsError,
+            McpHasEnvelope = mcpHasEnvelope,
+        };
     }
 
     /// <summary>

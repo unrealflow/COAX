@@ -35,6 +35,10 @@ public static class ToolClassContract
         var raw = (name ?? "").Trim().ToLowerInvariant();
         if (raw.Length > 0)
         {
+            // 直接以服务限定名到达的 COAX MCP 工具（不经 use_tool 派发）也归入 McpCall 独立行。
+            if (raw.StartsWith("chatacp-", StringComparison.Ordinal)
+                && raw.Contains("__", StringComparison.Ordinal))
+                return ToolVerb.McpCall;
             var shortName = raw[(raw.LastIndexOf(':') + 1)..];
             switch (shortName)
             {

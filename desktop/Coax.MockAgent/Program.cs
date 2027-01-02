@@ -551,6 +551,23 @@ internal static class Program
 
             await CommandsAsync(ct).ConfigureAwait(false);
 
+            // [mock-mcp]：只跑 COAX 注入 MCP 工具与普通工具对照的紧凑展示场景，供工具条目取证使用。
+            if (text.Contains("[mock-mcp]", StringComparison.OrdinalIgnoreCase))
+            {
+                await RunMcpToolsSceneAsync(Math.Min(unit, 20), ct).ConfigureAwait(false);
+                foreach (var chunk in Chunk("MCP 工具条目展示回合结束。", 8))
+                {
+                    await UpdateAsync(new JsonObject
+                    {
+                        ["sessionUpdate"] = "agent_message_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+                    }, Math.Min(unit, 20), ct).ConfigureAwait(false);
+                }
+                await UsageAsync(totalTokens, ct).ConfigureAwait(false);
+                await FinishMcpSceneTurnAsync(id, text, promptId, totalTokens, started, ct).ConfigureAwait(false);
+                return;
+            }
+
             // 思考流：长推理样本（多段 + 长物理行），会话流的尾部 3 个视觉行与软换行要以它为准。
             var thought = "用户要的是" + (text.Length > 60 ? text[..60] + "…" : text) +
                           "。先看工作目录里有什么，把要改的文件读出来，再决定改动点。" +
@@ -1321,6 +1338,237 @@ internal static class Program
             ["sessionUpdate"] = "available_commands_update",
             ["availableCommands"] = arr,
         }, 0, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>[mock-mcp] 展示夹具：真实 use_tool 信封 + MCP rawOutput（含完成帧不带 title/rawInput）。</summary>
+    private static async Task RunMcpToolsSceneAsync(int unit, CancellationToken ct)
+    {
+        foreach (var chunk in Chunk("核对 COAX 注入的 MCP 工具条目展示。", 8))
+        {
+            await UpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "agent_message_chunk",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk },
+            }, unit, ct).ConfigureAwait(false);
+        }
+
+        await McpToolAsync("call_mcp_master_list", "chatacp-master", "worker_list", new JsonObject(),
+            """
+            {"ok":true,"workspace":"COAX","count":2,"workers":[{"name":"master","role":"master","directory":".","sessionLocalId":"session-1","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d897a","title":"调整亮色主题对比度与可读性","state":"running","busy":true,"queueDepth":0,"lastSummary":"","lastError":""},{"name":"dev0","role":"worker","directory":".wci/worktrees/dev0","sessionLocalId":"session-2","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d898b","title":"亮色主题参考调研","state":"listening","busy":false,"queueDepth":0,"lastSummary":"调研完成","lastError":""}]}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_master_send", "chatacp-master", "worker_send",
+            new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "请检查亮色主题对比度并回报阻塞项",
+                ["wait"] = true,
+            },
+            """
+            {"ok":true,"worker":"dev0","delivered":true,"queued":false,"timedOut":false,"state":"listening","summary":"亮色对比度已核对：3 处已修复","lastError":""}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_master_send_err", "chatacp-master", "worker_send",
+            new JsonObject
+            {
+                ["worker"] = "dev9",
+                ["message"] = "补发验收结果",
+            },
+            """
+            {"ok":false,"error":"WORKER_NOT_FOUND","message":"没有这个 Worker：dev9"}
+            """, failed: true, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_master_wait", "chatacp-master", "worker_wait",
+            new JsonObject { ["worker"] = "dev0" },
+            """{"ok":false,"timeout":true,"immediate":true}""",
+            failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_todo_list", "chatacp-todo", "todo_list", new JsonObject(),
+            """
+            {"ok":true,"stats":{"pending":1,"running":0,"paused":0,"review":0,"done":1,"blocked":0,"failed":0,"cancelled":0},"total":2,"nextOffset":null,"items":[{"id":"todo-f8c7e425","title":"优化工具条目输入输出展示","status":"pending","order":1,"attempts":0,"origin":"agent","acceptance":"保留原始 JSON 查看能力","hasChecks":true},{"id":"todo-4825de17","title":"核对亮色主题对比度","status":"done","order":2,"attempts":1,"origin":"manual","acceptance":null,"hasChecks":false}]}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_todo_err", "chatacp-todo", "todo_complete",
+            new JsonObject
+            {
+                ["id"] = "todo-4825de17",
+                ["summary"] = "已完成",
+                ["evidence"] = new JsonArray { (JsonNode)new JsonObject { ["kind"] = "command", ["command"] = "pwsh -File build.ps1 -Dev -Fast", ["expectExit"] = 0 } },
+            },
+            """
+            {"ok":false,"error":"PERMISSION_REQUIRED","message":"Deferred command execution requires approval and no approval surface is available."}
+            """, failed: true, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_context", "chatacp-context", "host_context",
+            new JsonObject { ["action"] = "snapshot" },
+            """
+            {"ok":true,"kind":"coax-desktop","cwd":"D:\\SDK\\COAX","workspace":{"root":"D:\\SDK\\COAX"},"problems":[],"problemsNote":"不挂 LSP：Problems 段恒为空集","memory":{"dir":".wci/memory","store":".wci/memory/store.json","storeRetired":true,"note":"store.json 已退役；记忆目录检索请用工具 memory_search"}}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_tools_search", "chatacp-tools", "search",
+            new JsonObject { ["query"] = "COAX light theme contrast", ["count"] = 2 },
+            """
+            {"ok":true,"query":"COAX light theme contrast","results":[{"title":"Light theme audit","url":"https://example.com/light-audit","snippet":"Contrast ratios and surface tokens for the COAX desktop theme."},{"title":"ChatACP styling notes","url":"https://example.com/chatacp-styles","snippet":"Tool detail sections and JSON cards."}]}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_tools_memory_empty", "chatacp-tools", "memory_search",
+            new JsonObject { ["query"] = "nonexistent-term" },
+            """
+            {"ok":true,"status":"ok","query":"nonexistent-term","matches":[],"filesScanned":12,"filesMatched":0,"truncated":false,"fallback":false}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        var longData = new string('A', 70_000);
+        await McpToolAsync("call_mcp_tools_view_image", "chatacp-tools", "view_image",
+            new JsonObject { ["path"] = "docs/design/light.png", ["mode"] = "raw" },
+            "{\"ok\":true,\"mode\":\"raw\",\"path\":\"docs/design/light.png\",\"dataUri\":\"data:image/png;base64," + longData + "\"}",
+            failed: false, unit, ct).ConfigureAwait(false);
+
+        await McpToolAsync("call_mcp_workers_send", "chatacp-workers", "workers",
+            new JsonObject
+            {
+                ["action"] = "send",
+                ["id"] = "dev0",
+                ["prompt"] = "检查亮色对比度",
+            },
+            """
+            {"ok":true,"workerId":"dev0","duty":"developer","delivered":true,"queued":true,"hint":"回合在后台进行；用 action=wait 或读 .wci/host/worker-notifications.jsonl 拿结果"}
+            """, failed: false, unit, ct).ConfigureAwait(false);
+
+        // 普通工具对照：一条 read（成批）与一条带 diff 的 write（不参与 MCP 展示改造）。
+        await ToolAsync("call_mcp_plain_read", "read_file", "read", "Read", true,
+            new JsonObject { ["target_file"] = "desktop/Coax.Desktop/ViewModels/Rows.cs" }, unit, ct).ConfigureAwait(false);
+        await ToolDoneAsync("call_mcp_plain_read", "read", "read_file",
+            "Read `desktop/Coax.Desktop/ViewModels/Rows.cs`",
+            "public sealed partial class ToolRow\n{\n    public string CallId { get; }\n    public string Title { get; set; }\n}\n",
+            "completed", unit, ct).ConfigureAwait(false);
+
+        await ToolAsync("call_mcp_plain_edit", "write_file", "edit", "Write", false,
+            new JsonObject { ["file_path"] = "mock-mcp-notes.md", ["variant"] = "WriteFile" }, unit, ct).ConfigureAwait(false);
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = "call_mcp_plain_edit",
+            ["kind"] = "edit",
+            ["title"] = "Write `mock-mcp-notes.md`",
+            ["locations"] = new JsonArray { (JsonNode)new JsonObject { ["path"] = "mock-mcp-notes.md" } },
+            ["status"] = "completed",
+            ["content"] = new JsonArray
+            {
+                (JsonNode)new JsonObject
+                {
+                    ["type"] = "diff",
+                    ["path"] = "mock-mcp-notes.md",
+                    ["oldText"] = "旧行\n",
+                    ["newText"] = "新行\n",
+                },
+            },
+            ["_meta"] = new JsonObject { ["x.ai/tool"] = ToolMeta("write_file", "edit", "Write", false) },
+        }, unit, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>按真实 wire 形状发一次 use_tool MCP 调用：首帧带 tool_input，完成帧只有 rawOutput。</summary>
+    private static async Task McpToolAsync(string callId, string server, string tool, JsonObject args,
+        string outputJson, bool failed, int unit, CancellationToken ct)
+    {
+        var fullName = server + "__" + tool;
+        var meta = new JsonObject { ["x.ai/tool"] = ToolMeta("use_tool", "use_tool", "Use Tool", false) };
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call",
+            ["toolCallId"] = callId,
+            ["title"] = "use_tool",
+            ["rawInput"] = new JsonObject
+            {
+                ["tool_input"] = args.DeepClone(),
+                ["tool_name"] = fullName,
+            },
+            ["_meta"] = meta.DeepClone(),
+        }, unit, ct).ConfigureAwait(false);
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = callId,
+            ["kind"] = "other",
+            ["title"] = fullName,
+            ["locations"] = new JsonArray(),
+            ["rawInput"] = new JsonObject
+            {
+                ["variant"] = "UseTool",
+                ["tool_name"] = fullName,
+                ["tool_input"] = args.DeepClone(),
+            },
+            ["_meta"] = meta.DeepClone(),
+        }, unit, ct).ConfigureAwait(false);
+        var rawOutput = new JsonObject
+        {
+            ["type"] = "MCP",
+            ["tool_name"] = tool,
+            ["server_name"] = server,
+            ["output"] = new JsonObject { [failed ? "Error" : "OkayOutput"] = outputJson },
+        };
+        if (failed) rawOutput["is_error"] = true;
+        await UpdateAsync(new JsonObject
+        {
+            ["sessionUpdate"] = "tool_call_update",
+            ["toolCallId"] = callId,
+            ["status"] = failed ? "failed" : "completed",
+            ["rawOutput"] = rawOutput,
+        }, unit, ct).ConfigureAwait(false);
+    }
+
+    private static async Task FinishMcpSceneTurnAsync(JsonNode id, string text, string promptId,
+        int totalTokens, DateTimeOffset started, CancellationToken ct)
+    {
+        await NotifyAsync("_x.ai/session_notification", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "response_completed",
+                ["usage"] = new JsonObject
+                {
+                    ["input_tokens"] = totalTokens - 120,
+                    ["output_tokens"] = 118,
+                    ["reasoning_tokens"] = 34,
+                },
+            },
+        }).ConfigureAwait(false);
+        await NotifyAsync("_x.ai/session_notification", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "turn_completed",
+                ["prompt_id"] = promptId,
+                ["stop_reason"] = "end_turn",
+                ["elapsed_ms"] = (long)(DateTimeOffset.UtcNow - started).TotalMilliseconds,
+                ["usage"] = new JsonObject
+                {
+                    ["inputTokens"] = totalTokens - 120,
+                    ["outputTokens"] = 118,
+                    ["totalTokens"] = totalTokens,
+                    ["cachedReadTokens"] = 0,
+                    ["reasoningTokens"] = 34,
+                    ["modelCalls"] = 1,
+                    ["numTurns"] = 1,
+                },
+            },
+        }).ConfigureAwait(false);
+        await NotifyAsync("_x.ai/session_notification", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["update"] = new JsonObject
+            {
+                ["sessionUpdate"] = "session_summary_generated",
+                ["session_summary"] = FirstLine(text),
+            },
+        }).ConfigureAwait(false);
+        await NotifyAsync("_x.ai/session/prompt_complete", new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["promptId"] = promptId,
+        }).ConfigureAwait(false);
+        Reply(id, PromptResult(promptId, "end_turn", totalTokens));
     }
 
     private static async Task ToolAsync(string callId, string name, string kind, string label, bool readOnly,

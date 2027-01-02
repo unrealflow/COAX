@@ -91,6 +91,21 @@ public partial class MainWindow : Window
 
             // 快探针档位（COAX_PROBE_FAST=1）跳过整窗图与转储：探针自带逐帧读数，验收再跑全量。
             Console.WriteLine($"PROBE-STAGE evidence.start appMs={Program.StartedAt.ElapsedMilliseconds}");
+            // COAX 注入 MCP 工具条目取证：mock 的 [mock-mcp] 回合跑完后逐条截折叠 / 展开态。
+            if (Environment.GetEnvironmentVariable("COAX_PROBE_MCP_TOOLS") == "1")
+            {
+                try
+                {
+                    await RunMcpToolsProbeAsync(dir);
+                }
+                catch (Exception ex)
+                {
+                    WriteProbe(dir, "95-mcp-tools.probe.txt",
+                        [$"[MCPX].assert.probe fail {ex.GetType().Name}: {ex.Message}"]);
+                }
+                if (Program.ShotExit) await Dispatcher.UIThread.InvokeAsync(Close);
+                return;
+            }
             if (!ProbeSummary.Fast)
             {
                 await ShotAsync(dir, "00-main");

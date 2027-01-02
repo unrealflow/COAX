@@ -57,7 +57,10 @@ internal static class TranscriptProjection
     public static string ToolBubbleTitle(GrokToolCall call, JsonObject? updateMeta)
     {
         if (ToolClassContract.Classify(call.ToolName, call.Kind) == ToolVerb.McpCall)
-            return ToolClassContract.McpTitle(McpToolNameOf(call), call.Title);
+        {
+            return McpToolPresentation.TryDescribeCall(call)?.BaseTitle
+                   ?? ToolClassContract.McpTitle(McpToolNameOf(call), call.Title);
+        }
         if (IsTerminalTool(call))
         {
             return TerminalEntryNaming.EntryNameOf(
@@ -73,10 +76,39 @@ internal static class TranscriptProjection
     public static ToolRow CreateToolRow(GrokToolCall call, string callId, JsonObject? updateMeta = null)
     {
         var row = new ToolRow(callId, ToolNameOf(call), call.Kind ?? "other", ToolBubbleTitle(call, updateMeta));
-        row.Sections.Add(new ToolSection("Input", "input", CapBody(call.InputJson ?? "{}")));
+        if (McpToolPresentation.TryDescribeCall(call) is { } mcp)
+        {
+            ApplyMcpCall(row, mcp);
+        }
+        else
+        {
+            row.Sections.Add(new ToolSection("Input", "input", CapBody(call.InputJson ?? "{}")));
+        }
         if (call.Status is { Length: > 0 } status) row.Status = status;
         if (call.Path is { Length: > 0 } path) row.Path = path;
         return row;
+    }
+
+    /// <summary>
+    /// MCP 调用展示：拆掉 <c>use_tool</c> 外壳，入参段只放 <c>tool_input</c> 并保留原始 JSON 视图；
+    /// 标题与摘要合并为「服务 · 动作 · 参数 · 结果」，完成帧缺 rawInput 时不清空。
+    /// </summary>
+    private static void ApplyMcpCall(ToolRow row, McpCallDisplay mcp)
+    {
+        row.SetMcpCall(mcp.BaseTitle, mcp.ArgumentSummary, mcp.ServerName, mcp.ToolName, mcp.ActionArgument);
+        if (!mcp.HasArguments) return;
+        var body = CapBody(mcp.ArgumentsJson);
+        var raw = mcp.RawInputJson.Length <= SessionRuntime.MaxToolBodyChars ? mcp.RawInputJson : null;
+        if (row.FindSection("input") is { } existing)
+        {
+            existing.SetLabel("Arguments");
+            existing.UpdateBody(body);
+            existing.SetRawBody(raw);
+            return;
+        }
+        var created = new ToolSection("Arguments", "input", body);
+        created.SetRawBody(raw);
+        row.Sections.Insert(0, created);
     }
 
     /// <summary>
@@ -89,12 +121,16 @@ internal static class TranscriptProjection
         if (call.Status is { Length: > 0 } status) row.Status = status;
         if (call.Kind is { Length: > 0 } kind) row.KindTag = kind;
 
-        // MCP 行始终按 Server Action 重算（update 只带 wire 名）；terminal 行始终按使用描述重算；
-        // 其余行在 update 到达时才接受 agent 给的人类可读标题。
+        // MCP 行按拆包后的服务 / 动作 / 入参重算；结果帧不带 rawInput 时保留已有元数据，不回退成 MCP。
+        // terminal 行始终按使用描述重算；其余行在 update 到达时才接受 agent 给的人类可读标题。
         if (row.Verb == ToolVerb.McpCall)
-            row.Title = ToolClassContract.McpTitle(McpToolNameOf(call), call.Title);
+        {
+            if (McpToolPresentation.TryDescribeCall(call) is { } mcp) ApplyMcpCall(row, mcp);
+        }
         else if (call.Title is { Length: > 0 } title && isUpdate && allowTitleFromUpdate)
+        {
             row.Title = title;
+        }
 
         if (IsTerminalTool(call))
         {
@@ -126,15 +162,46 @@ internal static class TranscriptProjection
             }
         }
 
+        // MCP 结果：rawOutput.output 的 OkayOutput/Error 字符串已由结果解析拆出，
+        // 段落展示内层载荷（JSON 走 YAML 树），rawOutput 信封保留在 Raw JSON 切换里。
+        var failedMcp = row.IsFailed || result.McpIsError;
+        if (result.IsMcp || row.Verb == ToolVerb.McpCall)
+        {
+            var server = result.McpServer ?? row.McpServerName;
+            var tool = result.McpTool ?? row.McpToolName;
+            if (!row.IsMcpPresentation && McpToolPresentation.BaseTitleFor(server, tool) is { } baseTitle)
+                row.SetMcpCall(baseTitle, null, server, tool, null);
+            row.SetMcpResultSummary(McpToolPresentation.DescribeResult(server, tool, result.Text, failedMcp));
+        }
+
         if (result.Text.Length > 0 && isUpdate)
         {
             // 完整正文原样保留（大输出由行内落临时文件）；内联段只保存相对全文的区间。
             row.SetFullOutput(result.Text);
-            row.BindOutputBody(result.Text);
+            if (result.IsMcp)
+            {
+                var raw = result.Text.Length <= SessionRuntime.MaxToolBodyChars
+                    ? result.RawOutputEnvelopeJson(SessionRuntime.MaxToolBodyChars)
+                    : null;
+                row.BindOutputBody(result.Text, failedMcp ? "Error" : "Result", raw);
+            }
+            else
+            {
+                row.BindOutputBody(result.Text);
+            }
             if (!row.IsFailed && row.CollectsWebSources)
             {
                 foreach (var host in WebSources.Extract(result.Text)) row.Sources.Add(host);
             }
+        }
+        else if (result.IsMcp && result.McpHasEnvelope && isUpdate)
+        {
+            // 成功但载荷为空 / 失败但没有错误正文：展开后给明确结论，不留下空白结果段。
+            var raw = result.Text.Length <= SessionRuntime.MaxToolBodyChars
+                ? result.RawOutputEnvelopeJson(SessionRuntime.MaxToolBodyChars)
+                : null;
+            var section = row.EnsureOutputSection(failedMcp ? "Error" : "Result", raw);
+            section.UpdateBody(failedMcp ? "Failed with no error details" : "No output");
         }
         row.RefreshPreview();
 

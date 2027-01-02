@@ -553,14 +553,22 @@
                               <StackPanel Margin="0,0,0,8">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                                   <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
-                                  <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                                          Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
-                                          Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
-                                          CommandParameter="{Binding}">
-                                    <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
-                                  </Button>
+                                  <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                              Spacing="{StaticResource CoaxSpaceSm}">
+                                    <Button Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                            Padding="0" IsVisible="{Binding HasRawBody}" ToolTip.Tip="Raw JSON / formatted"
+                                            Command="{Binding ToggleRawCommand}">
+                                      <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCode}" />
+                                    </Button>
+                                    <Button Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                            Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
+                                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                                            CommandParameter="{Binding}">
+                                      <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                                    </Button>
+                                  </StackPanel>
                                 </Grid>
-                                <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                                <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding ShowJsonTree}" />
                                 <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
                                 <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
                                   <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"
@@ -682,14 +690,22 @@
                     <StackPanel Margin="0,0,0,8">
                       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource CoaxSpaceSm}">
                         <TextBlock Grid.Column="0" Classes="sectionLabel" Text="{Binding Label}" />
-                        <Button Grid.Column="1" Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
-                                Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
-                                Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
-                                CommandParameter="{Binding}">
-                          <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
-                        </Button>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                    Spacing="{StaticResource CoaxSpaceSm}">
+                          <Button Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                  Padding="0" IsVisible="{Binding HasRawBody}" ToolTip.Tip="Raw JSON / formatted"
+                                  Command="{Binding ToggleRawCommand}">
+                            <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCode}" />
+                          </Button>
+                          <Button Classes="iconBtn jsonCopyBtn" Width="18" Height="18"
+                                  Padding="0" IsVisible="{Binding IsJson}" ToolTip.Tip="Copy JSON"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CopyToolSectionCommand}"
+                                  CommandParameter="{Binding}">
+                            <ctl:CoaxIcon Width="11" Height="11" Data="{StaticResource IconCopy}" />
+                          </Button>
+                        </StackPanel>
                       </Grid>
-                      <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding IsJson}" />
+                      <ctl:JsonTree Text="{Binding Body}" IsVisible="{Binding ShowJsonTree}" />
                       <ctl:CodeText Text="{Binding Body}" IsVisible="{Binding ShowRawBody}" />
                       <Border Classes="toolImage" IsVisible="{Binding HasImage}" Margin="0,2,0,4">
                         <Image Source="{Binding Image}" MaxWidth="360" MaxHeight="220"

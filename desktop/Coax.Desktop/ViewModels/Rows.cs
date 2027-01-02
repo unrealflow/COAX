@@ -1610,8 +1610,49 @@ public sealed partial class ToolSection : ObservableObject
         _ = LoadImageAsync(_imagePath, Body);
     }
 
-    public string Label { get; }
+    public string Label { get; private set; }
     public string Kind { get; }
+
+    /// <summary>原始 JSON 正文（MCP 信封等）：详情可在结构化视图与 raw 之间切换，不占常用/折叠路径。</summary>
+    private string? _rawBody;
+    private bool _showRaw;
+
+    public bool HasRawBody => _rawBody is { Length: > 0 };
+
+    public string? RawBody => _rawBody;
+
+    public bool ShowRaw => _showRaw && HasRawBody;
+
+    public void SetLabel(string label)
+    {
+        if (string.Equals(Label, label, StringComparison.Ordinal)) return;
+        Label = label;
+        OnPropertyChanged(nameof(Label));
+    }
+
+    public void SetRawBody(string? rawBody)
+    {
+        var next = string.IsNullOrEmpty(rawBody) ? null : rawBody;
+        if (string.Equals(_rawBody, next, StringComparison.Ordinal)) return;
+        _rawBody = next;
+        if (_rawBody is null) _showRaw = false;
+        OnPropertyChanged(nameof(HasRawBody));
+        OnPropertyChanged(nameof(ShowRaw));
+        OnPropertyChanged(nameof(ShowJsonTree));
+        RefreshJson();
+        NotifyBodyChanged();
+    }
+
+    [RelayCommand]
+    private void ToggleRaw()
+    {
+        if (!HasRawBody) return;
+        _showRaw = !_showRaw;
+        RefreshJson();
+        NotifyBodyChanged();
+        OnPropertyChanged(nameof(ShowRaw));
+        OnPropertyChanged(nameof(ShowJsonTree));
+    }
 
     /// <summary>图片段的本地路径（预算裁剪时随快照保留；正文段为 null）。</summary>
     public string? ImagePath => _imagePath;
@@ -1648,6 +1689,7 @@ public sealed partial class ToolSection : ObservableObject
     {
         get
         {
+            if (ShowRaw) return _rawBody!;
             if (_bodySource is null) return _body;
             // 只有绑定读取才写缓存：JSON 判定走不进缓存的 MaterializeBody，
             // 否则折叠状态的大 JSON 行也会常驻一份 ≤64K 内联副本（M3 要省的正是这份）。
@@ -1658,6 +1700,7 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>按当前区间切出正文；截断到源串剩余长度，区间后接固定说明。</summary>
     private string MaterializeBody()
     {
+        if (ShowRaw) return _rawBody ?? "";
         if (_bodySource is not { } source) return _body;
         var available = Math.Max(0, source.Length - _bodyOffset);
         var length = Math.Min(_bodyLength, available);
@@ -1672,6 +1715,7 @@ public sealed partial class ToolSection : ObservableObject
     {
         get
         {
+            if (ShowRaw) return _rawBody!.Length;
             if (_bodySource is not { } source) return _body.Length;
             var available = Math.Max(0, source.Length - _bodyOffset);
             return Math.Min(_bodyLength, available) + _bodySuffix.Length;
@@ -1706,8 +1750,11 @@ public sealed partial class ToolSection : ObservableObject
 
     public bool HasBody => BodyLength > 0;
 
-    /// <summary>非 JSON 正文才交给 <c>CodeText</c>；JSON 由 <c>JsonTree</c> 单独渲染。</summary>
-    public bool ShowRawBody => HasBody && !IsJson;
+    /// <summary>非 JSON 正文或 Raw JSON 视图交给 <c>CodeText</c>；结构化 JSON 由 <c>JsonTree</c> 渲染。</summary>
+    public bool ShowRawBody => HasBody && (ShowRaw || !IsJson);
+
+    /// <summary>结构化 JSON 树只在非 Raw 视图显示，Raw 切换后原样展示信封 JSON 文本。</summary>
+    public bool ShowJsonTree => IsJson && !ShowRaw;
 
     /// <summary>退出 JSON 时再做整段确认的正文上限：超过它只做 O(尾) 检查。</summary>
     private const int JsonExitProbeMaxChars = 64 * 1024;
@@ -1775,6 +1822,11 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>正文第一个非空白字符；区间正文只扫区间首部，不复制全文。</summary>
     private char FirstVisibleChar()
     {
+        if (ShowRaw)
+        {
+            var span = _rawBody.AsSpan().TrimStart();
+            return span.Length == 0 ? '\0' : span[0];
+        }
         if (_bodySource is not { } source)
         {
             var span = _body.AsSpan().TrimStart();
@@ -1789,6 +1841,11 @@ public sealed partial class ToolSection : ObservableObject
     /// <summary>正文最后一个非空白字符；区间正文只扫区间尾部，不复制全文。</summary>
     private char LastVisibleChar()
     {
+        if (ShowRaw)
+        {
+            var span = _rawBody.AsSpan().TrimEnd();
+            return span.Length == 0 ? '\0' : span[^1];
+        }
         if (_bodySource is not { } source)
         {
             var span = _body.AsSpan().TrimEnd();
@@ -1808,7 +1865,11 @@ public sealed partial class ToolSection : ObservableObject
         OnPropertyChanged(nameof(ShowRawBody));
     }
 
-    partial void OnIsJsonChanged(bool value) => OnPropertyChanged(nameof(ShowRawBody));
+    partial void OnIsJsonChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowRawBody));
+        OnPropertyChanged(nameof(ShowJsonTree));
+    }
 
     /// <summary>工具输出里的图片（V3.6）：先看本地文件，再看正文里的 data URI。</summary>
     [ObservableProperty]
@@ -1947,7 +2008,7 @@ public sealed partial class ToolRow : TranscriptRow
         Path = Path,
         FoldMode = FoldMode,
         Sections = Sections
-            .Select(s => new ToolSectionSnapshot(s.Label, s.Kind, s.Body, s.ImagePath))
+            .Select(s => new ToolSectionSnapshot(s.Label, s.Kind, s.Body, s.ImagePath, s.RawBody))
             .ToList(),
         OutputPath = _fullOutput.SpilledPath,
         OutputLength = _fullOutput.Length,
@@ -1973,6 +2034,48 @@ public sealed partial class ToolRow : TranscriptRow
 
     [ObservableProperty]
     private string _title;
+
+    // MCP 展示状态（服务 · 动作 · 参数摘要 · 结果摘要）：结果帧不带 rawInput 时也要保住标题与摘要。
+    private string? _mcpTitleBase;
+    private string? _mcpArgumentSummary;
+    private string? _mcpResultSummary;
+    private string? _mcpServer;
+    private string? _mcpTool;
+    private string? _mcpAction;
+
+    public bool IsMcpPresentation => _mcpTitleBase is not null;
+
+    internal string? McpServerName => _mcpServer;
+
+    internal string? McpToolName => _mcpTool;
+
+    internal string? McpActionName => _mcpAction;
+
+    internal void SetMcpCall(string baseTitle, string? argumentSummary, string? server, string? tool, string? action)
+    {
+        if (!string.IsNullOrWhiteSpace(baseTitle)) _mcpTitleBase = baseTitle;
+        if (argumentSummary is not null) _mcpArgumentSummary = argumentSummary;
+        if (!string.IsNullOrWhiteSpace(server)) _mcpServer = server;
+        if (!string.IsNullOrWhiteSpace(tool)) _mcpTool = tool;
+        if (!string.IsNullOrWhiteSpace(action)) _mcpAction = action;
+        RefreshMcpTitle();
+    }
+
+    internal void SetMcpResultSummary(string? summary)
+    {
+        if (string.Equals(_mcpResultSummary, summary, StringComparison.Ordinal)) return;
+        _mcpResultSummary = summary;
+        RefreshMcpTitle();
+    }
+
+    private void RefreshMcpTitle()
+    {
+        if (_mcpTitleBase is null) return;
+        var title = _mcpTitleBase;
+        if (!string.IsNullOrEmpty(_mcpArgumentSummary)) title += " · " + _mcpArgumentSummary;
+        if (!string.IsNullOrEmpty(_mcpResultSummary)) title += " · " + _mcpResultSummary;
+        if (!string.Equals(Title, title, StringComparison.Ordinal)) Title = title;
+    }
 
     /// <summary>子代理的原始任务描述：进度 / 完成通知只带 id，标题沿用 spawn 的那一句。</summary>
     public string? SubagentDescription { get; set; }
@@ -2092,11 +2195,11 @@ public sealed partial class ToolRow : TranscriptRow
     /// 全文已落盘时（store 只放掉自己那份引用）段改挂独立前缀：
     /// 否则行存活期间整份 8M 级正文都被这个区间钉住，落盘等于没释放。
     /// </summary>
-    public void BindOutputBody(string fullText)
+    public void BindOutputBody(string fullText, string? label = null, string? rawBody = null)
     {
         if (_fullOutput.IsSpilled)
         {
-            BindOutputBodyCopy(InlineBodyCopy(fullText));
+            BindOutputBodyCopy(InlineBodyCopy(fullText), label, rawBody);
             return;
         }
         var inlineLength = Math.Min(fullText.Length, SessionRuntime.MaxToolBodyChars);
@@ -2104,12 +2207,31 @@ public sealed partial class ToolRow : TranscriptRow
         if (OutputSection is { } section)
         {
             section.SetBodySlice(fullText, 0, inlineLength, suffix);
+            if (label is not null) section.SetLabel(label);
+            section.SetRawBody(rawBody);
             return;
         }
-        var created = new ToolSection("Output", "output", "");
+        var created = new ToolSection(label ?? "Output", "output", "");
         created.SetBodySlice(fullText, 0, inlineLength, suffix);
+        created.SetRawBody(rawBody);
         OutputSection = created;
         Sections.Add(created);
+    }
+
+    /// <summary>MCP 成功但载荷为空时仍给出结果段，避免展开后只剩输入而看不出结果。</summary>
+    internal ToolSection EnsureOutputSection(string label, string? rawBody)
+    {
+        if (OutputSection is { } existing)
+        {
+            existing.SetLabel(label);
+            existing.SetRawBody(rawBody);
+            return existing;
+        }
+        var created = new ToolSection(label, "output", "");
+        created.SetRawBody(rawBody);
+        OutputSection = created;
+        Sections.Add(created);
+        return created;
     }
 
     /// <summary>内联段正文（上限内原样，超出时截断 + 说明）：落盘后段持有的是这份独立正文。</summary>
@@ -2121,14 +2243,17 @@ public sealed partial class ToolRow : TranscriptRow
         return inlineLength == 0 ? suffix : string.Concat(text.AsSpan(0, inlineLength), suffix);
     }
 
-    private void BindOutputBodyCopy(string body)
+    private void BindOutputBodyCopy(string body, string? label = null, string? rawBody = null)
     {
         if (OutputSection is { } section)
         {
             section.UpdateBody(body);
+            if (label is not null) section.SetLabel(label);
+            section.SetRawBody(rawBody);
             return;
         }
-        var created = new ToolSection("Output", "output", body);
+        var created = new ToolSection(label ?? "Output", "output", body);
+        created.SetRawBody(rawBody);
         OutputSection = created;
         Sections.Add(created);
     }

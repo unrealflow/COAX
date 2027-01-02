@@ -20,7 +20,8 @@ public enum RowSnapshotKind
 }
 
 /// <summary>工具段的最小副本（标签 / 种类 / 正文 / 图片路径）。</summary>
-public sealed record ToolSectionSnapshot(string Label, string Kind, string Body, string? ImagePath);
+public sealed record ToolSectionSnapshot(string Label, string Kind, string Body, string? ImagePath,
+    string? RawBody = null);
 
 /// <summary>用户消息附图的回显信息：只留路径 / MIME / 字节数，base64 在裁剪时释放。</summary>
 public sealed record ImageRefSnapshot(string FilePath, string MimeType, long Bytes);
@@ -127,7 +128,11 @@ public sealed record RowSnapshot
             FoldMode = FoldMode,
         };
         foreach (var section in Sections)
-            row.Sections.Add(new ToolSection(section.Label, section.Kind, section.Body, section.ImagePath));
+        {
+            var restored = new ToolSection(section.Label, section.Kind, section.Body, section.ImagePath);
+            restored.SetRawBody(section.RawBody);
+            row.Sections.Add(restored);
+        }
         row.DiffSection = row.FindSection("diff");
         row.OutputSection = row.FindSection("output");
         row.ImageSection = row.FindSection("image");
