@@ -117,11 +117,15 @@ public sealed class PtyHostClient
     /// <summary>读路径超时（T-05）：宿主半开 / 响应不完整时在超时内判故障（5 秒）。</summary>
     internal const int DefaultReadTimeoutMs = 5000;
 
+    private static long _hostFaults;
     private static int _hostFaultDiagLogged;
 
+    /// <summary>取证：读路径超时 / 超限 / IO 异常次数（进程级累计）。</summary>
+    public static long HostFaultsForTest => Interlocked.Read(ref _hostFaults);
 
     private static void RecordHostFault(string reason)
     {
+        Interlocked.Increment(ref _hostFaults);
         if (Interlocked.Exchange(ref _hostFaultDiagLogged, 1) == 0)
             StartTrace.Mark("pty.host.fault reason=" + reason);
     }
