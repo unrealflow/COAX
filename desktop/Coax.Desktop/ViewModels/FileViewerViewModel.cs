@@ -1,8 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Coax.Desktop.Controls;
 using Coax.Desktop.Services;
 using Coax.Desktop.Services.Ui;
 
@@ -77,6 +79,9 @@ public sealed partial class EditorTab : ObservableObject
     /// <summary>已读入的 Markdown 正文；与 <see cref="CachedLines"/> 互斥。</summary>
     public string? CachedMarkdown { get; set; }
 
+    /// <summary>以 YAML 形状展示的 JSON 文件原始正文；复制整份内容时仍给出磁盘原文。</summary>
+    public string? CachedRawText { get; set; }
+
     /// <summary>缓存对应的文件长度与写入时间；磁盘变更时据此失效。</summary>
     public long CachedLength { get; set; }
 
@@ -89,6 +94,7 @@ public sealed partial class EditorTab : ObservableObject
     {
         CachedLines = null;
         CachedMarkdown = null;
+        CachedRawText = null;
         CachedChars = 0;
         CachedLength = 0;
         CachedWriteTime = default;
@@ -729,7 +735,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     {
         tab ??= ActiveTab;
         if (tab is null) return;
-        string? text = tab.CachedMarkdown;
+        string? text = tab.CachedRawText ?? tab.CachedMarkdown;
         if (text is null && tab.CachedLines is { Count: > 0 } lines)
             text = string.Join("\n", lines.Select(line => line.Source));
         if (text is null)
@@ -892,6 +898,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             EncodingLabel = LabelOf(detectedEncoding);
             // >2 MiB 的文本只按纯文本展示，不再跑语法高亮（大文件高亮是最贵的一段）。
             var lang = text.Length > HighlightLimit ? PlainLang : KindOf(full);
+            var jsonView = lang == "json";
             // 分词一律放后台：几十 KB 的语法高亮也可能占住 UI 线程十几毫秒。
             // 小文件不切「正在解析」文案，避免一次多余的占位闪烁。
             if (text.Length > InlineTokenLimit)
@@ -904,9 +911,19 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
             _ = Task.Run(() =>
             {
                 List<ViewerLine> lines;
+                string? rawText = null;
                 try
                 {
-                    lines = Tokenize(text, lang);
+                    // JSON 复用 JsonTree 的 YAML 形状行模型（与工具详情共用）；解析失败或超出预算时回退普通分词。
+                    if (jsonView && TryBuildJsonLines(text, out var jsonLines))
+                    {
+                        lines = jsonLines;
+                        rawText = text;
+                    }
+                    else
+                    {
+                        lines = Tokenize(text, lang);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -924,10 +941,10 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
                     if (token != _loadGeneration)
                     {
                         // 视图已切走，但页签还在：结果留在缓存里供切回时复用。
-                        if (tab is not null && Tabs.Contains(tab)) CacheLines(tab, lines, length, writeTime);
+                        if (tab is not null && Tabs.Contains(tab)) CacheLines(tab, lines, length, writeTime, rawText);
                         return;
                     }
-                    ApplyLines(lines, tab, length, writeTime);
+                    ApplyLines(lines, tab, length, writeTime, rawText);
                 });
             });
         }
@@ -977,13 +994,14 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
     /// <summary>无高亮的语言标记：<see cref="Scan"/> 见到它直接返回整行一个 Plain 片段。</summary>
     private const string PlainLang = "plain";
 
-    private void ApplyLines(List<ViewerLine> lines, EditorTab? tab, long length, DateTime writeTime)
+    private void ApplyLines(List<ViewerLine> lines, EditorTab? tab, long length, DateTime writeTime,
+        string? rawText = null)
     {
         ClearPreviewBitmap();
         Lines = new ObservableCollection<ViewerLine>(lines);
         Kind = PreviewKind.Text;
         RefreshFind();
-        if (tab is not null) CacheLines(tab, lines, length, writeTime);
+        if (tab is not null) CacheLines(tab, lines, length, writeTime, rawText);
         ApplyTargetLines();
     }
 
@@ -1001,13 +1019,15 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         ScrollToLineRequested?.Invoke(from);
     }
 
-    private void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime)
+    private void CacheLines(EditorTab tab, List<ViewerLine> lines, long length, DateTime writeTime,
+        string? rawText = null)
     {
-        long chars = 0;
+        long chars = rawText?.Length ?? 0;
         foreach (var line in lines) chars += line.Source.Length + (long)line.Tokens.Count * 4;
         SetTabCache(tab, chars);
         tab.CachedLines = lines;
         tab.CachedMarkdown = null;
+        tab.CachedRawText = rawText;
         tab.CachedLength = length;
         tab.CachedWriteTime = writeTime;
         TrimTabCaches(tab);
@@ -1018,6 +1038,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         SetTabCache(tab, markdown.Length);
         tab.CachedMarkdown = markdown;
         tab.CachedLines = null;
+        tab.CachedRawText = null;
         tab.CachedLength = length;
         tab.CachedWriteTime = writeTime;
         TrimTabCaches(tab);
@@ -1064,6 +1085,36 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         }
         return lines;
     }
+
+    /// <summary>JSON 按已有 JsonTree 的 YAML 形状行模型展开；失败返回 false 交给普通分词回退。</summary>
+    private static bool TryBuildJsonLines(string text, out List<ViewerLine> lines)
+    {
+        lines = [];
+        if (!JsonTree.TryBuildLines(text, out var rows)) return false;
+        foreach (var row in rows)
+        {
+            var tokens = new List<CodeToken>(row.Count);
+            var source = new StringBuilder();
+            foreach (var segment in row)
+            {
+                if (segment.Text.Length == 0) continue;
+                source.Append(segment.Text);
+                tokens.Add(new CodeToken(segment.Text, JsonTokenKind(segment.Class)));
+            }
+            lines.Add(new ViewerLine(lines.Count + 1, tokens, source.ToString()));
+        }
+        return lines.Count > 0;
+    }
+
+    private static TokenKind JsonTokenKind(string? segmentClass) => segmentClass switch
+    {
+        "tokKeyword" => TokenKind.Keyword,
+        "tokString" => TokenKind.String,
+        "tokComment" => TokenKind.Comment,
+        "tokNumber" => TokenKind.Number,
+        "tokSymbol" => TokenKind.Symbol,
+        _ => TokenKind.Plain,
+    };
 
     private void BuildBreadcrumbs(string fullPath)
     {
@@ -1125,7 +1176,7 @@ public partial class FileViewerViewModel : ObservableObject, IPaneFreezable
         {
             ".cs" => "cs",
             ".ts" or ".tsx" or ".js" or ".jsx" or ".mjs" => "ts",
-            ".json" or ".jsonc" => "json",
+            ".json" or ".jsonc" or ".json5" => "json",
             ".xml" or ".axaml" or ".xaml" or ".html" or ".csproj" or ".slnx" or ".sln" or ".props" or ".targets" => "xml",
             ".py" => "py",
             ".ps1" or ".sh" or ".bat" or ".cmd" => "sh",

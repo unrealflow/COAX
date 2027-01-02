@@ -5,11 +5,17 @@ using System.Text.Json;
 namespace Coax.Desktop.Controls;
 
 /// <summary>
-/// JSON 卡与工具详情共用的正文判定。完整文档直接接受；被内联截断（尾部带 CapToolBody 的尾注）时
-/// 退到最后一个括号配平、能解析的前缀，让大输出也能按 YAML 形状展示预算内的行。
+/// JSON 卡、工具详情与 Files 查看器共用的正文判定。完整文档直接接受（允许 JSONC 注释与尾逗号）；
+/// 被内联截断（尾部带 CapToolBody 的尾注）时退到最后一个括号配平、能解析的前缀，让大输出也能按 YAML 形状展示预算内的行。
 /// </summary>
 internal static class JsonText
 {
+    internal static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip,
+    };
+
     /// <summary>尾注以「…（」开头；只认已知截断尾注，避免把「JSON + 散文」误判成文档。</summary>
     private static readonly string[] TruncationMarkers = ["\u2026\uFF08", "\u2026("];
 
@@ -65,7 +71,7 @@ internal static class JsonText
     {
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json, DocumentOptions);
             return doc.RootElement.ValueKind switch
             {
                 JsonValueKind.Object => $"object / {doc.RootElement.EnumerateObject().Count()} keys",
@@ -88,7 +94,7 @@ internal static class JsonText
         if (text.Length < 2 || (text[0] != '{' && text[0] != '[')) return false;
         try
         {
-            using var _ = JsonDocument.Parse(text);
+            using var _ = JsonDocument.Parse(text, DocumentOptions);
             return true;
         }
         catch (JsonException)

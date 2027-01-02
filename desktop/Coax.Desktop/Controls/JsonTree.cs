@@ -8,7 +8,7 @@ using Avalonia.Media;
 namespace Coax.Desktop.Controls;
 
 /// <summary>
-/// 工具详情里的 JSON（V2.10）：按 YAML 形状展开成缩进树，键 / 字符串 / 数字 / 标点走主题 token 色。
+/// 工具详情与 Files 查看器里的 JSON（V2.10）：按 YAML 形状展开成缩进树，键 / 字符串 / 数字 / 标点走主题 token 色。
 /// 与 ChatACP 的 <c>.json-card</c> 同职责：结果是一段 JSON 时不再铺原始大括号文本。
 /// </summary>
 public sealed class JsonTree : ContentControl
@@ -83,7 +83,7 @@ public sealed class JsonTree : ContentControl
         if (!JsonText.TryParse(text, out var json, out var truncated)) return false;
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json, JsonText.DocumentOptions);
             var budget = MaxLines;
             switch (doc.RootElement.ValueKind)
             {
