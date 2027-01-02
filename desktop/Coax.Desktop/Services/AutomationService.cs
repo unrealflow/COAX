@@ -1919,6 +1919,15 @@ public sealed class AutomationService : IAsyncDisposable
 
     private async Task<(bool Ok, string Output, string? Error)> GitAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
+        if (RemoteFs.IsRemote)
+        {
+            if (ct.IsCancellationRequested) return (false, "", "git command canceled");
+            var result = SourceControlService.RunResult(_cwd, args.ToArray(), GitTimeoutMs);
+            if (result.Ok) return (true, result.Stdout, null);
+            var remoteError = result.Stderr.Trim();
+            return (false, result.Stdout,
+                remoteError.Length > 0 ? remoteError : $"git exited with code {result.ExitCode}");
+        }
         var psi = new ProcessStartInfo
         {
             FileName = "git",
@@ -1985,10 +1994,12 @@ public sealed class AutomationService : IAsyncDisposable
         var terms = Split(query);
         var scored = new List<(string Rel, int Score)>();
         var seen = 0;
+        IEnumerable<string> files = RemoteFs.IsRemote
+            ? RemoteFs.WalkFilesCached(_cwd, 20_000)
+            : Walk(_cwd).Select(file => Path.GetRelativePath(_cwd, file).Replace('\\', '/'));
 
-        foreach (var file in Walk(_cwd))
+        foreach (var rel in files)
         {
-            var rel = Path.GetRelativePath(_cwd, file).Replace('\\', '/');
             var name = Path.GetFileName(rel);
             var score = 0;
             foreach (var term in terms)
@@ -2021,7 +2032,8 @@ public sealed class AutomationService : IAsyncDisposable
         foreach (var path in SuggestFiles(query ?? "", maxFiles)) files.AddValue(path);
 
         JsonObject git;
-        if (Directory.Exists(Path.Combine(_cwd, ".git")))
+        var gitPath = Path.Combine(_cwd, ".git");
+        if (WorkspaceStore.DirectoryExists(gitPath) || WorkspaceStore.FileExists(gitPath))
         {
             var snapshot = GitSnapshotProviderForTest is { } provider
                 ? await provider(ct).ConfigureAwait(false)

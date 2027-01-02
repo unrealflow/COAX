@@ -57,7 +57,7 @@ public sealed class SessionExportService
         static SessionExportResult Fail(string error) =>
             new(false, null, null, null, null, 0, 0, null, error);
 
-        if (string.IsNullOrWhiteSpace(_workspace) || !Directory.Exists(_workspace))
+        if (string.IsNullOrWhiteSpace(_workspace) || !WorkspaceStore.DirectoryExists(_workspace))
             return Fail(NoWorkspace);
         var snapshot = _resolve(caller, workerId, cwd);
         if (snapshot is null) return Fail(NoSession);
@@ -65,7 +65,7 @@ public sealed class SessionExportService
         try
         {
             var dir = Path.Combine(_workspace, ExportDirName);
-            Directory.CreateDirectory(dir);
+            WorkspaceStore.CreateDirectory(dir);
             var stamp = DateTime.Now.ToString("yyyy-MM-ddTHH-mm-ss");
             var path = Path.Combine(dir, "session-export-" + stamp + ".md");
 
@@ -89,8 +89,7 @@ public sealed class SessionExportService
 
             TranscriptMarkdown.Append(sb, snapshot.Rows, includeThoughts);
             var text = sb.ToString();
-            await File.WriteAllTextAsync(path, text,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct).ConfigureAwait(false);
+            await Task.Run(() => WorkspaceStore.WriteAllText(path, text), ct).ConfigureAwait(false);
 
             var bytes = Encoding.UTF8.GetByteCount(text);
             var relative = ExportDirName + "/" + Path.GetFileName(path);

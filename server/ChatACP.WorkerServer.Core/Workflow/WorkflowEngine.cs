@@ -24,6 +24,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using ChatACP.WorkerServer.Core.Workflow.Rhai;
+using ChatACP.WorkerServer.Core.Workers;
 using RhaiValidate = ChatACP.WorkerServer.Core.Workflow.Rhai.Validate;
 
 namespace ChatACP.WorkerServer.Core.Workflow;
@@ -250,31 +251,30 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                  })
         {
             if (dir is null) continue;
-            string[] entries;
+            HostFileEntry[] entries;
             try
             {
-                entries = Directory.Exists(dir)
-                    ? Directory.GetFiles(dir)
-                        .Where(f => f.EndsWith(".rhai", StringComparison.OrdinalIgnoreCase)).ToArray()
+                entries = HostIo.DirectoryExists(dir)
+                    ? HostIo.ListFiles(dir)
+                        .Where(f => f.Path.EndsWith(".rhai", StringComparison.OrdinalIgnoreCase)).ToArray()
                     : [];
             }
             catch
             {
                 continue;
             }
-            foreach (var fname in entries.Take(WorkflowLibrary.MaxFilesPerRoot))
+            foreach (var entry in entries.Take(WorkflowLibrary.MaxFilesPerRoot))
             {
                 try
                 {
-                    var st = new FileInfo(fname);
-                    if (!st.Exists) continue;
+                    var fname = entry.Path;
                     var stem = Path.GetFileNameWithoutExtension(fname);
                     outList.Add(new WorkflowScriptCatalogEntry
                     {
                         ScriptFile = WorkflowLibrary.RefOf(storage, stem),
                         Stem = stem,
                         Storage = storage,
-                        UpdatedAt = new DateTimeOffset(st.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
+                        UpdatedAt = entry.LastWriteUtcTicksMs,
                     });
                 }
                 catch
@@ -745,7 +745,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         foreach (var (storage, dir) in dirs)
         {
             var filePath = Path.Combine(dir, $"{parsed.Stem}.rhai");
-            if (!File.Exists(filePath)) continue;
+            if (!HostIo.FileExists(filePath)) continue;
             // win32 大小写不敏感：'Foobar' 与 'foobar' 是同一物理文件。
             var existing = _workflows.Values.FirstOrDefault(s => SameFilePath(s.FilePath, filePath));
             if (existing is not null) return existing;
@@ -922,7 +922,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         {
             path = RequireWorkflow(workflowId).FilePath;
         }
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return (path, false);
+        if (string.IsNullOrEmpty(path) || HostIo.IsRemote || !File.Exists(path)) return (path, false);
         try
         {
             if (OperatingSystem.IsWindows())
@@ -973,10 +973,10 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                     throw new WorkerServerException(ErrorCodes.NoWorkspace, "no workspace open");
                 }
                 var dir = Path.Combine(wsPath!, ".vscode", "workers");
-                Directory.CreateDirectory(dir);
+                HostIo.CreateDirectory(dir);
                 path = Path.Combine(dir,
                     $"workflow-{SanitizeFileName(slot.Name)}-export-{WorkflowStamp(NowMs())}.rhai");
-                File.WriteAllText(path, slot.Script);
+                WriteHostText(path, slot.Script);
             }
             FireSafe(() => _sink.WorkflowExported(workspaceId, workflowId, path));
             return path;
@@ -1679,9 +1679,9 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             FireChange(workspaceId);
             return existing.WorkflowId;
         }
-        if (File.Exists(filePath))
+        if (HostIo.FileExists(filePath))
         {
-            var diskContent = File.ReadAllText(filePath);
+            var diskContent = ReadHostText(filePath) ?? "";
             if (diskContent == script)
             {
                 var sameSlot = new WorkflowSlot
@@ -1969,8 +1969,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             if (_scratchDir is null) throw new RhaiRuntimeException("no scratch directory available");
             if (!ScratchNameRegex().IsMatch(name))
                 throw new RhaiRuntimeException($"invalid scratch file name: {name}");
-            Directory.CreateDirectory(_scratchDir);
-            File.WriteAllText(Path.Combine(_scratchDir, name), content);
+            HostIo.CreateDirectory(_scratchDir);
+            WriteHostText(Path.Combine(_scratchDir, name), content);
             return Task.FromResult($"scratch/{name}");
         }
 
@@ -1979,7 +1979,9 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             if (_scratchDir is null) throw new RhaiRuntimeException("no scratch directory available");
             if (!ScratchNameRegex().IsMatch(name))
                 throw new RhaiRuntimeException($"invalid scratch file name: {name}");
-            return Task.FromResult(File.ReadAllText(Path.Combine(_scratchDir, name)));
+            var bytes = HostIo.ReadBytes(Path.Combine(_scratchDir, name))
+                        ?? throw new FileNotFoundException("scratch file not found", name);
+            return Task.FromResult(Encoding.UTF8.GetString(bytes));
         }
 
         public Task<string> GitDiffSinceAsync(string commit, CancellationToken ct)
@@ -2150,7 +2152,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             lock (_reportGate)
             {
                 var dir = Path.Combine(root!, ".vscode", "workers");
-                Directory.CreateDirectory(dir);
+                HostIo.CreateDirectory(dir);
                 var file = Path.Combine(dir,
                     $"workflow-{SanitizeFileName(slot.Name)}-sv-{WorkflowStamp(StartedAtOf(run))}.md");
                 var lines = new List<string>
@@ -2196,7 +2198,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                     lines.Add("```");
                 }
                 lines.Add("");
-                File.WriteAllText(file, string.Join("\n", lines));
+                WriteHostText(file, string.Join("\n", lines));
                 PruneWorkflowExports(dir, slot.Name);
                 return file;
             }
@@ -2230,8 +2232,8 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         try
         {
             var prefix = $"workflow-{SanitizeFileName(name)}-sv-";
-            var files = Directory.GetFiles(dir)
-                .Select(Path.GetFileName)
+            var files = HostIo.ListFiles(dir)
+                .Select(entry => Path.GetFileName(entry.Path))
                 .Where(f => f is not null
                     && f.StartsWith(prefix, StringComparison.Ordinal)
                     && f.EndsWith(".md", StringComparison.Ordinal))
@@ -2241,7 +2243,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
             var excess = files.Count - MaxWorkflowExports;
             for (int i = 0; i < Math.Max(0, excess); i++)
             {
-                try { File.Delete(Path.Combine(dir, files[i])); }
+                try { HostIo.DeleteFile(Path.Combine(dir, files[i])); }
                 catch { }
             }
         }
@@ -2277,16 +2279,7 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
         var removedActive = new List<WorkflowSlot>();
         foreach (var s in snapshot)
         {
-            FileInfo fi;
-            try
-            {
-                fi = new FileInfo(s.FilePath);
-            }
-            catch
-            {
-                continue;
-            }
-            if (!fi.Exists)
+            if (!HostIo.FileExists(s.FilePath))
             {
                 // 已打开的文件被外部删除：若 idle → 撤槽；当前编辑器 → 回退 builtin。
                 lock (_gate)
@@ -2302,14 +2295,16 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
                 changedWs.Add(s.WorkspaceId);
                 continue;
             }
-            var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            var mtime = MtimeOf(s.FilePath);
             if (mtime <= s.DiskMtimeMs) continue;
             lock (_gate)
             {
                 if (s.Dirty) continue;
                 try
                 {
-                    s.Script = File.ReadAllText(s.FilePath);
+                    var text = ReadHostText(s.FilePath);
+                    if (text is null) continue;
+                    s.Script = text;
                     try { s.Name = Meta.ExtractMeta(s.Script).Name; }
                     catch { }
                     s.UpdatedAt = mtime;
@@ -2401,11 +2396,34 @@ public sealed partial class WorkflowEngine : IWorkflowEngine, IDisposable
     {
         try
         {
-            return new DateTimeOffset(new FileInfo(filePath).LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            var dir = Path.GetDirectoryName(filePath);
+            if (string.IsNullOrEmpty(dir) || !HostIo.DirectoryExists(dir)) return 0;
+            var name = Path.GetFileName(filePath);
+            foreach (var entry in HostIo.ListFiles(dir))
+            {
+                if (string.Equals(Path.GetFileName(entry.Path), name, StringComparison.OrdinalIgnoreCase))
+                    return entry.LastWriteUtcTicksMs;
+            }
+            return 0;
         }
         catch
         {
             return 0;
         }
+    }
+
+    /// <summary>读工作区/库文本：本机走文件系统，SSH 模式经 HostIo 读远端；不存在返回 null。</summary>
+    private static string? ReadHostText(string path)
+    {
+        var bytes = HostIo.ReadBytes(path);
+        return bytes is null ? null : Encoding.UTF8.GetString(bytes);
+    }
+
+    /// <summary>写工作区/库文本：本机走文件系统，SSH 模式经 HostIo 落远端并自动建父目录。</summary>
+    private static void WriteHostText(string path, string text)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) HostIo.CreateDirectory(dir);
+        HostIo.WriteBytes(path, Encoding.UTF8.GetBytes(text));
     }
 }

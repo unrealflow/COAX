@@ -17,7 +17,7 @@ public sealed record TaskDefinition(
     string? ShellExecutable);
 
 /// <summary>任务执行结果；<see cref="Output"/> 已合并 stdout 与 stderr。</summary>
-/// <param name="LogPath">验证日志 <c>.chatacp/validation/last.log</c>（仅 <see cref="TaskRunOptions.LogLabel"/> 非空时写）。</param>
+/// <param name="LogPath">验证日志 <c>.vscode/.wci/validation/last.log</c>（仅 <see cref="TaskRunOptions.LogLabel"/> 非空时写）。</param>
 public sealed record TaskRunResult(
     bool Ok, int? ExitCode, string Output, string? Error, long DurationMs, string? LogPath = null);
 
@@ -25,7 +25,7 @@ public sealed record TaskRunResult(
 /// <param name="InputText">喂给脚本的正文（Primary 输出）；非空时走 stdin + 临时文件 + 环境变量三路。</param>
 /// <param name="InputLabel">临时输入文件名标签（默认 input）。</param>
 /// <param name="ExtraEnv">额外环境变量（如 <c>CHATACP_TURN_ID</c>）。</param>
-/// <param name="LogLabel">非空时把输出写成 <c>.chatacp/validation/&lt;label&gt;-&lt;ts&gt;.log</c> 与 <c>last.log</c>。</param>
+/// <param name="LogLabel">非空时把输出写成 <c>.vscode/.wci/validation/&lt;label&gt;-&lt;ts&gt;.log</c> 与 <c>last.log</c>。</param>
 public sealed record TaskRunOptions(
     int TimeoutMs = 600_000, int MaxLogBytes = 0,
     string? InputText = null, string? InputLabel = null,
