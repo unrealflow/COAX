@@ -30,21 +30,7 @@ internal sealed class AgentCompactionLog
     public AgentCompactionLog(string? folder = null) => _folder = folder ?? ResolveFolder();
 
     /// <summary>默认目录：<c>COAX_COMPACT_LOG_DIR</c> → 应用日志目录；都不可用时返回 null（关闭日志）。</summary>
-    public static string? ResolveFolder()
-    {
-        try
-        {
-            var raw = Environment.GetEnvironmentVariable("COAX_COMPACT_LOG_DIR");
-            if (!string.IsNullOrWhiteSpace(raw)) return Path.GetFullPath(raw);
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Coax", "logs");
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    public static string? ResolveFolder() => MemoryLog.ResolveFolder("COAX_COMPACT_LOG_DIR");
 
     public void Write(string message)
     {

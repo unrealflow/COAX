@@ -3,7 +3,7 @@ namespace Coax.Desktop.Services;
 /// <summary>
 /// U-05：进程级内存收口阈值与调度常量的单一来源。
 /// <para>键与默认值全部取自原 <see cref="MemoryGuard"/> 静态字段，语义不变；环境变量在类型初始化时
-/// 读取一次，测试可经可写属性覆盖并由 <see cref="ResetForTest"/> 集中复位。</para>
+/// 读取一次，阈值可由可写属性覆盖。</para>
 /// <para>与 <c>Coax.Acp.SessionMemoryBudget</c>（每会话行 / 字符 / 字节预算）分域，不合并。</para>
 /// </summary>
 public static class MemoryPolicy
@@ -122,18 +122,6 @@ public static class MemoryPolicy
     public static long FragCompactBytes => FragCompactMb * Mb;
     public static long LohCompactBytes => LohCompactMb * Mb;
 
-    /// <summary>集中复位：阈值覆盖回到环境变量 / 默认值，并复位 <see cref="MemoryGuard"/> 的静态测试状态。</summary>
-    public static void ResetForTest()
-    {
-        Volatile.Write(ref _gapCompactMb, -1);
-        Volatile.Write(ref _fragCompactMb, -1);
-        Volatile.Write(ref _lohCompactMb, -1);
-        Volatile.Write(ref _compactPauseBudgetMs, -1);
-        Volatile.Write(ref _commitCompactMb, -1);
-        Volatile.Write(ref _busyCompactMb, -1);
-        Volatile.Write(ref _compactIntervalMs, -1);
-        MemoryGuard.ResetStateForTest();
-    }
 
     private static int ReadEnvInt(string name, int fallback)
     {

@@ -8,7 +8,7 @@ namespace Coax.Desktop.Services;
 /// 由这里补回「日志是读端首块」的进程内语义，控件读循环只需面对一条连续字节流。
 /// 日志已在宿主侧清洗（终端查询序列被剔除），实时帧原样透传。
 /// </summary>
-internal sealed class ReplayPrefixStream : Stream
+internal sealed class ReplayPrefixStream : ReadOnlyStream
 {
     private readonly Stream _inner;
     private readonly byte[] _prefix;
@@ -46,15 +46,6 @@ internal sealed class ReplayPrefixStream : Stream
         return read;
     }
 
-    public override bool CanRead => true;
-    public override bool CanSeek => false;
-    public override bool CanWrite => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-    public override void Flush() { }
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
     /// <summary>底层流与连接归会话所有，这里不释放。</summary>
     protected override void Dispose(bool disposing) => base.Dispose(disposing);

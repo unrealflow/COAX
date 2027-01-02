@@ -240,11 +240,11 @@ internal static class MemoryLog
         }
     }
 
-    private static string? ResolveFolder()
+    internal static string? ResolveFolder(string? envName = null)
     {
         try
         {
-            var raw = Environment.GetEnvironmentVariable("COAX_MEM_LOG_DIR");
+            var raw = Environment.GetEnvironmentVariable(envName ?? "COAX_MEM_LOG_DIR");
             if (!string.IsNullOrWhiteSpace(raw)) return Path.GetFullPath(raw);
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

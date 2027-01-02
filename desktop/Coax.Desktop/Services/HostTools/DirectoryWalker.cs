@@ -12,12 +12,6 @@ internal static class DirectoryWalker
     /// <summary>单次遍历的全局条目预算（B1-5 / S-13）；超限停止并令调用方标注 <c>truncated</c>。</summary>
     internal const int WalkMaxEntries = 200_000;
 
-    /// <summary>测试钩子：覆盖遍历条目预算（缩小后验证 truncated 路径）。</summary>
-    internal static int? WalkMaxEntriesForTest { get; set; }
-
-    /// <summary>测试钩子：返回 true 时在枚举该目录时注入异常（验证 enumErrors / truncated，P2-2）。</summary>
-    internal static Func<string, bool, bool>? ForceEnumErrorForTest { get; set; }
-
     internal sealed class WalkState
     {
         public int Entries;
@@ -79,8 +73,6 @@ internal static class DirectoryWalker
         IEnumerator<string>? enumerator = null;
         try
         {
-            if (ForceEnumErrorForTest is { } hook && hook(dir, dirsOnly))
-                throw new IOException("injected enumeration failure");
             enumerator = dirsOnly
                 ? Directory.EnumerateDirectories(dir).GetEnumerator()
                 : Directory.EnumerateFiles(dir).GetEnumerator();
@@ -98,7 +90,7 @@ internal static class DirectoryWalker
                     break;
                 }
                 result.Add(enumerator.Current);
-                if (++state.Entries >= (WalkMaxEntriesForTest ?? WalkMaxEntries))
+                if (++state.Entries >= WalkMaxEntries)
                 {
                     state.MarkTruncated("entries");
                     break;

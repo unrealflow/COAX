@@ -423,11 +423,6 @@ public static class FeishuCard
         {
             return (false, "", ex.Message);
         }
-        if (RunnerForTest is { } runner)
-        {
-            try { return runner(psi); }
-            catch (Exception ex) { return (false, "", ex.GetType().Name); }
-        }
 
         try
         {
@@ -451,9 +446,6 @@ public static class FeishuCard
             return (false, "", ex.GetType().Name);
         }
     }
-
-    /// <summary>单测钩子：替代真实进程执行，参数为已构造好的启动信息。</summary>
-    internal static Func<ProcessStartInfo, (bool Ok, string Stdout, string Stderr)>? RunnerForTest { get; set; }
 
     /// <summary>P2-10：shim 入口解析正则超时（与 HostToolBridge.RegexMatchTimeout 同值 2 s；测试可缩短）。</summary>
     internal static TimeSpan ShimRegexTimeout { get; set; } = TimeSpan.FromSeconds(2);

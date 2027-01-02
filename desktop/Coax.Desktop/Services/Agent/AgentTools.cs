@@ -126,7 +126,6 @@ public sealed class AgentTools
     public const int DefaultMaxBytes = 256 * 1024;
     public const int MaxReadBytes = 1024 * 1024;
     public const int DefaultGrepResults = AgentGrep.DefaultLimit;
-    public const int MaxGrepResults = AgentGrep.MaxLimit;
     public const int MaxTodos = 50;
     public const int DefaultAutomationLimit = 100;
     public const int MaxAutomationRows = 500;
@@ -154,10 +153,6 @@ public sealed class AgentTools
         _registry = registry;
         _backend = backend;
     }
-
-    internal IAgentToolHost HostForTests => _host;
-
-    internal CoaxCommandRegistry? RegistryForTests => _registry;
 
     /// <summary>新用户回合：重置「每轮最多 1 个 create_session」限额；自动继续轮拒绝需授权命令。</summary>
     public void BeginTurn(bool autoContinue = false)

@@ -2097,9 +2097,6 @@ public sealed class AutomationService : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>B4-2：集中复位进程级 cron 静态状态（测试隔离；同时停计时器）。</summary>
-    internal static void ResetForTest() => Host.ResetForTest();
-
     private static readonly string[] SkipDirs =
         [".git", "bin", "obj", "node_modules", ".vs", "dist", "artifacts", ".playwright-cli", ".tmp"];
 

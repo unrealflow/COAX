@@ -464,7 +464,7 @@ public static class ProfileCatalog
             list.Add(new TerminalProfileConfig(id, name, path, args, "detected"));
         }
 
-        Add("pwsh", "PowerShell 7", FindOnPath("pwsh.exe"));
+        Add("pwsh", "PowerShell 7", TerminalHost.FindOnPath("pwsh.exe"));
         var winPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
             "WindowsPowerShell", "v1.0", "powershell.exe");
         Add("powershell", "Windows PowerShell", winPs);
@@ -492,7 +492,7 @@ public static class ProfileCatalog
                 Add("wsl-" + Slug(distro), "WSL · " + distro, wsl, "-d \"" + distro + "\"");
         }
 
-        Add("nushell", "NuShell", FindOnPath("nu.exe"));
+        Add("nushell", "NuShell", TerminalHost.FindOnPath("nu.exe"));
         return list;
     }
 
@@ -530,24 +530,5 @@ public static class ProfileCatalog
         foreach (var c in text.ToLowerInvariant())
             sb.Append(char.IsLetterOrDigit(c) ? c : '-');
         return sb.ToString().Trim('-');
-    }
-
-    private static string? FindOnPath(string fileName)
-    {
-        var pathExts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE")
-            .Split(';', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "")
-                     .Split(';', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!Directory.Exists(dir)) continue;
-            var full = Path.Combine(dir, fileName);
-            if (File.Exists(full)) return full;
-            foreach (var ext in pathExts)
-            {
-                var withExt = Path.Combine(dir, fileName + ext.ToLowerInvariant());
-                if (File.Exists(withExt)) return withExt;
-            }
-        }
-        return null;
     }
 }

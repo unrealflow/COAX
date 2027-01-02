@@ -59,12 +59,9 @@ public static class CronPrecheck
     }
 
     private const int DrainWaitTimeoutMs = 2000;
-    private static int _outstandingDrains;
-    internal static int OutstandingDrainsForTest => Volatile.Read(ref _outstandingDrains);
 
     private static async Task DrainAsync(StreamReader reader)
     {
-        Interlocked.Increment(ref _outstandingDrains);
         try
         {
             var buffer = new char[8192];
@@ -75,10 +72,6 @@ public static class CronPrecheck
         catch (Exception)
         {
             // 超时杀进程后管道关闭：结束排空即可。
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _outstandingDrains);
         }
     }
 

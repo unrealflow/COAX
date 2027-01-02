@@ -365,10 +365,6 @@ public sealed class HostToolBridge : IAsyncDisposable
         return false;
     }
 
-    /// <summary>工具名是否允许 TODO 专用凭据调用（越权拒绝，B1-3 / S-09）。</summary>
-    internal static bool TodoTokenAllows(string name, bool todoOnly) =>
-        !todoOnly || Array.IndexOf(TodoTools, name) >= 0;
-
     /// <summary>有界读取请求体（B1-5 / S-13）：超过 1 MiB 字符返回 <c>(null, true)</c>。</summary>
     private static async Task<(string? Body, bool TooLarge)> ReadBodyAsync(HttpListenerRequest request,
         CancellationToken ct)
@@ -1172,29 +1168,7 @@ public sealed class HostToolBridge : IAsyncDisposable
         var result = await read(Str(a, "tabId"), ct).ConfigureAwait(false);
         if (result["error"] is not null) throw new AcpException(
             result["error"]!.GetValue<string>(), result["code"]?.GetValue<string>() ?? "NO_TERMINAL");
-        var reply = new JsonObject
-        {
-            ["tabId"] = result["tabId"]?.DeepClone(),
-            ["title"] = result["title"]?.DeepClone(),
-            ["cwd"] = result["cwd"]?.DeepClone(),
-            ["running"] = result["running"]?.DeepClone(),
-        };
-        switch (field)
-        {
-            case "selection":
-                reply["selection"] = result["selection"]?.DeepClone() ?? "";
-                break;
-            case "cwd":
-                break;
-            default:
-                reply["historyEnabled"] = result["historyEnabled"]?.DeepClone() ?? false;
-                reply["lastCommand"] = result["lastCommand"]?.DeepClone();
-                reply["exitCode"] = result["exitCode"]?.DeepClone();
-                reply["output"] = result["lastOutput"]?.DeepClone() ?? "";
-                reply["outputTruncated"] = result["lastOutputTruncated"]?.DeepClone() ?? false;
-                break;
-        }
-        return reply;
+        return HostToolJson.TerminalContext(result, field);
     }
 
     /// <summary>
@@ -1246,19 +1220,6 @@ public sealed class HostToolBridge : IAsyncDisposable
     /// <summary>单次遍历的全局条目预算（B1-5 / S-13）；超限停止并令调用方标注 <c>truncated</c>。</summary>
     internal const int WalkMaxEntries = DirectoryWalker.WalkMaxEntries;
 
-    /// <summary>测试钩子：覆盖遍历条目预算（缩小后验证 truncated 路径）。</summary>
-    internal static int? WalkMaxEntriesForTest
-    {
-        get => DirectoryWalker.WalkMaxEntriesForTest;
-        set => DirectoryWalker.WalkMaxEntriesForTest = value;
-    }
-
-    /// <summary>测试钩子：返回 true 时在枚举该目录时注入异常（验证 enumErrors / truncated，P2-2）。</summary>
-    internal static Func<string, bool, bool>? ForceEnumErrorForTest
-    {
-        get => DirectoryWalker.ForceEnumErrorForTest;
-        set => DirectoryWalker.ForceEnumErrorForTest = value;
-    }
 
     private static void AddTruncation(JsonObject result, WalkState state) => HostToolJson.AddTruncation(result, state);
 

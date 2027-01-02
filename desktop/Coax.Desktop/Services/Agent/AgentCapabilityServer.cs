@@ -187,7 +187,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
 
         JsonNode? payload;
         try { payload = JsonNode.Parse(body); }
-        catch (JsonException) { return (200, Error(null, -32700, "parse error").ToJsonString()); }
+        catch (JsonException) { return (200, JsonRpc.Error(null, -32700, "parse error").ToJsonString()); }
         if (payload is JsonArray batch)
         {
             var results = new JsonArray();
@@ -220,7 +220,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         switch (method)
         {
             case "initialize":
-                return Result(id, new JsonObject
+                return JsonRpc.Result(id, new JsonObject
                 {
                     ["protocolVersion"] = (string?)parms["protocolVersion"] is { Length: > 0 } requested
                         ? requested
@@ -233,7 +233,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
             case "notifications/cancelled":
                 return null;
             case "ping":
-                return Result(id, new JsonObject());
+                return JsonRpc.Result(id, new JsonObject());
             case "tools/list":
             {
                 var tools = new JsonArray();
@@ -246,7 +246,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
                         ["inputSchema"] = tool.Schema.DeepClone(),
                     });
                 }
-                return Result(id, new JsonObject { ["tools"] = tools });
+                return JsonRpc.Result(id, new JsonObject { ["tools"] = tools });
             }
             case "tools/call":
             {
@@ -272,11 +272,11 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
                 }
             }
             case "resources/list":
-                return Result(id, new JsonObject { ["resources"] = new JsonArray() });
+                return JsonRpc.Result(id, new JsonObject { ["resources"] = new JsonArray() });
             case "prompts/list":
-                return Result(id, new JsonObject { ["prompts"] = new JsonArray() });
+                return JsonRpc.Result(id, new JsonObject { ["prompts"] = new JsonArray() });
             default:
-                return Error(id, -32601, "method not found: " + method);
+                return JsonRpc.Error(id, -32601, "method not found: " + method);
         }
     }
 
@@ -301,7 +301,7 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
                 });
             }
         }
-        return Result(id, new JsonObject
+        return JsonRpc.Result(id, new JsonObject
         {
             ["content"] = content,
             ["isError"] = isError,
@@ -309,19 +309,6 @@ public sealed class AgentCapabilityServer : IAsyncDisposable
         });
     }
 
-    private static JsonObject Result(JsonNode? id, JsonObject result) => new()
-    {
-        ["jsonrpc"] = "2.0",
-        ["id"] = id,
-        ["result"] = result,
-    };
-
-    private static JsonObject Error(JsonNode? id, int code, string message) => new()
-    {
-        ["jsonrpc"] = "2.0",
-        ["id"] = id,
-        ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
-    };
 
     // ───────────────────────────── 工具清单 ─────────────────────────────
 

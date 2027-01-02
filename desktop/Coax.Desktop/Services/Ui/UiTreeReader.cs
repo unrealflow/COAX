@@ -69,7 +69,6 @@ internal static class UiTreeReader
 {
     private const int MaxDepth = 40;
     private const int MaxScanned = 20_000;
-    private const int DefaultInteractiveLimit = 400;
     private const int MaxLabelChars = 48;
     private const int MaxValueChars = 200;
 
@@ -195,15 +194,6 @@ internal static class UiTreeReader
         string candidate;
         do { candidate = id + "#" + suffix++; } while (!used.Add(candidate));
         return candidate;
-    }
-
-    /// <summary>Pure helper used by the duplicate-id unit test and by snapshot dedupe.</summary>
-    internal static IReadOnlyList<string> MakeUnique(IReadOnlyList<string> ids)
-    {
-        var used = new HashSet<string>(StringComparer.Ordinal);
-        var result = new string[ids.Count];
-        for (var i = 0; i < ids.Count; i++) result[i] = UniqueId(ids[i], used);
-        return result;
     }
 
     /// <summary>

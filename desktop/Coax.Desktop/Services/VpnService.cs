@@ -185,8 +185,6 @@ public sealed class VpnService : IAsyncDisposable
         bool AutoStart, int RefreshIntervalHours, string Mode, string Secret,
         IReadOnlyList<string> CoreAllowedHosts, string? CoreSha256);
 
-    internal static VpnConfig ReadConfigForTest() => ReadConfig();
-
     private static VpnConfig ReadConfig()
     {
         try
@@ -442,9 +440,6 @@ public sealed class VpnService : IAsyncDisposable
         return _status;
     }
 
-    /// <summary>测试用下载流钩子（跳过真实网络）；生产路径为 null。</summary>
-    internal static Func<Uri, CancellationToken, Task<Stream>>? DownloadStreamForTest { get; set; }
-
     internal sealed record CoreDownloadResult(string? Error, long Size);
 
     /// <summary>
@@ -478,20 +473,12 @@ public sealed class VpnService : IAsyncDisposable
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            Stream src;
-            if (DownloadStreamForTest is { } hook)
-            {
-                src = await hook(uri, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                // 内核 47MB 级：这里的超时必须长于 API 的 8s，否则必然半途超时
-                client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-                client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Coax.Desktop/1.0");
-                res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                res.EnsureSuccessStatusCode();
-                src = await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            }
+            // 内核 47MB 级：这里的超时必须长于 API 的 8s，否则必然半途超时
+            client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Coax.Desktop/1.0");
+            res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            res.EnsureSuccessStatusCode();
+            Stream src = await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
             string actual;
             long size;

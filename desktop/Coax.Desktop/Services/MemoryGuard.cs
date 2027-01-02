@@ -152,7 +152,6 @@ public static class MemoryGuard
     {
         var sizes = new List<long>();
         if (!DiagnosticsEnabled || !OperatingSystem.IsWindows()) return sizes;
-        Interlocked.Increment(ref _bigRegionScans);
         try
         {
             var infoSize = (UIntPtr)Marshal.SizeOf<MEMORY_BASIC_INFORMATION>();
@@ -208,7 +207,6 @@ public static class MemoryGuard
     private static readonly object WorkerGate = new();
     private static Thread? _workerThread;
     private static CancellationTokenSource? _workerCts;
-    private static long _workerTicks;
 
     private static readonly bool DiagnosticsDefaultEnabled =
         string.Equals(Environment.GetEnvironmentVariable("COAX_MEM_DIAG"), "1", StringComparison.Ordinal);
@@ -219,7 +217,6 @@ public static class MemoryGuard
     /// </summary>
     public static bool DiagnosticsEnabled { get; internal set; } = DiagnosticsDefaultEnabled;
 
-    private static long _bigRegionScans;
 
     private static long _pendingGen;
     private static long _handledGen;
@@ -545,7 +542,6 @@ public static class MemoryGuard
         while (!token.IsCancellationRequested)
         {
             if (token.WaitHandle.WaitOne(MemoryPolicy.TickMs)) break;
-            Interlocked.Increment(ref _workerTicks);
             try { Sample(); } catch { /* 计量失败不影响收口 */ }
             try { MemoryLog.Tick(); } catch { }
             try { LogTick(); } catch { }
@@ -1143,110 +1139,6 @@ public static class MemoryGuard
     private static long CompactIntervalMs(int noGain, int pauseBackoff) =>
         (long)(MemoryPolicy.CompactIntervalMs *
                (1 << Math.Min(6, Math.Min(4, noGain) + Math.Min(2, pauseBackoff))));
-
-    /// <summary>
-    /// 单测：执行一次与 <see cref="ServicePending"/> 相同的收尾 GC，返回回收前读数、GC 后刷新读数、
-    /// 两侧采样版本号，以及本次 EX2 刷新是否成功。版本号递增即证明 after 来自 GC 后的新采样。
-    /// </summary>
-    internal static (Snapshot Before, Snapshot After, long BeforeVersion, long AfterVersion, bool Refreshed)
-        CollectOnceForTest(int waitBudgetMs = 120)
-    {
-        // 与 ServicePending 同一闸门；单测独占集合，等闸门而不是静默跳过。
-        var deadline = Environment.TickCount64 + 10_000;
-        while (!TryEnterGate())
-        {
-            if (Environment.TickCount64 >= deadline)
-                throw new TimeoutException("memory guard gate busy");
-            Thread.Sleep(1);
-        }
-        try
-        {
-            var before = ReadSnapshot();
-            var beforeVersion = Volatile.Read(ref _sampleVersion);
-            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.Default;
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
-            GC.WaitForPendingFinalizers();
-            WaitHeapSettled(waitBudgetMs);
-            var after = ReadSnapshotCore(refreshCounters: true, out var refreshed);
-            var afterVersion = Volatile.Read(ref _sampleVersion);
-            return (before, after, beforeVersion, afterVersion, refreshed);
-        }
-        finally
-        {
-            Volatile.Write(ref _collecting, 0);
-        }
-    }
-
-    /// <summary>单测：验证 commit 超线可独立触发压缩（gap=frag=0）与冷却期行为。</summary>
-    internal static bool CompactDueForTest(long privateMb, long gapMb, long fragMb) =>
-        CompactDue(new Snapshot(privateMb, 0, -1, 0, 0, fragMb * Mb, gapMb * Mb, 0, 0, 0));
-
-    internal static void ResetCompactCooldownForTest() =>
-        Volatile.Write(ref _lastCompactTicks, 0);
-
-    internal static void MarkCompactCooldownForTest() =>
-        Volatile.Write(ref _lastCompactTicks, Environment.TickCount64);
-
-    /// <summary>单测：忽略空闲门槛执行一次收尾，验证完成回调（不启动后台 worker）。</summary>
-    internal static void ServicePendingForTest()
-    {
-        Volatile.Write(ref _lastInputTicks, 0);
-        Volatile.Write(ref _lastLayoutTicks, 0);
-        Volatile.Write(ref _lastFinishTicks, 0);
-        ServicePending();
-    }
-
-    internal static long CommitCompactMbForTest => CommitCompactMb;
-
-    /// <summary>单测：提交触发线（MB），已含压缩后底座的余量。</summary>
-    internal static long CommitTriggerMbForTest => CommitTriggerMb();
-
-    /// <summary>单测：设置压缩后底座（模拟一次压缩留下的专用提交水平）。</summary>
-    internal static void SetCommitBaseMbForTest(long mb) => Volatile.Write(ref _commitBaseMb, mb);
-
-    internal static long BusyCompactPrivateMbForTest => BusyCompactPrivateMb;
-
-    /// <summary>单测入口：回合中是否让路只取决于当前私有提交与兜底阈值。</summary>
-    internal static bool DeferringCompactionForTest(long privateMb) => privateMb < BusyCompactPrivateMb;
-
-    internal static long GapCompactBytesForTest => GapCompactBytes;
-
-    internal static long CompactIntervalMsForTest(int noGain, int pauseBackoff) =>
-        CompactIntervalMs(noGain, pauseBackoff);
-
-    /// <summary>单测入口：压缩前的 UI 空闲门槛（硬上限内侧一等 250 ms）。</summary>
-    internal static int CompactIdleGateMsForTest(long privateMb) =>
-        CompactIdleGateMs(new Snapshot(privateMb, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-
-    internal static long FragCompactBytesForTest => FragCompactBytes;
-
-    /// <summary>代价守卫（U-05）：<see cref="LargePrivateRegionsMb"/> 实际执行扫描的次数。</summary>
-    internal static long BigRegionsScansForTest => Volatile.Read(ref _bigRegionScans);
-
-    /// <summary>单测：后台 worker 已完成的 tick 数（Stop 后不再增长）。</summary>
-    internal static long WorkerTicksForTest => Volatile.Read(ref _workerTicks);
-
-    /// <summary>单测：worker 当前是否存活。</summary>
-    internal static bool WorkerRunningForTest
-    {
-        get
-        {
-            lock (WorkerGate) return _started == 1 && _workerThread is { IsAlive: true };
-        }
-    }
-
-    /// <summary>U-05：集中复位静态测试状态（由 <see cref="MemoryPolicy.ResetForTest"/> 调用）。</summary>
-    internal static void ResetStateForTest()
-    {
-        _compactPauseBackoff = 0;
-        _compactNoGain = 0;
-        Volatile.Write(ref _commitBaseMb, 0);
-        Volatile.Write(ref _commitEvalPending, 0);
-        Volatile.Write(ref _lastReliefTicks, Environment.TickCount64);
-        Volatile.Write(ref _lastCompactTicks, 0);
-        Volatile.Write(ref _bigRegionScans, 0);
-        DiagnosticsEnabled = DiagnosticsDefaultEnabled;
-    }
 
     /// <summary>标记压缩待办：回合结束后由 <see cref="MaybeCompactWhenIdle"/> 补做。</summary>
     private static void MarkCompactWanted() => Volatile.Write(ref _compactWanted, 1);

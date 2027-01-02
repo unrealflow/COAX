@@ -142,11 +142,6 @@ public static class CompactionCheckpoint
             : await TryReadFileAsync(sessionDir, newest, marker.CheckpointId, ct).ConfigureAwait(false);
     }
 
-    /// <summary>读最近一次压缩（无配对标记的调用方；测试与降级路径使用）。</summary>
-    public static Task<CompactionCheckpointInfo?> ReadLatestAsync(
-        string sessionDir, CancellationToken ct, int attempts = 5, int delayMs = 200) =>
-        ReadAsync(sessionDir, null, ct, attempts, delayMs);
-
     private static async Task<CompactionCheckpointInfo?> TryReadMarkerAsync(
         string sessionDir, string checkpointFile, string? expectedId, CancellationToken ct)
     {

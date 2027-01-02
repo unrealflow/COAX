@@ -508,16 +508,8 @@ public sealed class SshWorkspaceBackend : IWorkspaceBackend
             var rootEvent = document.RootElement;
             if (!rootEvent.TryGetProperty("type", out var type) || type.GetString() != "match") return false;
             if (!rootEvent.TryGetProperty("data", out var data)) return false;
-            if (!data.TryGetProperty("path", out var pathNode) ||
-                !pathNode.TryGetProperty("text", out var pathText)) return false;
-            var relative = pathText.GetString();
-            if (string.IsNullOrEmpty(relative)) return false;
-            if (!data.TryGetProperty("line_number", out var lineNode)) return false;
-            var lineNumber = lineNode.GetInt32();
-            var text = data.TryGetProperty("lines", out var lines) && lines.TryGetProperty("text", out var textNode)
-                ? textNode.GetString() ?? string.Empty
-                : string.Empty;
-            text = text.TrimEnd('\n', '\r');
+            if (!AgentGrep.TryReadRipgrepMatch(data, out var relative, out var lineNumber, out var text)) return false;
+
 
             var full = Path.GetFullPath(Path.Combine(root, relative));
             if (!AgentPaths.IsInside(root, full)) return false;

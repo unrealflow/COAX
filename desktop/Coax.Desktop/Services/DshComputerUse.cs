@@ -53,9 +53,6 @@ public static class DshComputerUse
     /// <summary>dsh 官方模板名：<c>dsh --profile cua-mcp</c>。</summary>
     public const string ProfileName = "cua-mcp";
 
-    /// <summary>该 profile 只组合这一个 bundle。</summary>
-    public const string BundleId = "@deepseek-ai/dsh-cua-mcp";
-
     /// <summary>供设置页展示的工具清单（顺序与 <c>tools/list</c> 一致）。</summary>
     public const string ToolNames = "cua_get_api_reference / cua_run_code / cua_reset";
 
@@ -199,32 +196,6 @@ public static class DshComputerUse
         var cli = Path.Combine(asar, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
         return new DshCuaInstall(exe, ["--expose-internals", cli], home, source);
     }
-
-    /// <summary>
-    /// 从 <c>resources/runtime/cli/bin/dsh.cmd</c> 反推安装根（<c>cli/bin</c> 上溯四级），
-    /// 再走 <see cref="FromDesktopRoot"/>。命令行是 .cmd，不能直接交给 agent。
-    /// </summary>
-    public static DshCuaInstall? FromLauncherPath(string launcherPath, string home, string source = "path")
-    {
-        if (string.IsNullOrWhiteSpace(launcherPath) || !File.Exists(launcherPath)) return null;
-        var bin = Path.GetDirectoryName(Path.GetFullPath(launcherPath));
-        if (bin is null) return null;
-        // cli/bin → cli → runtime → resources → 安装根
-        var cli = Path.GetDirectoryName(bin);
-        var runtime = cli is null ? null : Path.GetDirectoryName(cli);
-        var resources = runtime is null ? null : Path.GetDirectoryName(runtime);
-        var root = resources is null ? null : Path.GetDirectoryName(resources);
-        return root is null ? null : FromDesktopRoot(root, home, source);
-    }
-
-    /// <summary>
-    /// <c>npx ... web</c> 形态的包装器：把子命令钉死成 <c>web</c>，不能当 stdio profile 启动器用
-    /// （<c>dsh.cmd</c> 里就是 <c>npx @deepseek-ai/dsh web %*</c>）。
-    /// </summary>
-    public static bool IsWebOnlyWrapper(string? scriptText) =>
-        scriptText is not null &&
-        scriptText.Contains(" web %*", StringComparison.OrdinalIgnoreCase) &&
-        !scriptText.Contains("--profile", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 本机探测：显式设置 → 注册表卸载项 → 运行中的主进程 → 常见安装位置，并补齐 profile 清单。

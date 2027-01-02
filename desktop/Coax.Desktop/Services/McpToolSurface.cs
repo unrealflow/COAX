@@ -433,29 +433,7 @@ public sealed class McpToolSurface
         {
             var result = await _options.ReadTerminalContext(Json.StrOf(args, "tabId"), ct).ConfigureAwait(false);
             if (result["error"] is not null) return result;
-            var reply = new JsonObject
-            {
-                ["tabId"] = result["tabId"]?.DeepClone(),
-                ["title"] = result["title"]?.DeepClone(),
-                ["cwd"] = result["cwd"]?.DeepClone(),
-                ["running"] = result["running"]?.DeepClone(),
-            };
-            switch (field)
-            {
-                case "selection":
-                    reply["selection"] = result["selection"]?.DeepClone() ?? "";
-                    break;
-                case "cwd":
-                    break;
-                default:
-                    reply["historyEnabled"] = result["historyEnabled"]?.DeepClone() ?? false;
-                    reply["lastCommand"] = result["lastCommand"]?.DeepClone();
-                    reply["exitCode"] = result["exitCode"]?.DeepClone();
-                    reply["output"] = result["lastOutput"]?.DeepClone() ?? "";
-                    reply["outputTruncated"] = result["lastOutputTruncated"]?.DeepClone() ?? false;
-                    break;
-            }
-            return reply;
+            return HostToolJson.TerminalContext(result, field);
         }
         catch (Exception ex)
         {
@@ -735,8 +713,6 @@ public sealed class McpToolSurface
         }
         return list;
     }
-
-    private static string SessionIdOf(JsonObject args) => Json.StrOf(args, "sessionId") ?? "primary";
 
     private static JsonObject Error(string code, string message) => new()
     {

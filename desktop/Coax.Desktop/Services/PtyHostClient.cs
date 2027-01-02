@@ -117,15 +117,11 @@ public sealed class PtyHostClient
     /// <summary>读路径超时（T-05）：宿主半开 / 响应不完整时在超时内判故障（5 秒）。</summary>
     internal const int DefaultReadTimeoutMs = 5000;
 
-    private static long _hostFaults;
     private static int _hostFaultDiagLogged;
 
-    /// <summary>取证：读路径超时 / 超限 / IO 异常次数（进程级累计）。</summary>
-    public static long HostFaultsForTest => Interlocked.Read(ref _hostFaults);
 
     private static void RecordHostFault(string reason)
     {
-        Interlocked.Increment(ref _hostFaults);
         if (Interlocked.Exchange(ref _hostFaultDiagLogged, 1) == 0)
             StartTrace.Mark("pty.host.fault reason=" + reason);
     }
@@ -415,7 +411,7 @@ public sealed class RemotePtySession : IPtySession, IDisposable
     }
 
     /// <summary>宿主 → 客户端的帧流：<c>D &lt;len&gt;</c> 载荷、<c>E &lt;code&gt;</c> 退出，读到 EOF 即结束。</summary>
-    private sealed class FrameReaderStream : Stream
+    private sealed class FrameReaderStream : ReadOnlyStream
     {
         private readonly Stream _pipe;
         private readonly RemotePtySession _owner;
@@ -487,15 +483,6 @@ public sealed class RemotePtySession : IPtySession, IDisposable
             }
         }
 
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     /// <summary>客户端 → 宿主的帧：输入 <c>I &lt;len&gt;</c>，控制行 <c>R</c> / <c>K</c>。</summary>

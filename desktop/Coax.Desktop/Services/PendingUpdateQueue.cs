@@ -119,14 +119,6 @@ public sealed class PendingUpdateQueue : IDisposable
     private bool _disposed;
     private bool _closed;
 
-    // 诊断 / 验收计数（C-18：无溢出积压时不打开 FileStream；UI 路径不走同步读）。
-    private long _fileOpenCount;
-    private long _syncReadCount;
-    private long _backgroundReadCount;
-    internal long SpillFileOpenCountForTest => Interlocked.Read(ref _fileOpenCount);
-    internal long SyncSpillReadCountForTest => Interlocked.Read(ref _syncReadCount);
-    internal long BackgroundSpillReadCountForTest => Interlocked.Read(ref _backgroundReadCount);
-
     public PendingUpdateQueue(string ownerKey)
     {
         var safe = new string((ownerKey ?? "").Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
@@ -836,9 +828,6 @@ public sealed class PendingUpdateQueue : IDisposable
                 FileStream? reader = null;
                 try
                 {
-                    Interlocked.Increment(ref _fileOpenCount);
-                    if (background) Interlocked.Increment(ref _backgroundReadCount);
-                    else Interlocked.Increment(ref _syncReadCount);
                     reader = new FileStream(_spillPath, FileMode.Open, FileAccess.Read,
                         FileShare.ReadWrite | FileShare.Delete);
                     reader.Seek(_readPos, SeekOrigin.Begin);
@@ -1308,7 +1297,6 @@ public sealed class PendingUpdateQueue : IDisposable
     {
         try
         {
-            SpillCloseIoProbeForTest?.Invoke();
             lock (_ioGate)
             {
                 if (stream is not null)
@@ -1336,11 +1324,6 @@ public sealed class PendingUpdateQueue : IDisposable
 
     // ───────────────────── 定向回归的故障注入（仅测试用） ─────────────────────
 
-    /// <summary>测试缝：溢出清理执行 Flush / Dispose / Delete 前回调（断言此时未持 _gate）。</summary>
-    internal Action? SpillCloseIoProbeForTest;
-
-    internal bool GateEnteredForTest => Monitor.IsEntered(_gate);
-
     internal bool FailNextAppendForTest;
 
     internal bool PartialNextAppendForTest;
@@ -1348,23 +1331,6 @@ public sealed class PendingUpdateQueue : IDisposable
     internal bool FailNextReadForTest;
 
     internal string SpillPathForTest => _spillPath;
-
-    /// <summary>测试 / 探针：等后台写线程把已入队的行 flush 到磁盘（最多 timeoutMs）。</summary>
-    internal bool WaitForSpillWriterForTest(int timeoutMs = 5000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        lock (_gate)
-        {
-            while (!_disposed && !_closed && (_spillActive)
-                   && _spillDiskBytes < _spillLength)
-            {
-                var left = deadline - Environment.TickCount64;
-                if (left <= 0) return false;
-                Monitor.Wait(_gate, (int)Math.Min(left, 20));
-            }
-            return _spillDiskBytes >= _spillLength;
-        }
-    }
 
     /// <summary>压力场景诊断：溢出读写位置的内部快照（定位卡点用）。</summary>
     internal string DiagnoseForTest()

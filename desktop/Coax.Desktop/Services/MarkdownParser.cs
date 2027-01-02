@@ -176,12 +176,6 @@ public sealed class MdJsonBlock(string raw, string json, bool truncated, int sta
     public bool Truncated { get; } = truncated;
 }
 
-/// <summary>一次解析得到的块序列。</summary>
-public sealed class MarkdownDocument(IReadOnlyList<MdBlock> blocks)
-{
-    public IReadOnlyList<MdBlock> Blocks { get; } = blocks;
-}
-
 /// <summary>
 /// Markdown 语法解析（从旧 <c>MarkdownBlock</c> 原样抽出）：段落 / 标题 / 列表 / 引用 / 围栏 / 表格 /
 /// 图片 / 分隔线 / 公式 / Mermaid / JSON 卡。语法规则逐条照搬，不扩子集。

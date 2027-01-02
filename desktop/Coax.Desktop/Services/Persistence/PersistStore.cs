@@ -132,17 +132,4 @@ public static class PersistStore
     public static T Replace<T>(string path, Func<string, T> parse, Func<T> createDefault, T value,
         Func<T, long, string> serialize, Func<T, long> getRev, Action<string>? log = null) =>
         Mutate(path, parse, createDefault, _ => value, serialize, getRev, 3, log);
-
-    /// <summary>读 JSON 对象根；非对象视作损坏（抛 <see cref="System.Text.Json.JsonException"/>）。</summary>
-    public static JsonObject ParseJsonObject(string text) =>
-        JsonNode.Parse(text) as JsonObject ?? throw new System.Text.Json.JsonException("root is not a JSON object");
-
-    public static long GetJsonRev(JsonObject root) =>
-        root["__rev"] is JsonValue value && value.TryGetValue<long>(out var rev) ? rev : 0;
-
-    public static string SerializeJson(JsonObject root, long rev)
-    {
-        root["__rev"] = rev;
-        return root.ToJsonString();
-    }
 }

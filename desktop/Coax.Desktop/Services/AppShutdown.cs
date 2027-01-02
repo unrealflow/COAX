@@ -92,13 +92,4 @@ public static class AppShutdown
         Safe("acp-host", hooks, hooks.ShutdownHostTransport);
         StopReleases(hooks);
     }
-
-    /// <summary>完整顺序（关闭流程测试用）：计时器 → QuickOpen → 会话 → 宿主 → 释放排空。</summary>
-    public static async Task RunAllAsync(AppShutdownHooks hooks, Func<Task>? shutdownSessions = null)
-    {
-        StopTimers(hooks);
-        StopQuickOpen(hooks);
-        await StopSessionsAsync(hooks, shutdownSessions).ConfigureAwait(false);
-        StopReleases(hooks);
-    }
 }

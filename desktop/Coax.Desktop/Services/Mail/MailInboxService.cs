@@ -880,13 +880,6 @@ public sealed class MailInboxService : IAsyncDisposable
         return removed;
     }
 
-    /// <summary>测试 / 面板用：清空游标（下次轮询重新建立基线）。</summary>
-    public void ResetCursor(string accountId)
-    {
-        if (_state["cursors"] is JsonObject cursors) cursors.Remove(accountId);
-        SaveState();
-    }
-
     private void NoteError(string accountId, string error)
     {
         _lastError[accountId] = error;

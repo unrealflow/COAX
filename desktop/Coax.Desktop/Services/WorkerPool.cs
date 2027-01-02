@@ -171,11 +171,7 @@ public sealed class WorkerPool : IAsyncDisposable
 /// 一条面板输入：文本 + 可选附图（ACP image 块）。
 /// 细调排队要连同图片一起保存：只留文本的话，排队期间粘贴的图片会在接续回合丢掉。
 /// </summary>
-public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageImage>? Images = null)
-{
-    /// <summary>只有文本、没有附图（绝大多数调用）。</summary>
-    public static WorkerPanelInput TextOnly(string text) => new(text);
-}
+public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageImage>? Images = null);
 /// <summary>一次 worker 回合完成（父代理据此注入回 primary）。</summary>
     public event Action<WorkerCompletionNotice>? Completed;
 
@@ -1403,9 +1399,6 @@ public sealed record WorkerPanelInput(string Text, IReadOnlyList<WorkerMessageIm
         slot.Label = label;
         Changed?.Invoke(workerId);
     }
-
-    /// <summary>把 worker 的 MCP 装配方案（用于 session/new 注入）交回调用方。</summary>
-    public IReadOnlyList<JsonObject>? McpServersFor(string role) => _options.McpServers?.Invoke(role);
 
     public async ValueTask DisposeAsync()
     {

@@ -150,13 +150,9 @@ public sealed class TodoAutopilot : IAsyncDisposable
     private DateTimeOffset _lastGitAt;
     private bool _lastGitStale;
     private bool _disposed;
-    private int _leaseHeartbeatCalls;
 
     /// <summary>测试 / 诊断：DisposeAsync 等待在途回合收尾的上限（默认 15 秒）。</summary>
     internal int ShutdownWaitMs { get; set; } = 15_000;
-
-    /// <summary>测试 / 诊断：实际调用 <see cref="TodoStore.HeartbeatLease"/> 的次数（内存节流后）。</summary>
-    internal int LeaseHeartbeatCallsForTest => Volatile.Read(ref _leaseHeartbeatCalls);
 
     private TodoAutopilotPhase _phase = TodoAutopilotPhase.Disabled;
     private string _reason = "Not started";
@@ -381,10 +377,6 @@ public sealed class TodoAutopilot : IAsyncDisposable
                 _idleSeconds, _lastError, _instanceId, _shiftCompleted, _settings().MaxTodosPerShift);
         }
     }
-
-    /// <summary>不启动循环，按给定配置跑一拍（单测与桌面探针用）。</summary>
-    internal Task TickOnceAsync(TodoSettings settings, CancellationToken ct = default) =>
-        TickAsync(settings, ct);
 
     // ───────────────────────────── 主循环 ─────────────────────────────
 
@@ -715,7 +707,6 @@ public sealed class TodoAutopilot : IAsyncDisposable
             _lastHeartbeatAt = now;
             _lastHeartbeatState = state;
         }
-        Interlocked.Increment(ref _leaseHeartbeatCalls);
         _store.HeartbeatLease(_instanceId, state);
     }
 
@@ -1225,7 +1216,6 @@ public sealed class TodoAutopilot : IAsyncDisposable
             }
             catch (OperationCanceledException) { break; }
             if (turnToken.IsCancellationRequested || turnTask.IsCompleted) break;
-            Interlocked.Increment(ref _leaseHeartbeatCalls);
             _store.HeartbeatLease(_instanceId, "turn");
             lock (_gate)
             {

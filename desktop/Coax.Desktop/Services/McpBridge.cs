@@ -492,7 +492,7 @@ public sealed class McpBridge : IAsyncDisposable
         Func<string, JsonObject, string, CancellationToken, Task<JsonObject>> handler,
         string caller, CancellationToken ct)
     {
-        if (message is null) return Error(null, -32700, "parse error");
+        if (message is null) return JsonRpc.Error(null, -32700, "parse error");
         return await DispatchAsync(message, serverName, handler, caller, ct).ConfigureAwait(false);
     }
 
@@ -525,7 +525,7 @@ public sealed class McpBridge : IAsyncDisposable
             case "initialize":
             {
                 var requested = parms["protocolVersion"]?.GetValue<string>();
-                return Result(id, new JsonObject
+                return JsonRpc.Result(id, new JsonObject
                 {
                     ["protocolVersion"] = requested is { Length: > 0 } ? requested : ProtocolVersion,
                     ["capabilities"] = new JsonObject
@@ -546,7 +546,7 @@ public sealed class McpBridge : IAsyncDisposable
                 return null; // 通知：不产生应答
 
             case "ping":
-                return Result(id, new JsonObject());
+                return JsonRpc.Result(id, new JsonObject());
 
             case "tools/list":
             {
@@ -560,7 +560,7 @@ public sealed class McpBridge : IAsyncDisposable
                         if (!filter(serverName, name)) defs.RemoveAt(i);
                     }
                 }
-                return Result(id, new JsonObject { ["tools"] = defs });
+                return JsonRpc.Result(id, new JsonObject { ["tools"] = defs });
             }
 
             case "tools/call":
@@ -570,7 +570,7 @@ public sealed class McpBridge : IAsyncDisposable
                 if (ToolFilter is { } filter && !filter(serverName, name))
                 {
                     // 关闭 / 未装配的工具不只是在 tools/list 隐藏：tools/call 同样拒绝（S-04）。
-                    return Result(id, new JsonObject
+                    return JsonRpc.Result(id, new JsonObject
                     {
                         ["content"] = new JsonArray
                         {
@@ -596,7 +596,7 @@ public sealed class McpBridge : IAsyncDisposable
                     var hasError = output["error"] is { } errorNode &&
                                    !(errorNode is JsonValue ev && ev.TryGetValue<string>(out var errorText) &&
                                      errorText.Length == 0);
-                    return Result(id, new JsonObject
+                    return JsonRpc.Result(id, new JsonObject
                     {
                         ["content"] = content,
                         ["isError"] = hasError,
@@ -606,7 +606,7 @@ public sealed class McpBridge : IAsyncDisposable
                 catch (Exception ex)
                 {
                     // 工具异常按 MCP 语义包成 isError 结果，而不是 JSON-RPC 错误。
-                    return Result(id, new JsonObject
+                    return JsonRpc.Result(id, new JsonObject
                     {
                         ["content"] = new JsonArray
                         {
@@ -618,13 +618,13 @@ public sealed class McpBridge : IAsyncDisposable
             }
 
             case "resources/list":
-                return Result(id, new JsonObject { ["resources"] = new JsonArray() });
+                return JsonRpc.Result(id, new JsonObject { ["resources"] = new JsonArray() });
 
             case "prompts/list":
-                return Result(id, new JsonObject { ["prompts"] = new JsonArray() });
+                return JsonRpc.Result(id, new JsonObject { ["prompts"] = new JsonArray() });
 
             default:
-                return Error(id, -32601, "method not found: " + method);
+                return JsonRpc.Error(id, -32601, "method not found: " + method);
         }
     }
 
@@ -813,19 +813,6 @@ public sealed class McpBridge : IAsyncDisposable
         };
     }
 
-    private static JsonObject Result(JsonNode? id, JsonObject result) => new()
-    {
-        ["jsonrpc"] = "2.0",
-        ["id"] = id,
-        ["result"] = result,
-    };
-
-    private static JsonObject Error(JsonNode? id, int code, string message) => new()
-    {
-        ["jsonrpc"] = "2.0",
-        ["id"] = id,
-        ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
-    };
 
     private static bool WantsSse(string accept) =>
         accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) &&

@@ -62,25 +62,6 @@ public sealed class AutomationCronHost : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>测试复位：停计时器并清空共享表、墓碑与弱引用所有者。</summary>
-    internal void ResetForTest()
-    {
-        lock (Gate)
-        {
-            Timer?.Dispose();
-            Timer = null;
-            Jobs.Clear();
-            SkipLog.Clear();
-            Owners.Clear();
-            DeletedKeys.Clear();
-            KnownWorkspaces.Clear();
-            WorkspaceMigrationTried = false;
-            Loaded = false;
-            Rev = 0;
-            Volatile.Write(ref _started, 0);
-        }
-    }
-
     public void Dispose() => Stop();
 
     public ValueTask DisposeAsync()

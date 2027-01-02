@@ -541,12 +541,9 @@ public sealed class TaskRunner
     }
 
     private const int PumpWaitTimeoutMs = 2000;
-    private static int _outstandingPumps;
-    internal static int OutstandingPumpsForTest => Volatile.Read(ref _outstandingPumps);
 
     private static async Task PumpAsync(StreamReader reader, BoundedTextBuffer buffer)
     {
-        Interlocked.Increment(ref _outstandingPumps);
         try
         {
             var chunk = new char[8192];
@@ -560,10 +557,6 @@ public sealed class TaskRunner
         catch (Exception)
         {
             // 超时杀进程后管道关闭：结束排空即可。
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _outstandingPumps);
         }
     }
 

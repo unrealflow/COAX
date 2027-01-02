@@ -124,11 +124,6 @@ public sealed class DispatchedSessionTracker : IDisposable
         }
     }
 
-    public bool IsTracked(string workspace, string localId)
-    {
-        lock (_gate) return _sessions.ContainsKey(KeyOf(workspace, localId));
-    }
-
     /// <summary>某个会话的最新一轮回报阶段（没有回合时 <see cref="DispatchedReportPhase.None"/>）。</summary>
     public DispatchedReportPhase PhaseOf(string workspace, string localId)
     {

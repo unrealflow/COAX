@@ -257,7 +257,6 @@ public static class ImageDecoder
         {
             _entry = entry;
             Bitmap = bitmap;
-            Interlocked.Increment(ref _activeLeases);
         }
 
         public Bitmap Bitmap { get; }
@@ -265,7 +264,6 @@ public static class ImageDecoder
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-            Interlocked.Decrement(ref _activeLeases);
             Release(_entry);
         }
     }
@@ -279,16 +277,7 @@ public static class ImageDecoder
     private static long _offscreenDecodes;
     private static long _cacheEvictions;
     private static long _evictionBlocked;
-    private static long _cacheRejected;
     private static long _lightboxHolds;
-    private static int _activeLeases;
-
-    /// <summary>测试缝：当前未归还的共享位图租约数量。</summary>
-    internal static int ActiveLeasesForTest => Volatile.Read(ref _activeLeases);
-
-    /// <summary>预算内没有可淘汰条目时被拒绝入缓存的新图数（硬上限生效的证据）。</summary>
-    public static long CacheRejected => Interlocked.Read(ref _cacheRejected);
-
     /// <summary>解码与所有权计数：解码、离屏完成、缓存淘汰、灯箱持有、因租约推迟的淘汰。</summary>
     public static (long Decodes, long OffscreenDecodes, long CacheEvictions, long LightboxHolds, long EvictionBlocked)
         DescribeOwnership() => (
@@ -310,25 +299,6 @@ public static class ImageDecoder
     public static (long Hits, long Misses, int Entries, long Bytes) DescribeSharedCache()
     {
         lock (SharedCache) return (_sharedHits, _sharedMisses, SharedCache.Count, _sharedCacheBytes);
-    }
-
-    /// <summary>清空共享缓存（主题切换 / 取证重置）。不 Dispose：界面上可能还挂着这些位图。</summary>
-    public static void ClearSharedCache()
-    {
-        lock (SharedCache)
-        {
-            foreach (var node in SharedOrder)
-            {
-                var entry = node.Entry;
-                if (entry.Leases == 0) entry.Bitmap.Dispose();
-                else entry.Evicted = true;
-            }
-            SharedCache.Clear();
-            SharedOrder.Clear();
-            _sharedCacheBytes = 0;
-            _sharedHits = 0;
-            _sharedMisses = 0;
-        }
     }
 
     /// <summary>
@@ -390,7 +360,6 @@ public static class ImageDecoder
             if (SharedCache.Count >= SharedCacheMaxEntries ||
                 _sharedCacheBytes + bytes > SharedCacheMaxBytes)
             {
-                _cacheRejected++;
                 return (bitmap, TemporaryLease());
             }
 

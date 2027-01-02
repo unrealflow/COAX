@@ -362,7 +362,6 @@ public sealed record MailDispatchRequest(
 public sealed record MailDispatchResult(bool Ok, string? SessionId, string? Error, bool Queued = false)
 {
     public static MailDispatchResult Sent(string? sessionId) => new(true, sessionId, null);
-    public static MailDispatchResult QueuedAt(string id) => new(true, null, null, true);
     public static MailDispatchResult Fail(string error) => new(false, null, error);
 }
 

@@ -185,18 +185,8 @@ public sealed class GrokTranscriptLog : IAsyncDisposable, IDisposable
         catch (Exception) { /* 已释放 / 未成功打开 */ }
     }
 
-    /// <summary>单测 / 探针：把索引补到当前文件长度并等待完成。</summary>
-    internal Task EnsureIndexedAsync(CancellationToken ct = default) =>
-        Task.Run(() => _index.EnsureBuilt(ct), ct);
-
     /// <summary>单测：锚点快照 (lineNo, byteOffset)。</summary>
     internal IReadOnlyList<(int Line, long Offset)> IndexAnchors => _index.AnchorSnapshot();
-
-    /// <summary>单测：索引已扫完的完整行数。</summary>
-    internal int IndexedLines => _index.LinesScanned;
-
-    /// <summary>单测：sidecar 是否可写（目录不可写时退化为内存索引）。</summary>
-    internal bool IndexPersisted => _index.Persisted;
 
     /// <summary>
     /// 当前文件长度：Grok 进程外部追加，必须每次刷新元数据才能随读随取，
@@ -234,9 +224,6 @@ public sealed class GrokTranscriptLog : IAsyncDisposable, IDisposable
     public TranscriptSlice ReadBefore(long beforeOffset) => ReadSlice(Math.Max(0, beforeOffset));
 
     private TranscriptSlice ReadSlice(long end) => ReadSlice(end, backoffLimit: BackoffLimitOverride);
-
-    /// <summary>单测：注入回退步数上限，验证耗尽时不会构造 <c>StartOffset=0</c> 的假文件头。</summary>
-    internal TranscriptSlice ReadSliceWithBackoff(long end, int backoffLimit) => ReadSlice(end, backoffLimit);
 
     private TranscriptSlice ReadSlice(long end, int? backoffLimit)
     {

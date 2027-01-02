@@ -97,7 +97,6 @@ public sealed class TurnHistoryService : IDisposable
     private Task? _deferredCleanupTask;
     private long _baselineCooldownUntil;
     private int _cooldownRetryNotice;
-    private int _gitDelayOnceMs;
     private bool? _gitWorkspace;
     private RealRepo? _realRepo;
     private bool _realRepoResolved;
@@ -128,70 +127,6 @@ public sealed class TurnHistoryService : IDisposable
 
     /// <summary>暂停记录：暂停后回合结束不扫描工作区，已有记录仍可查看与恢复。</summary>
     public bool Paused { get; set; }
-
-    /// <summary>测试缝：覆盖基线超时上限（ms）。</summary>
-    internal int? BaselineTimeoutOverrideMs { get; set; }
-
-    /// <summary>测试缝：覆盖基线失败后的冷却时长（ms）。</summary>
-    internal int? BaselineCooldownOverrideMs { get; set; }
-
-    /// <summary>测试缝：下一次 git 子进程前注入延时（ms，一次有效）。</summary>
-    internal int GitDelayOnceMs
-    {
-        get => Volatile.Read(ref _gitDelayOnceMs);
-        set => Volatile.Write(ref _gitDelayOnceMs, value);
-    }
-
-    /// <summary>测试缝：覆盖回合结束快照后段预算（ms）。</summary>
-    internal int? EndTurnWorkTimeoutOverrideMs { get; set; }
-
-    /// <summary>测试缝：覆盖清理超时上限（ms）。</summary>
-    internal int? CleanupTimeoutOverrideMs { get; set; }
-
-    /// <summary>测试缝：覆盖延后清理失败后的退避时长（ms）。</summary>
-    internal int? DeferredCleanupRetryOverrideMs { get; set; }
-
-    /// <summary>测试缝：覆盖冷却日志节流间隔（ms）。</summary>
-    internal int? CooldownLogIntervalOverrideMs { get; set; }
-
-    /// <summary>测试缝：拦截 git 子进程；返回 null 时走真实进程。</summary>
-    internal Func<string[], CancellationToken, Task<GitRun?>>? GitRunnerOverride { get; set; }
-
-    /// <summary>测试缝：覆盖 git 子进程超时上限（ms）。</summary>
-    internal int? GitTimeoutOverrideMs { get; set; }
-
-    /// <summary>测试缝：真实仓库根探测是否已成功缓存。</summary>
-    internal bool RealRepoResolvedForTest => _realRepoResolved;
-
-    /// <summary>测试缝：影子仓库是否已通过校验并缓存。</summary>
-    internal bool RepoVerifiedForTest => _repoVerified;
-
-    /// <summary>测试缝：直接触发延后清理入口，验证原子性。</summary>
-    internal void TriggerDeferredCleanupForTest() => TriggerDeferredCleanup();
-
-    /// <summary>测试缝：跑一次真实子进程路径（不经过 GitRunnerOverride）。</summary>
-    internal Task<GitRun> RunGitProcessForTestAsync(ProcessStartInfo info, CancellationToken ct) =>
-        RunGitProcessAsync(info, ct);
-
-    /// <summary>测试缝：跑一次字节输出子进程路径。</summary>
-    internal Task<byte[]?> RunGitBytesProcessForTestAsync(ProcessStartInfo info, CancellationToken ct) =>
-        RunGitBytesProcessAsync(info, ct);
-
-    /// <summary>测试缝：基线是否处于冷却期。</summary>
-    internal bool InBaselineCooldownForTest =>
-        Environment.TickCount64 < Volatile.Read(ref _baselineCooldownUntil);
-
-    /// <summary>测试缝：延后清理被触发的次数。</summary>
-    internal int DeferredCleanupAttemptsForTest => Volatile.Read(ref _deferredCleanupAttempts);
-
-    /// <summary>测试缝：延后清理任务（等待完成用）。</summary>
-    internal Task? DeferredCleanupTaskForTest => Volatile.Read(ref _deferredCleanupTask);
-
-    /// <summary>测试缝：清理执行次数。</summary>
-    internal int CleanupRunsForTest => Volatile.Read(ref _cleanupRuns);
-
-    /// <summary>测试缝：固定时间戳（用于同秒 ref 冲突测试）。</summary>
-    internal DateTime? FixedUtcNowForTest { get; set; }
 
     /// <summary>
     /// 启动后每 6 小时清理一次；失败只写日志。非 Git 工作区不建目录。
@@ -231,9 +166,9 @@ public sealed class TurnHistoryService : IDisposable
     public async Task<TurnBaseline> CaptureBaselineAsync(string message, string turnId, string model,
         CancellationToken ct = default)
     {
-        var timeoutMs = BaselineTimeoutOverrideMs ?? BaselineTimeoutMs;
-        var cooldownMs = BaselineCooldownOverrideMs ?? BaselineCooldownMs;
-        var logIntervalMs = CooldownLogIntervalOverrideMs ?? CooldownLogIntervalMs;
+        var timeoutMs = BaselineTimeoutMs;
+        var cooldownMs = BaselineCooldownMs;
+        var logIntervalMs = CooldownLogIntervalMs;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeoutMs);
         var token = deadline.Token;
@@ -366,7 +301,7 @@ public sealed class TurnHistoryService : IDisposable
                 }
 
                 var seq = state.Sequence + 1;
-                var stamp = (FixedUtcNowForTest ?? DateTime.UtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+                var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
                 var reference = $"refs/turns/{stamp}-{seq:D4}-base";
                 var updateClock = Stopwatch.StartNew();
                 var update = await GitAsync(token, "update-ref", reference, commit).ConfigureAwait(false);
@@ -436,7 +371,7 @@ public sealed class TurnHistoryService : IDisposable
             catch (Exception ex) { _log($"回合快照清理失败：{ex.Message}"); }
             if (ok) return;
             // 失败 / 超时复位并退避：下一次回合结束再重试；成功才永久置位。
-            var retryMs = DeferredCleanupRetryOverrideMs ?? DeferredCleanupRetryMs;
+            var retryMs = DeferredCleanupRetryMs;
             lock (_deferredCleanupLock)
             {
                 Volatile.Write(ref _deferredCleanupRetryAt, Environment.TickCount64 + retryMs);
@@ -503,7 +438,7 @@ public sealed class TurnHistoryService : IDisposable
             return TurnSnapshotResult.Skipped("Turn end timed out (waiting for the snapshot queue)");
         }
 
-        var workTimeoutMs = EndTurnWorkTimeoutOverrideMs ?? EndTurnWorkTimeoutMs;
+        var workTimeoutMs = EndTurnWorkTimeoutMs;
         using var workDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         workDeadline.CancelAfter(workTimeoutMs);
         var token = workDeadline.Token;
@@ -546,7 +481,7 @@ public sealed class TurnHistoryService : IDisposable
             var seq = baseline is { Recorded: true } ? baseline.Sequence : state.Sequence + 1;
             var stamp = baseline is { Recorded: true } ? baseline.Stamp : "";
             if (string.IsNullOrEmpty(stamp))
-                stamp = (FixedUtcNowForTest ?? DateTime.UtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+                stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
             var reference = $"refs/turns/{stamp}-{seq:D4}-end";
 
             var changed = baseCommit.Length == 0 ||
@@ -1118,7 +1053,7 @@ public sealed class TurnHistoryService : IDisposable
     /// <returns>清理完整跑完返回 true；超时 / 中途失败返回 false（延后清理据此复位重试）。</returns>
     public async Task<bool> CleanupAsync(CancellationToken ct = default)
     {
-        var cleanupTimeoutMs = CleanupTimeoutOverrideMs ?? CleanupTimeoutMs;
+        var cleanupTimeoutMs = CleanupTimeoutMs;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(cleanupTimeoutMs);
         var token = deadline.Token;
@@ -1907,21 +1842,9 @@ public sealed class TurnHistoryService : IDisposable
     private Task<byte[]?> GitBytesAsync(CancellationToken ct, params string[] args) =>
         RunGitBytesProcessAsync(CreateInfo([.. GitGlobalArgs(false), .. args], withIndex: false), ct);
 
-    /// <summary>测试缝：一次性 git 延时（放在 try 外，取消直接向上传播以便验证超时降级）。</summary>
-    private Task DelayGitOnceAsync(CancellationToken ct)
-    {
-        var delayMs = Interlocked.Exchange(ref _gitDelayOnceMs, 0);
-        return delayMs > 0 ? Task.Delay(delayMs, ct) : Task.CompletedTask;
-    }
 
     private async Task<GitRun> RunProcessAsync(string[] args, bool withIndex, CancellationToken ct)
     {
-        await DelayGitOnceAsync(ct).ConfigureAwait(false);
-        if (GitRunnerOverride is { } hook)
-        {
-            var hooked = await hook(args, ct).ConfigureAwait(false);
-            if (hooked is { } run) return run;
-        }
         return await RunGitProcessAsync(CreateInfo(args, withIndex), ct).ConfigureAwait(false);
     }
 
@@ -1942,7 +1865,7 @@ public sealed class TurnHistoryService : IDisposable
         var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(GitTimeoutOverrideMs ?? GitTimeoutMs);
+        timeout.CancelAfter(GitTimeoutMs);
         try
         {
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
@@ -2021,7 +1944,7 @@ public sealed class TurnHistoryService : IDisposable
         }
         await using var stdout = new MemoryStream();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(GitTimeoutOverrideMs ?? GitTimeoutMs);
+        timeout.CancelAfter(GitTimeoutMs);
         // copy / err / 退出等待共用同一 deadline：子进程退出后若孙进程仍占 stdout 管道，超时杀树而不是永久挂起。
         var copy = process.StandardOutput.BaseStream.CopyToAsync(stdout, timeout.Token);
         var err = process.StandardError.ReadToEndAsync(timeout.Token);
@@ -2076,12 +1999,6 @@ public sealed class TurnHistoryService : IDisposable
 
     private async Task<GitRun> RealGitAsync(CancellationToken ct, params string[] args)
     {
-        await DelayGitOnceAsync(ct).ConfigureAwait(false);
-        if (GitRunnerOverride is { } hook)
-        {
-            var hooked = await hook(args, ct).ConfigureAwait(false);
-            if (hooked is { } run) return run;
-        }
         return await RunGitProcessAsync(CreateRealInfo(args), ct).ConfigureAwait(false);
     }
 

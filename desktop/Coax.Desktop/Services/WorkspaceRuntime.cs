@@ -432,13 +432,6 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
         }
     }
 
-    internal Task GitProbeTaskForTest => _gitProbeTask;
-
-    internal bool IsShutdownDisposedForTest => _shutdownDisposed;
-
-    internal Task<JsonObject> ReadOnUiForTest(Action<Action> post, Func<JsonObject> read, CancellationToken ct) =>
-        ReadOnUiAsync(post, read, ct);
-
     private static string NewToken() =>
         Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
 

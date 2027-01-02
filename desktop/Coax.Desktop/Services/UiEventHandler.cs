@@ -8,8 +8,6 @@ namespace Coax.Desktop.Services;
 /// </summary>
 public static class UiEventHandler
 {
-    /// <summary>测试观察缝：异常已记录后回调一次（仅测试订阅）。</summary>
-    internal static Action<string, Exception>? ObserverForTest { get; set; }
 
     /// <summary>发起一次事件处理（给事件系统返回 void）；异常由 <see cref="RunAsync"/> 捕获并记录。</summary>
     public static void Fire(Func<Task> action, string scope)
@@ -34,6 +32,5 @@ public static class UiEventHandler
     public static void Report(string scope, Exception ex)
     {
         Trace.WriteLine($"[ui-event] {scope}: {ex.GetType().Name}: {ex.Message}");
-        ObserverForTest?.Invoke(scope, ex);
     }
 }

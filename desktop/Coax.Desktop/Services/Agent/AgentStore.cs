@@ -109,9 +109,6 @@ public sealed class AgentStore
 
     // ───────────────────────────── 会话回合 ─────────────────────────────
 
-    /// <summary>读回全部回合；文件缺失 / 损坏时返回空并隔离损坏文件（不覆盖原字节）。</summary>
-    public IReadOnlyList<AgentTurn> LoadTurns() => LoadSnapshot().Turns;
-
     /// <summary>读回回合、压缩摘要与 agent session 状态（schema v2 没有后两者时按空处理）。</summary>
     public AgentSnapshot LoadSnapshot()
     {

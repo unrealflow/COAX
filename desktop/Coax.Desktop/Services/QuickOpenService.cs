@@ -20,15 +20,6 @@ public sealed class QuickOpenService
     private static bool _shutdown;
     private static Timer PersistTimer = new(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
 
-    /// <summary>测试缝：实际执行写盘的次数（Shutdown 幂等 / 停用后排程不再落盘的证据）。</summary>
-    internal static int FlushCountForTest;
-
-    /// <summary>测试缝：是否已进入退出收尾。</summary>
-    internal static bool ShutdownForTest => _shutdown;
-
-    /// <summary>测试缝：是否还有待写盘的脏标记（收尾后 Touch 不再排程写盘的确定性证据）。</summary>
-    internal static bool PersistDirtyForTest => _persistDirty;
-
     /// <summary>单个工作区最多扫这么多文件；再大的仓库（UE 源码）用最近文件 + 前缀匹配仍然可用。</summary>
     private const int MaxFiles = 120_000;
 
@@ -612,7 +603,6 @@ public sealed class QuickOpenService
             foreach (var index in pending) index.PersistDirty = false;
         }
         if (pending.Count == 0) return;
-        FlushCountForTest++;
         foreach (var index in pending)
         {
             try
@@ -653,16 +643,4 @@ public sealed class QuickOpenService
     {
     }
 
-    /// <summary>测试缝：恢复未收尾状态并重建持久化计时器（仅测试用，避免静态状态串扰）。</summary>
-    internal static void ResetForTest()
-    {
-        lock (Gate)
-        {
-            PersistTimer.Dispose();
-            PersistTimer = new Timer(_ => FlushPersist(), null, Timeout.Infinite, Timeout.Infinite);
-            _shutdown = false;
-            _persistDirty = false;
-            FlushCountForTest = 0;
-        }
-    }
 }

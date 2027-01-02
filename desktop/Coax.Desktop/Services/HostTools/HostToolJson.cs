@@ -12,6 +12,33 @@ internal static class HostToolJson
     internal static int? Int(JsonObject o, string key) =>
         o[key] is JsonValue v && v.TryGetValue<int>(out var i) ? i : null;
 
+    internal static JsonObject TerminalContext(JsonObject result, string field)
+    {
+        var reply = new JsonObject
+        {
+            ["tabId"] = result["tabId"]?.DeepClone(),
+            ["title"] = result["title"]?.DeepClone(),
+            ["cwd"] = result["cwd"]?.DeepClone(),
+            ["running"] = result["running"]?.DeepClone(),
+        };
+        switch (field)
+        {
+            case "selection":
+                reply["selection"] = result["selection"]?.DeepClone() ?? "";
+                break;
+            case "cwd":
+                break;
+            default:
+                reply["historyEnabled"] = result["historyEnabled"]?.DeepClone() ?? false;
+                reply["lastCommand"] = result["lastCommand"]?.DeepClone();
+                reply["exitCode"] = result["exitCode"]?.DeepClone();
+                reply["output"] = result["lastOutput"]?.DeepClone() ?? "";
+                reply["outputTruncated"] = result["lastOutputTruncated"]?.DeepClone() ?? false;
+                break;
+        }
+        return reply;
+    }
+
     /// <summary>P2-2：结果可能不全时统一输出 truncated / truncatedReason / enumErrors。</summary>
     internal static void AddTruncation(JsonObject result, DirectoryWalker.WalkState state)
     {

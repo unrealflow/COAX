@@ -3,17 +3,6 @@ using System.Collections.Generic;
 
 namespace Coax.Desktop.Services;
 
-/// <summary>审批判定类别（R1–R4）：入口卡只留给立即生效的破坏 / 外部可见 / 立即执行代码。</summary>
-public enum CommandApprovalClass
-{
-    Open,
-    DocumentWrite,
-    LocalConfigWrite,
-    Destructive,
-    DeferredCode,
-    ImmediateCode,
-}
-
 /// <summary>
 /// 「是否需要用户授权」的统一判定（2026-12-31 策略）：
 /// 文档级写入与本地可逆配置不弹卡；延后代码执行不在写入时弹卡，改挂到真正执行的位置（execution_gate）。

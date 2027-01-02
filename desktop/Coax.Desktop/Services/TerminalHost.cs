@@ -133,9 +133,6 @@ public sealed class TerminalHost : IDisposable
     public void StartForHost(TerminalStartOptions options, Action<byte[], int> rawSink)
         => StartCore(options, pumpOutput: true, rawSink: rawSink);
 
-    /// <summary>测试缝：启动流程各阶段后触发（"attr" / "process" / "session" / "reparent"），可抛异常验证统一回滚。</summary>
-    internal static Action<string>? StartStageHookForTest;
-
     private void StartCore(TerminalStartOptions options, bool pumpOutput, Action<byte[], int>? rawSink = null)
     {
         lock (_gate)
@@ -197,7 +194,6 @@ public sealed class TerminalHost : IDisposable
                 if (!ConPty.UpdateProcThreadAttribute(attrList, 0, (IntPtr)ConPty.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                         hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
                     throw CreateFail("UpdateProcThreadAttribute");
-                StartStageHookForTest?.Invoke("attr");
 
                 // ―― 4) env 块（继承父 env + TERM/COLORTERM）+ 进程（bInheritHandles=false，不挂 std handle）――
                 var envPtr = BuildEnvironmentBlock(options.Env);
@@ -220,7 +216,6 @@ public sealed class TerminalHost : IDisposable
                     hThread = pi.hThread;
                     ChildPid = pi.dwProcessId;
                     Trace($"spawned pid={pi.dwProcessId} hProcess=0x{pi.hProcess.ToInt64():X}");
-                    StartStageHookForTest?.Invoke("process");
                 }
                 finally
                 {
@@ -277,13 +272,11 @@ public sealed class TerminalHost : IDisposable
             input = null;
             output = null;
             session.InputWriter = new InputQueueStream(this, session);
-            StartStageHookForTest?.Invoke("session");
             lock (_gate)
             {
                 _session = session;
                 session.Alive = true;
             }
-            StartStageHookForTest?.Invoke("reparent");
             if (NativeWindowMode && _windowHandle != IntPtr.Zero)
             {
                 var hr = ConPtyApi.Reparent(session.Hpc, _windowHandle);
@@ -608,7 +601,7 @@ public sealed class TerminalHost : IDisposable
         return "cmd.exe";
     }
 
-    private static string? FindOnPath(string fileName)
+    internal static string? FindOnPath(string fileName)
     {
         var pathExts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE").Split(';', StringSplitOptions.RemoveEmptyEntries);
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))

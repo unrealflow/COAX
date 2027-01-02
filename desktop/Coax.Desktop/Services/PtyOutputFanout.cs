@@ -313,7 +313,7 @@ public sealed class PtyOutputFanout
     }
 
     /// <summary>给控件读的一路字节流：无数据时阻塞，<see cref="Complete"/> 后读出 0（EOF）。</summary>
-    internal sealed class FanoutStream : Stream
+    internal sealed class FanoutStream : ReadOnlyStream
     {
         private static long _nextId;
         public long Id { get; } = ++_nextId;
@@ -327,16 +327,14 @@ public sealed class PtyOutputFanout
         private volatile bool _released;
         private long _queuedBytes;
         private int _queuedChunks;
-        private long _droppedBytes;
-        private int _droppedChunks;
+
         private long _pendingDropBytes;
         private int _pendingDropChunks;
         private bool _pendingTruncation;
 
         internal int QueuedChunks => Volatile.Read(ref _queuedChunks);
         internal long QueuedBytes => Interlocked.Read(ref _queuedBytes);
-        internal long DroppedBytes => Interlocked.Read(ref _droppedBytes);
-        internal long DroppedChunks => Volatile.Read(ref _droppedChunks);
+
         internal bool HasPendingTruncation
         {
             get { lock (_truncGate) return _pendingTruncation; }
@@ -367,8 +365,7 @@ public sealed class PtyOutputFanout
 
         private void RecordDrop(int bytes)
         {
-            Interlocked.Add(ref _droppedBytes, bytes);
-            Interlocked.Increment(ref _droppedChunks);
+
             Interlocked.Add(ref TotalConsumerDroppedBytes, bytes);
             Interlocked.Increment(ref TotalConsumerDroppedChunks);
             lock (_truncGate)
@@ -477,15 +474,6 @@ public sealed class PtyOutputFanout
             }
         }
 
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
         protected override void Dispose(bool disposing)
         {

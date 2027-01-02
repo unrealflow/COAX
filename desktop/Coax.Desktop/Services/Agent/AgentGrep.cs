@@ -211,6 +211,22 @@ public static class AgentGrep
         return new AgentGrepOutcome(hits, hits.Count >= limit, RipgrepEngine, warning, null, null);
     }
 
+    internal static bool TryReadRipgrepMatch(JsonElement data, out string relative, out int lineNumber, out string text)
+    {
+        relative = "";
+        lineNumber = 0;
+        text = "";
+        if (!data.TryGetProperty("path", out var pathNode) || !pathNode.TryGetProperty("text", out var pathText)) return false;
+        relative = pathText.GetString() ?? "";
+        if (string.IsNullOrEmpty(relative)) return false;
+        if (!data.TryGetProperty("line_number", out var lineNode)) return false;
+        lineNumber = lineNode.GetInt32();
+        text = data.TryGetProperty("lines", out var lines) && lines.TryGetProperty("text", out var textNode)
+            ? textNode.GetString() ?? string.Empty : string.Empty;
+        text = text.TrimEnd('\n', '\r');
+        return true;
+    }
+
     /// <summary>把一行 rg <c>--json</c> 事件解析成命中行；非 match 事件 / 越界路径 / 非法 JSON 返回 false。</summary>
     private static bool TryParseMatch(string line, string root, string realRoot, out AgentGrepHit hit)
     {
@@ -222,17 +238,8 @@ public static class AgentGrep
             if (!rootEvent.TryGetProperty("type", out var type) || type.GetString() != "match") return false;
             if (!rootEvent.TryGetProperty("data", out var data)) return false;
 
-            if (!data.TryGetProperty("path", out var pathNode) ||
-                !pathNode.TryGetProperty("text", out var pathText))
-                return false;
-            var relative = pathText.GetString();
-            if (string.IsNullOrEmpty(relative)) return false;
-            if (!data.TryGetProperty("line_number", out var lineNode)) return false;
-            var lineNumber = lineNode.GetInt32();
-            var text = data.TryGetProperty("lines", out var lines) && lines.TryGetProperty("text", out var textNode)
-                ? textNode.GetString() ?? string.Empty
-                : string.Empty;
-            text = text.TrimEnd('\n', '\r');
+            if (!TryReadRipgrepMatch(data, out var relative, out var lineNumber, out var text)) return false;
+
 
             var full = Path.GetFullPath(Path.Combine(root, relative));
             // rg 只看工作区根；这里再按既有符号链接边界复核一次，越界命中直接丢弃。
