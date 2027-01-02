@@ -1,13 +1,13 @@
 # docs/design 索引
 
-> 最后整理：2027-01-02。目录按状态划分，198 篇文档：待实现 9 篇、已完成 168 篇、废弃 21 篇。
+> 最后整理：2027-01-02。目录按状态划分，199 篇文档：待实现 10 篇、已完成 168 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
 
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
-| `todo/` | 待实现 | 方案已定、代码未落地 | 9 |
+| `todo/` | 待实现 | 方案已定、代码未落地 | 10 |
 | `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 168 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
@@ -16,11 +16,12 @@
 - `BACKLOG.md`：待实现总账（折叠对标 P0–P2、文件引用 / Grok 工具结果 / 回合快照、折叠态时序、终端后续期 N1–N6、dsh 0.3.0 对齐、会话身份与路由重构 P2、验收缺口、明确不做）。
 - `README.md`：本索引。
 
-## 2. 待实现（9）
+## 2. 待实现（10）
 
 | 文件 | 主题 | 备注 |
 |---|---|---|
 | `todo/2027-01-02-light-theme-reference-research.md` | dsh 桌面版（`0.3.0-rc.5`）、ZCode（`4.2.0 @ 82a618d`）、OpenBot（`0.99.0 @ 6bf5af1`）亮色主题配色与可读性策略调研：页面/面板/输入/正文/次级/占位/边框/强调/hover/选中色值与对比度，共性与差异，以及 COAX 内置 Light 具体取值建议（底 `#f6f7f9`、面板 `#eef0f4`、次要面板 `#e7eaef`、正文 `#1b1f24`、次级 `#58616d`、边框 `#d0d7de`、强调 `#0a5fb8`） | 只读取证 TODO（dsh `app.asar` 与临时浅克隆），未改源码/未跑探针；`BACKLOG.md` §2.32 登记入口 |
+| `todo/2027-01-02-light-theme-visual-baseline.md` | 内置亮色主题（`coax-light`）视觉与像素基线：mock 隔离取证，记录过亮区域（主界面纯白 65.8%、高亮像素 93.9%）、占位/输入文字对比度 1.02–1.10、低对比边界与禁用态，附坐标、RGB、对比度与复现命令 | 只做基线取证，未改源码；截图在 `artifacts\light-baseline\`（gitignored） |
 | `todo/2027-01-01-mw-merged-analysis-and-optimization-plan.md` | Cursor + OpenBot + COAX 基线合并定稿的统一分析与优化路线 O1–O18：完成通知证据化与验收提示、槽位环境元数据、清理安全原语、来源可信标记与 Worker 最小权限、Stop/Resume/Reassign/Archive/Restore 控制面、持久 FIFO 队列、通知聚合、共享任务历史与有界上下文等；含采纳/不采纳理由与参考证据 | 合并分析定稿（只改文档，未改源码/未跑探针）；O1/O3 已由 dev0 第一批提交落地，其余待办 |
 | `todo/2027-01-01-openbot-multi-bot-collaboration.md` | OpenBot（`openbot-hub/openbot` 0.99.0 @ `042aaf6`）多 bot 协作机制：共享频道 + `ChannelTask` 任务所有权/revision/状态机、显式委派/移交/回复/结果回流与来源可信标记、共享历史与有界上下文包、bot 间消息/文件、FIFO 持久队列与重启恢复、Stop/Resume/Reassign/Archive/Restore、隔离/并发/通知；与 Cursor、COAX 逐维对照并给出优先级建议 | 调研与对比 TODO，只读临时浅克隆取证，未运行 OpenBot |
 | `todo/2027-01-01-cursor-multi-agent-vs-coax-master-worker.md` | 基于官方 REA skill 分析 Cursor 3.37.9 的多 agent 工作模式（会话内 subagent/Task、Projects/Team 协作层、worktree 生命周期治理）并与 COAX Master-Worker 对比；按价值/成本给出改进排序：完成通知证据化、槽位环境元数据、清理租约与路径安全、调度语义与进度/需关注通知、真实 git worktree 与管理上限/界面 | 调研与对比 TODO，只读取证，未改源码；证据标 CONFIRMED/INFERRED/UNKNOWN；REA 对巨型 bundle 为部分图，另有只读静态核对 |

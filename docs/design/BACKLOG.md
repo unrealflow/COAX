@@ -1,6 +1,6 @@
 # 待实现总账（BACKLOG）
 
-> 更新：2027-01-01（登记单仓库多 worktree 任务路由 TODO 入口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
+> 更新：2027-01-02（登记亮色主题参考调研与视觉基线 TODO 入口）。只收两类项：方案已定但代码未落地；实现已落地但验收证据缺失。
 > 每项给来源、落点与验收方式。完成一项后回填来源文档，并从本表删除。
 > 历史台账（`parity-gap-backlog.md`，2026-11-19 关闭）已归档，不再追加。
 
@@ -360,6 +360,15 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 | 项 | 内容 | 状态 |
 |---|---|---|
 | 内置 Light 取值调整 | 按调研建议调整 `CoaxPalette.BuiltinLight`：底 `#f6f7f9`、面板 `#eef0f4`、次要面板 `#e7eaef`、正文 `#1b1f24`、次级 `#58616d`、边框保持 `#d0d7de`、强调 `#0a5fb8`，并复核占位符 `CoaxMuted` 绑定与选中/hover 派生令牌 | 待实施（调研已完成） |
+## 2.33 亮色主题视觉与像素基线（2027-01-02）
+
+来源：`todo/2027-01-02-light-theme-visual-baseline.md`。本轮只做 mock 隔离取证，未改源码；证据在 `artifacts\light-baseline\`（gitignored），后续调整按该文 §8 的优先项对照复核。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 占位/输入文字与禁用态 | 侧栏搜索、聊天输入、Model 下拉占位、Files 筛选占位与已输入 `edit`、设置筛选占位实测对比度 1.02–1.10:1；禁用发送图标 1.47:1；Channels Disabled 徽章 4.36:1 | 基线已留证据，待调整 |
+| 表面过亮与低对比边界 | 主界面纯白 65.8% / 高亮像素 93.9%；输入框/卡片边框与面板层级对比 1.06–1.38:1；设置页无压暗 scrim | 基线已留证据，待调整 |
+| 基线复现 | 隔离 `CHATACP_HOME` + `theme.uiTheme=coax-light`；`build.ps1 -Dev -Fast -NoKill` 0/0；`run.ps1 -Shot` / `probe.ps1 shot filetree|ui-surface|mainpanel -Full`；采样脚本与读数在 `artifacts\light-baseline\sampling\` | 可复现；真实鼠标交互与多 DPI 未验证 |
 
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
