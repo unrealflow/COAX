@@ -9,7 +9,7 @@
   <!--
     对齐 ChatACP vpnPanel 的信息架构：标题 + 状态徽标 / 配置只读表 / 操作行 /
     代理组（组名 + 当前节点 + 节点下拉，选中即切换）/ 最近日志。
-    面板自带深色底（#1F2428），不依赖外层主题包资源键。
+    面板不自带硬编码底色：所有色值取 CoaxPalette 运行时资源，跟随当前主题。
   -->
   <UserControl.Styles>
     <!-- 面板不自带底色：与文件树 / 终端同一层玻璃底，壁纸与洗色才连成一片。
@@ -89,7 +89,7 @@
       <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
       <Setter Property="BorderThickness" Value="1" />
     </Style>
     <Style Selector="Button.act.primary">
@@ -106,16 +106,18 @@
 
     <Style Selector="TextBox.url">
       <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
       <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
       <Setter Property="FontSize" Value="11.5" />
       <Setter Property="Padding" Value="8,5" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     </Style>
     <Style Selector="ComboBox.pick">
       <Setter Property="MinHeight" Value="26" />
       <Setter Property="FontSize" Value="11" />
       <Setter Property="Padding" Value="6,0" />
+      <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     </Style>
   </UserControl.Styles>
 

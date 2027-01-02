@@ -396,7 +396,7 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
   <Style Selector="Button.optionBtn.reject">
@@ -653,8 +653,9 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <!-- Coax 的 worker 进程绑定同一个 agent 可执行文件（WorkerPoolOptions.ExecutablePath），
@@ -678,17 +679,15 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineA90}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <!-- Semi 的 ComboBox 箭头是 Grid 右列的一枚 12×12 PathIcon；COAX 用叠加层画箭头
        （Path.selectChevron），这里藏掉模板箭头，右侧由 Padding 的 20px 占位。 -->
   <Style Selector="ComboBox.popSelect /template/ PathIcon#DropDownGlyph">
     <Setter Property="IsVisible" Value="False" />
-  </Style>
-  <Style Selector="TextBox.popInput /template/ TextBlock#PART_Placeholder">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <!-- nx `.check-row{display:flex;align-items:center;gap:6px;font-size:11px;color:muted}`。 -->
   <Style Selector="CheckBox.popCheck">
@@ -697,6 +696,10 @@
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="Height" Value="19" />
     <Setter Property="Padding" Value="6,0,0,0" />
+  </Style>
+  <!-- SemiCompat 的全局 ContentPresenter 兜底用正文色；popCheck 沿用 muted 档。 -->
+  <Style Selector="CheckBox.popCheck /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <!-- Semi 的 CheckBox 方框是 Border#NormalRectangle（默认 16×16），nx 的 `.check-row` 是
        15 高（勾在 11 的视框里）；行高由 CheckBox.popCheck 的 Height=19 承担，方框收成 15。 -->
@@ -781,7 +784,7 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
   <Style Selector="Button.miniBtn.keep">
@@ -835,11 +838,12 @@
   </Style>
   <Style Selector="TextBox.field">
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Padding" Value="8,5" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
   <!-- ══════════ 变更条 / 用量条 ══════════ -->
 
@@ -1569,12 +1573,13 @@
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Padding" Value="8,0,20,0" />
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxChipBorder}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
   <!-- Semi 的 ComboBox 底 / 边由控件级 Background / BorderBrush 承接（模板 Border#Background
        直接 TemplateBinding）；hover / focus 只换边框色。 -->
@@ -1718,7 +1723,7 @@
     <Setter Property="Padding" Value="8,0" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <!-- `.history-row`：radius 8；`.history-main`：padding 6/8、gap 2；
@@ -1784,8 +1789,8 @@
   </Style>
   <!-- F2 gutter: line numbers + comment entry; selected rows share one range highlight. -->
   <Style Selector="Border.diffGutterBar">
-    <Setter Property="Background" Value="{DynamicResource CoaxPanelBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+    <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="Padding" Value="6,2" />
@@ -1867,7 +1872,7 @@
   </Style>
   <Style Selector="Border.hunkCard">
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
   </Style>

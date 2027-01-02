@@ -46,25 +46,39 @@
     <Setter Property="Background" Value="Transparent" />
   </Style>
 
-  <!-- 无类按钮的悬停前景：Semi 默认把字色拉到 Primary，COAX 保持正文色。 -->
+  <!-- 无类按钮的默认/悬停前景：Semi 默认落到 Semi Dark 的亮蓝别名；COAX 暗色保留原值，亮色回正文。 -->
+  <Style Selector="Button">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxDefaultButtonFg}" />
+  </Style>
   <Style Selector="Button:pointerover, Button:flyout-open">
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
 
-  <!-- 输入控件默认字号 / 高度：Semi 的 TextBox=14/32、ComboBox=32。各控件类规则在其后覆盖。 -->
+  <!-- 输入控件默认字号 / 高度：Semi 的 TextBox=14/32、ComboBox=32。各控件类规则在其后覆盖。
+       前景 / 占位 / 光标在这里全局兜底：Semi Dark 的 StaticResource 别名会把控件文字冻结成近白。 -->
   <Style Selector="TextBox">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
     <Setter Property="MinHeight" Value="32" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxControlText}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource CoaxCaret}" />
   </Style>
 
   <Style Selector="CheckBox">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxControlText}" />
+  </Style>
+  <!-- CheckBox 文案由模板内的 ContentPresenter 承接，必须同时覆盖 TextElement.Foreground。 -->
+  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="TextElement.Foreground" Value="{DynamicResource CoaxControlText}" />
   </Style>
 
   <Style Selector="ComboBox">
     <Setter Property="MinHeight" Value="32" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsChat}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxControlText}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
 </Styles>

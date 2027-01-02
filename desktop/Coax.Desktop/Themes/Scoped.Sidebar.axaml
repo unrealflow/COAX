@@ -264,8 +264,11 @@
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="Padding" Value="8,3" />
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxCardLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource CoaxCaret}" />
   </Style>
   <!-- X-09：侧栏 / 文件树自定义按钮焦点环。 -->
   <Style Selector="Button.railBtn">
@@ -325,27 +328,30 @@
     <Setter Property="Padding" Value="30,0,10,0" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource CoaxCaret}" />
   </Style>
   <Style Selector="TextBox.sideFilter:pointerover">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxInputHoverBorder}" />
   </Style>
   <Style Selector="TextBox.sideFilter:focus">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxInputFocusBorder}" />
   </Style>
   <!-- Semi 模板把底/描边画在 PART_ContentPresenterBorder 上：只改 TextBox 自身，聚焦时会被模板态换回默认。 -->
   <Style Selector="TextBox.sideFilter /template/ Border#PART_ContentPresenterBorder">
     <Setter Property="Background" Value="{DynamicResource CoaxFieldBg}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine82}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="10" />
   </Style>
   <Style Selector="TextBox.sideFilter:pointerover /template/ Border#PART_ContentPresenterBorder">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxInputHoverBorder}" />
   </Style>
   <Style Selector="TextBox.sideFilter:focus /template/ Border#PART_ContentPresenterBorder">
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxAccent45}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxInputFocusBorder}" />
   </Style>
   <Style Selector="ctl|CoaxIcon.sideFilterIcon">
     <Setter Property="Width" Value="14" />

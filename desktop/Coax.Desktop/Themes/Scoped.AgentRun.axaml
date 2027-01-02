@@ -756,8 +756,9 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
   <Style Selector="CheckBox.elicCheck">
     <!-- nx `.elic-checks{gap:4px}` / `.elic-check-row{padding:3px 6px;radius-chip;font-size:12px}` -->
@@ -780,7 +781,7 @@
     <Setter Property="FontSize" Value="12" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />

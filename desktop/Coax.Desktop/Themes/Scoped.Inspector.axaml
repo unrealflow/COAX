@@ -475,7 +475,7 @@
   <Setter Property="FontSize" Value="12" />
   <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
   <Setter Property="BorderThickness" Value="1" />
-  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+  <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
   <Setter Property="Background" Value="Transparent" />
 </Style>
 

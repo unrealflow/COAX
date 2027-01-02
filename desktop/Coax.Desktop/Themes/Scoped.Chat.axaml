@@ -597,6 +597,7 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsInput}" />
     <Setter Property="Padding" Value="2,4" />
     <Setter Property="MinHeight" Value="34" />
@@ -637,8 +638,8 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
+  <!-- 占位前景由 TextBox.PlaceholderForeground 承接（模板子元素是 TemplateBinding 本地值）。 -->
   <Style Selector="TextBox.composerInput /template/ TextBlock#PART_Placeholder">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="Opacity" Value="{DynamicResource CoaxPlaceholderOpacity}" />
     <!-- 占位符不参与换行：右栏里的 worker 输入卡只有 200 出头宽，长占位文案按 Wrap 量成
          三行，会把 textarea 从 34 撑到 61、把工具条顶出圆角壳。nx 的 placeholder 是单行溢出。 -->
@@ -1505,8 +1506,9 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine90}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
   <Style Selector="CheckBox.elicCheck">
     <!-- nx `.elic-checks{gap:4px}` / `.elic-check-row{padding:3px 6px;radius-chip;font-size:12px}` -->
@@ -1529,7 +1531,7 @@
     <Setter Property="FontSize" Value="12" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusMd}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxFg16}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />

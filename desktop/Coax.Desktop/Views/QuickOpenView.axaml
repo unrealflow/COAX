@@ -17,11 +17,12 @@
     </Style>
     <Style Selector="TextBox.quickInput">
       <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
       <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
       <Setter Property="FontSize" Value="13" />
       <Setter Property="Padding" Value="10,7" />
       <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+      <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
     </Style>
     <Style Selector="ListBox.quickList">
       <Setter Property="Background" Value="Transparent" />

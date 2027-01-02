@@ -379,23 +379,15 @@
   <Style Selector="TextBox.searchField">
     <Setter Property="Padding" Value="27,6,9,6" />
   </Style>
-  <!-- Semi 的 CheckBox 文案默认取主题深浅变体（窗口是 Dark），浅色页面里会留下白字压浅底
-       的暗色残留；按页面令牌显式接回正文前景。占位符在 TextBox.field 上设 PlaceholderForeground
-       （模板子元素是 TemplateBinding 本地值，直接改模板子元素无效）。 -->
-  <Style Selector="CheckBox">
-    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
-  <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="TextElement.Foreground" Value="{DynamicResource CoaxFg}" />
-  </Style>
+  <!-- CheckBox 文字与占位前景已由 SemiCompat 全局兜底（TextElement.Foreground 必须同时覆盖）。 -->
   <Style Selector="TextBox.field">
     <Setter Property="Background" Value="{DynamicResource CoaxPanelAlt}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLine}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CoaxLineStrong}" />
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusSm}" />
     <Setter Property="FontSize" Value="12" />
     <Setter Property="Padding" Value="9,6" />
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
-    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxMuted}" />
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource CoaxPlaceholder}" />
   </Style>
   <Style Selector="ComboBox.field">
     <Setter Property="FontSize" Value="12" />
@@ -417,6 +409,9 @@
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
   </Style>
   <Style Selector="ListBox.filterBox ListBoxItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
+  </Style>
+  <Style Selector="ListBox.filterBox ListBoxItem:pointerover">
     <Setter Property="Foreground" Value="{DynamicResource CoaxFg}" />
   </Style>
   <Style Selector="ListBox.filterBox ListBoxItem:selected /template/ ContentPresenter">

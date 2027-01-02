@@ -106,7 +106,7 @@ public sealed record CoaxPalette(
         Color.Parse("#dbe8f8"),
         Color.Parse("#1b1f24"),
         Color.Parse("#58616d"),
-        Color.Parse("#d0d7de"),
+        Color.Parse("#c2cbd7"),
         null,
         SelectionInactive: Color.Parse("#e9edf2"),
         TextSelection: Color.Parse("#b8d9fa"),
@@ -366,6 +366,11 @@ public sealed record CoaxPalette(
         B("CoaxFg", Text);
         B("CoaxMuted", Muted);
         B("CoaxLine", Line);
+        // 控件轮廓用强描边：亮色按 Line 向 Muted 混 70%（对字段底 ≥3:1），暗色保持既有 Line 档位。
+        B("CoaxLineStrong", Dark ? Line : Mix(Line, Muted, 0.70));
+        // 输入框悬停/聚焦描边：亮色聚焦保持实 Accent，暗色沿用既有 Line / Accent45 观感。
+        B("CoaxInputHoverBorder", Dark ? Line : Mix(Line, Muted, 0.85));
+        B("CoaxInputFocusBorder", Dark ? Over(Accent, 0.45, bg) : Accent);
         B("CoaxAccent", Accent);
         B("CoaxAccentAlt", AccentAlt);
         B("CoaxSecondary", Secondary);
@@ -398,6 +403,7 @@ public sealed record CoaxPalette(
         // 上下文压缩卡（ChatACP `.compaction-*`：橙色强调边 + 顶部 7% 渐变）。
         var compact = Dark ? Compact : LightCompact;
         B("CoaxCompact", compact);
+        B("CoaxCompactBrush", compact);
         B("CoaxCompactEdge", Alpha(compact, 0.80));
         B("CoaxCompactLine", Alpha(compact, 0.30));
         B("CoaxCompactHair", Alpha(compact, 0.22));
@@ -443,8 +449,6 @@ public sealed record CoaxPalette(
         B("CoaxToolDetailBg", Over(Text, 0.04, bg));
         B("CoaxCardBg", Over(Mix(bg, Accent, 0.08), 1.0, bg));
         B("CoaxCardBorder", Over(Text, 0.14, bg));
-        // 亮色过滤框/编辑器页签引用了 CoaxCardLine，但此前从未定义（动态资源静默失配）。
-        if (!Dark) B("CoaxCardLine", Line);
         B("CoaxChipBg", Over(Text, 0.18, bg));
         B("CoaxChipBorder", Over(Line, 0.90, bg));
         B("CoaxChangeBg", Over(Text, 0.04, bg));
@@ -500,10 +504,12 @@ public sealed record CoaxPalette(
         B("CoaxFg09", Over(Text, 0.09, bg));
         B("CoaxFg05", Over(Text, 0.05, bg));
         B("CoaxFg035", Over(Text, 0.035, bg));
+        // 思考正文块底（nx 5.35% 前景混色）；此前引用方写了未定义键，动态资源静默为空。
+        B("CoaxFg0535", Over(Text, 0.0535, bg));
         B("CoaxMuted65", Dark ? Over(Muted, 0.65, bg) : Muted);
         B("CoaxMuted70", Dark ? Over(Muted, 0.70, bg) : Mix(Muted, Text, 0.15));
         // 正文级说明文字（空态描述、设置项说明、品牌副标题这类 10-12px 次级文案）需要比
-        // 装饰性 muted 更亮一档；65/45 只用于描边、圆珠与图标。
+        // 装饰性 muted 更亮一档；Muted65 亮色已接回 Muted，Muted45 只用于描边与滚动条。
         B("CoaxMutedBody", Mix(Muted, Text, 0.22));
         // nx `.spine-row[data-kind='think'] .spine-bead`：muted 45% 描边。
         B("CoaxMuted45", Over(Muted, 0.45, bg));
@@ -821,6 +827,12 @@ public sealed record CoaxPalette(
         D("ThemeDisabledOpacity", Dark ? 0.42 : 0.78);
         D("CoaxCrumbDisabledOpacity", Dark ? 1.0 : 0.78);
         B("ThemeForegroundBrush", Text);
+        // 全局兜底样式（SemiCompat）使用的控件前景/占位/光标/默认按钮字色：
+        // 暗色沿用 Semi Dark 冻结别名的既有有效值，避免改变深色观感；亮色接 COAX 亮色令牌。
+        B("CoaxControlText", Dark ? Color.Parse("#F9F9F9") : Text);
+        B("CoaxPlaceholder", Dark ? Alpha(Color.Parse("#F9F9F9"), 0.60) : Muted);
+        B("CoaxCaret", Dark ? Colors.White : Text);
+        B("CoaxDefaultButtonFg", Dark ? Color.Parse("#54A9FF") : Text);
         D("CoaxPlaceholderOpacity", Dark ? 0.70 : 1.0);
         D("CoaxSearchPlaceholderOpacity", Dark ? 0.75 : 1.0);
         D("CoaxCancelledTextOpacity", Dark ? 0.55 : 1.0);
@@ -862,7 +874,7 @@ public sealed record CoaxPalette(
             B("TextBoxPlaceholderForeground", Muted);
             B("TextBoxInnerForeground", Muted);
             B("TextBoxDefaultBackground", fieldBg);
-            B("TextBoxDefaultBorderBrush", Line);
+            B("TextBoxDefaultBorderBrush", borderStrong);
             B("TextBoxPointeroverBackground", fieldHover);
             B("TextBoxPointeroverBorderBrush", Accent);
             B("TextBoxPressedBackground", fieldPressed);
@@ -885,7 +897,7 @@ public sealed record CoaxPalette(
             B("ComboBoxSelectorPressedBackground", fieldPressed);
             B("ComboBoxSelectorDisabledBackground", disabledBg);
             B("ComboBoxSelectorDisabledBorderBrush", Line);
-            B("ComboBoxSelectorBorderBrush", Line);
+            B("ComboBoxSelectorBorderBrush", borderStrong);
             B("ComboBoxSelectorPointeroverBorderBrush", Accent);
             B("ComboBoxSelectorFocusBorderBrush", Accent);
             B("ComboBoxSelectorPressedBorderBrush", Accent);
@@ -948,7 +960,7 @@ public sealed record CoaxPalette(
             B("CheckBoxCardCheckedPressedBorderBrush", accentActive);
 
             // Button：默认/实心/描边/无边框/禁用
-            B("ButtonDefaultPrimaryForeground", Accent);
+            B("ButtonDefaultPrimaryForeground", Text);
             B("ButtonDefaultSecondaryForeground", Secondary);
             B("ButtonDefaultTertiaryForeground", Text);
             B("ButtonDefaultSuccessForeground", OkValue);
