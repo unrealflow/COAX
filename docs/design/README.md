@@ -1,6 +1,6 @@
 # docs/design 索引
 
-> 最后整理：2027-01-02。目录按状态划分，200 篇文档：待实现 10 篇、已完成 169 篇、废弃 21 篇。
+> 最后整理：2027-01-02。目录按状态划分，201 篇文档：待实现 10 篇、已完成 170 篇、废弃 21 篇。
 > 归档移动以原文件搬移为主；近两轮整改允许在归档稿上补充验收结论与状态，具体差异以 git 为准。正文内的相对引用按移动前的同级路径理解，跨文档查找以本索引为准。
 
 ## 1. 目录与状态
@@ -8,7 +8,7 @@
 | 目录 | 状态 | 含义 | 篇数 |
 |---|---|---|---|
 | `todo/` | 待实现 | 方案已定、代码未落地 | 10 |
-| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 169 |
+| `done/` | 已完成 | 实现或验收已结束，正文留档；标「参考」的文档仍用于日常回归 | 170 |
 | `deprecated/` | 废弃 | 目标代码已删除、路线被后续方案取代，或长期未开工按规则丢弃 | 21 |
 
 本目录另有：
@@ -45,10 +45,11 @@
 
 > row-memory 三份文档正文保留 `D:\SDK\COAX-dev2` / `TestSpace/rowmem` 出处，仅作来源记录；`TestSpace` 为 gitignored 临时项目，相关产物不在 main。
 
-## 3. 已完成（169）
+## 3. 已完成（170）
 
 | 文件 | 结论 | 备注 |
 |---|---|---|
+| `2027-01-02-module-code-reduction.md` | 分模块代码精简研究与高置信安全削减：Services 删零引用死代码/测试缝/纯静态辅助收敛（`851883e` + 探针修复 `acc179e`）；Core 删不可达 WorkerService 簇与零调用代码（`fed9baf`）；ViewModels/Controls 删 `RowSnapshot` 链路、零引用成员与未引用控件壳（`dadd86a`） | 口径内物理行 259,635 → 248,813（-10,822，约 4.17%）；探针构建与全解决方案 0/0；快探针 151/153（2 项既有已知红：`fold` thought.end.chase 偶发、`ui-surface` 本机缩放 SettingsCard 820×560）；Spike `vm`/`fold`/`transcript` PASS；全量 probe/22 场景与 AOT 未跑，本轮未推送 |
 | `2027-01-02-ssh-chain-review-fixes.md` | 基线 `a91342e` 后功能变动的 SSH 链路复核与修复：工作区验证日志 / 会话导出 / 自动化 git 与文件建议 / 工作流文件改走 `WorkspaceStore`、`RemoteFs`、`HostIo`；主从 `chatacp-master` 经 `ssh -R` 下发、远端历史会话纳入槽位、远端 `fs.stat` 重解析点检查与 `WORKTREE_LINKS_UNSUPPORTED` 提示；`ssh -R` 反向转发到 TODO 桥 / MCP 中继的 Host / Origin 403 改为仅放行实际远端转发端口 | 实施完成：最终合并树影子构建 0 警告 / 0 错误；真实 OpenSSH `ssh -R` 远端端口 `/health` 200、伪造 Host 403、未登记转发端口 403；SSH 桌面冒烟启动到 `fold.ready` 并写入 `.vscode/.wci/quick-open.json`，完整 `probe.json` 未跑完；SSH 端到端 `todo_complete` 与 master-worker 探针未实测 |
 | `2027-01-01-compaction-card-and-slash-no-inject.md` | live 压缩事件走 `_x.ai/session_notification`：新增 `ParseCompactionNotification` 把 `compaction_checkpoint` / `auto_compact_completed` 接入既有 Update → PendingUpdateQueue → ApplyCore → ApplyCompaction 链路，修复 `/compact` 后压缩卡不显示；主从身份注入跳过前导空白后 `/` 开头的命令，且不消耗首次注入、不改 Master 的 `dev*` 计数基线 | 实施完成：`build.ps1 -Dev -Fast` 0 警告 / 0 错误；合并后 `probe.ps1 shot compaction -NoBuild -Full` 8/8、`master-worker` 48/48（含 MW6/MW6aa/MW12e 斜杠断言）；未在真实 Grok CLI 消耗额度重发 `/compact` |
 | `2027-01-01-compaction-probe-stability.md` | compaction 探针隔离副本每次生成新 fixture sessionId 切断与活跃真实会话的 `SessionDiscovery` 碰撞；自动发现跳过 30 秒内写入 / 超 64MB / 压缩事件不够靠尾部的样本；一致性快照（重试、长度/时间/换行/UTF-8 校验）+ 确定性长尾夹具回退；每次回放前完整重置 Rows/ToolRows 等运行时状态 | 只改探针，不改产品回放逻辑；隔离 TEMP 下 `compaction` 8/8 连续两轮通过，真实 dev1 快照 `COAX_PROBE_COMPACTION_SESSION` 覆盖亦 8/8（`cards=2 firstAt=407 lastAt=451/453`） |
