@@ -106,3 +106,9 @@
   `git -C D:\SDK\COAX-dev2 merge --ff-only main`，让两边停在同一线性基线。
 - 已推送的 merge 提交需要消除时：先建 `backup/pre-linear-<日期>` 并推到 origin，
   再 `git rebase` 重写，最后用 `git push --force-with-lease` 覆盖 `origin/main`。
+
+## 10. Master-Worker worktree 资源共享
+
+- 启用或重建 Master-Worker 工作区前，Master 必须分析主工作区中**未被 Git 跟踪、非编译中间文件（`obj/`、`bin/` 等）、非最终输出产物（`artifacts/` 等）**的目录，把可共享的目录尽量写入 `<workspace>/.wci/worktree-links.json` 的 `directories`；只有确实没有可共享目录时才写空数组。
+- 目录联接按整目录共享：包含 Git 跟踪文件的目录与单个文件（如 `mock-notes.md`）不能写入；`.wci`、`.git` 等内部目录禁止写入。
+- 每个新建 Worker 会话前 `WorktreeLinks.EnsureWorkerSlot` 会按配置建立 / 刷新指向主工作区同路径的目录联接；worktree 内同路径已有普通目录时会以 `WORKTREE_LINKS_CONFLICT` 拒绝，需先清理该未跟踪目录再建 Worker。

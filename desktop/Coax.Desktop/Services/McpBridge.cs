@@ -680,16 +680,16 @@ public sealed class McpBridge : IAsyncDisposable
                 ("timeoutMs", "number", "wait / run_workflow 的超时", false)))),
 
         "chatacp-master" => Defs(
-            ("worker_list", "列出主从工作区的槽位（Master / devN）与会话状态。只读。", Schema()),
-            ("worker_create", "创建一个 Worker 会话：分配最小空闲 devN，缺失时只创建 .wci/worktrees/devN 空目录；可带首条指令。", Schema(
+            ("worker_list", "列出主从工作区的槽位（Master / devN）与会话状态。只读。Worker 完成时结果会自动投递到 Master；不要用本工具轮询等待 Worker 完成。", Schema()),
+            ("worker_create", "创建一个 Worker 会话：分配最小空闲 devN，缺失时只创建 .wci/worktrees/devN 空目录；可带首条指令。Worker 完成后结果会自动投递到 Master，禁止轮询等待（不要循环调用 worker_list / worker_wait 或 sleep）。", Schema(
                 ("title", "string", "会话标题（可选）", false),
                 ("prompt", "string", "创建后立即发送的首条指令（可选）", false))),
-            ("worker_send", "给指定 Worker 会话发送消息；Worker 执行完回到 listening 监听状态，完成后通知 Master。", Schema(
+            ("worker_send", "给指定 Worker 会话发送消息；Worker 执行完回到 listening 监听状态，完成后结果会自动通知并投递到 Master。默认不等待，禁止轮询等待；仅在明确需要同步取回本轮结果时使用 wait=true。", Schema(
                 ("worker", "string", "Worker 名（dev0）或会话 id", true),
                 ("message", "string", "发送的文本", true),
                 ("wait", "boolean", "true = 等这一轮结束并返回摘要（默认 false）", false),
                 ("timeoutMs", "number", "wait 超时毫秒", false))),
-            ("worker_wait", "取一条尚未读取的 Worker 完成通知。默认立即返回（masterWorker.workerWaitImmediate=true）：有未读通知立即取到并消费一次，没有则返回 {ok:false,timeout:true,immediate:true}，不阻塞等待；Worker 完成通知始终由宿主自动注入 Master，无需调用本工具空等。关闭该设置后恢复长轮询。", Schema(
+            ("worker_wait", "取一条尚未读取的 Worker 完成通知。默认立即返回（masterWorker.workerWaitImmediate=true）：有未读通知立即取到并消费一次，没有则返回 {ok:false,timeout:true,immediate:true}，不阻塞等待；Worker 完成时结果会由宿主自动投递到 Master，禁止用本工具轮询或空等。关闭该设置后恢复长轮询。", Schema(
                 ("worker", "string", "只取指定 Worker（可选；缺省任一）", false),
                 ("timeoutMs", "number", "长轮询超时毫秒（仅关闭立即返回时生效，默认 60000）", false))),
             ("worker_cancel", "取消指定 Worker 正在执行的回合。", Schema(
