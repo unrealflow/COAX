@@ -22,7 +22,8 @@ public static class RemoteSessions
         if (remote is null)
             return SessionDiscovery.Merge(EnumerateLocal(cwd));
 
-        var cacheKey = (cwd ?? "").Trim();
+        var candidates = RemoteCandidates(cwd);
+        var cacheKey = string.Join("\u0001", candidates);
         lock (ListCacheGate)
         {
             if (ListCache.TryGetValue(cacheKey, out var hit) &&
@@ -31,7 +32,7 @@ public static class RemoteSessions
         }
         try
         {
-            var script = BuildListScript(cwd);
+            var script = BuildListScript(candidates);
             var stdout = RunScript(remote, script);
             var result = new List<GrokDiskSession>();
             foreach (var raw in stdout.Split('\n'))
@@ -53,8 +54,8 @@ public static class RemoteSessions
                     ModelId = NullIfEmpty(UnB64(f[6])),
                     NumMessages = int.TryParse(f[7], out var nm) ? nm : null,
                 };
-                if (!string.IsNullOrEmpty(cwd) && !string.IsNullOrEmpty(session.Cwd) &&
-                    !GrokSessionDisk.SameSessionCwd(session.Cwd, cwd))
+                if (candidates.Count > 0 && !string.IsNullOrEmpty(session.Cwd) &&
+                    !candidates.Any(candidate => GrokSessionDisk.SameSessionCwd(session.Cwd, candidate)))
                     continue;
                 result.Add(session);
             }
@@ -81,7 +82,7 @@ public static class RemoteSessions
         if (remote is null) return GrokSessionDisk.RenameSession(sessionId, title, cwd);
         try
         {
-            var script = BuildMutationScript("rename", sessionId, title, cwd);
+            var script = BuildMutationScript("rename", sessionId, title, RemoteCandidates(cwd));
             var ok = RunScript(remote, script).Contains("OK", StringComparison.Ordinal);
             if (ok) ClearListCache();
             return ok;
@@ -99,7 +100,7 @@ public static class RemoteSessions
         if (remote is null) return GrokSessionDisk.DeleteSession(sessionId, cwd);
         try
         {
-            var script = BuildMutationScript("delete", sessionId, null, cwd);
+            var script = BuildMutationScript("delete", sessionId, null, RemoteCandidates(cwd));
             var ok = RunScript(remote, script).Contains("OK", StringComparison.Ordinal);
             if (ok) ClearListCache();
             return ok;
@@ -146,14 +147,34 @@ public static class RemoteSessions
         return Encoding.UTF8.GetString(result.Stdout);
     }
 
-    private static string CandidateListScript(string? cwd)
+    /// <summary>远端扫描候选目录：工作区根 + 主从工作区槽位目录（.vscode/.wci/worktrees/dev*）。</summary>
+    private static List<string> RemoteCandidates(string? cwd)
     {
-        if (string.IsNullOrEmpty(cwd)) return "@()";
-        var candidates = GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd);
-        return "@(" + string.Join(",", candidates.Select(c => "'" + c.Replace("'", "''") + "'")) + ")";
+        var list = new List<string>();
+        if (string.IsNullOrEmpty(cwd)) return list;
+        foreach (var candidate in SessionDiscovery.ExpandCwds(cwd))
+        {
+            if (string.IsNullOrEmpty(candidate)) continue;
+            if (!list.Contains(candidate, StringComparer.OrdinalIgnoreCase)) list.Add(candidate);
+        }
+        return list;
     }
 
-    private static string BuildListScript(string? cwd) => """
+    private static string CandidateListScript(IReadOnlyList<string> cwds)
+    {
+        var names = new List<string>();
+        foreach (var cwd in cwds)
+        {
+            foreach (var candidate in GrokSessionDisk.EncodeGrokSessionCwdCandidates(cwd))
+            {
+                if (!names.Contains(candidate, StringComparer.OrdinalIgnoreCase)) names.Add(candidate);
+            }
+        }
+        if (names.Count == 0) return "@()";
+        return "@(" + string.Join(",", names.Select(c => "'" + c.Replace("'", "''") + "'")) + ")";
+    }
+
+    private static string BuildListScript(IReadOnlyList<string> cwds) => """
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $root = Join-Path $env:USERPROFILE '.grok\sessions'
@@ -182,9 +203,10 @@ foreach ($d in $dirs) {
     } catch { }
   }
 }
-""".Replace("__CANDIDATES__", CandidateListScript(cwd));
+""".Replace("__CANDIDATES__", CandidateListScript(cwds));
 
-    private static string BuildMutationScript(string action, string sessionId, string? title, string? cwd)
+    private static string BuildMutationScript(string action, string sessionId, string? title,
+        IReadOnlyList<string> cwds)
     {
         var sid = sessionId.Replace("'", "''");
         var ttl = (title ?? "").Replace("'", "''");
@@ -233,7 +255,7 @@ if ('__ACTION__' -eq 'rename') {
 """;
         return template
             .Replace("__SID__", sid)
-            .Replace("__CANDIDATES__", CandidateListScript(cwd))
+            .Replace("__CANDIDATES__", CandidateListScript(cwds))
             .Replace("__ACTION__", action)
             .Replace("__TITLE__", ttl);
     }

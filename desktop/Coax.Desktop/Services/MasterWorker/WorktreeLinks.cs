@@ -75,7 +75,7 @@ public static class WorktreeLinks
                 "工作区路径为空，无法读取 worktree 复用目录配置 .vscode/.wci/worktree-links.json");
         if (WorkspaceStore.IsRemote)
             return WorktreeLinksResult.Fail(WorktreeLinksResult.UnsupportedError,
-                $"SSH 工作区不支持 worktree 目录联接；请在本地工作区配置文件 .vscode/.wci/worktree-links.json（{ConfigPath(root)}）");
+                $"SSH 远端工作区不支持 worktree 目录联接（WORKTREE_LINKS_UNSUPPORTED），无法在该工作区新建 Worker 会话；配置路径 .vscode/.wci/worktree-links.json（{ConfigPath(root)}）在远端连接模式下不生效");
         if (slot.Role != "worker")
             return WorktreeLinksResult.Fail(WorktreeLinksResult.ConflictError, "只有 Worker 槽位需要同步 worktree 复用目录");
         if (!TryLoadConfig(root, out var directories, out var configError)) return configError!;

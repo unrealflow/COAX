@@ -31,7 +31,7 @@ internal static class McpRelay
     internal static McpSessionRegistry Sessions { get; } = new();
 
     public static async Task RunAsync(int port, string pipeName, string token,
-        CancellationToken ct)
+        CancellationToken ct, bool allowForwardedLoopbackPort = false)
     {
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -49,7 +49,11 @@ internal static class McpRelay
 
             _ = Task.Run(async () =>
             {
-                try { await HandleAsync(ctx, pipeName, token, port, ct).ConfigureAwait(false); }
+                try
+                {
+                    await HandleAsync(ctx, pipeName, token, port, ct, allowForwardedLoopbackPort)
+                        .ConfigureAwait(false);
+                }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine("[mcp] request failed: " + ex.Message);
@@ -60,11 +64,13 @@ internal static class McpRelay
     }
 
     private static async Task HandleAsync(HttpListenerContext ctx, string pipeName, string token,
-        int port, CancellationToken ct)
+        int port, CancellationToken ct, bool allowForwardedLoopbackPort)
     {
         // B1-1 / S-07：回环 HTTP 前端校验 Host / Origin（Origin 缺失放行），不通过 403。
+        // SSH 反向转发模式允许远端分配端口的回环 Host / Origin（见 LocalEndpointPolicy.HostAllowed）。
         if (!LocalEndpointPolicy.HeadersAllowed(
-                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], port))
+                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], port,
+                allowForwardedLoopbackPort))
         {
             await ReplyJsonAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }, null)
                 .ConfigureAwait(false);

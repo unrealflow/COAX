@@ -845,36 +845,59 @@ public static class MasterWorkerStore
             error = "槽位路径越出工作区 .vscode/.wci/worktrees";
             return false;
         }
-        if (WorkspaceStore.IsRemote) return true;
+        var remote = WorkspaceStore.IsRemote;
         var rel = Path.GetRelativePath(root, candidate);
         var current = root;
         foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
                      StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, part);
-            FileAttributes attrs;
-            try
+            bool exists, isDir, isReparse;
+            if (remote)
             {
-                if (!Directory.Exists(current) && !File.Exists(current)) continue;
-                attrs = File.GetAttributes(current);
+                try
+                {
+                    var st = RemoteFs.Stat(current);
+                    exists = st.Exists;
+                    isDir = st.IsDir;
+                    isReparse = st.IsReparsePoint;
+                }
+                catch (Exception)
+                {
+                    error = "无法校验路径段：" + part;
+                    return false;
+                }
             }
-            catch (Exception)
+            else
             {
-                error = "无法校验路径段：" + part;
-                return false;
+                FileAttributes attrs;
+                try
+                {
+                    if (!Directory.Exists(current) && !File.Exists(current)) continue;
+                    attrs = File.GetAttributes(current);
+                }
+                catch (Exception)
+                {
+                    error = "无法校验路径段：" + part;
+                    return false;
+                }
+                exists = true;
+                isDir = (attrs & FileAttributes.Directory) != 0;
+                isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
             }
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            if (!exists) continue;
+            if (isReparse)
             {
                 error = "路径包含符号链接或重解析点：" + part;
                 return false;
             }
-            if ((attrs & FileAttributes.Directory) == 0)
+            if (!isDir)
             {
                 error = "路径段不是目录：" + part;
                 return false;
             }
         }
-        if (File.Exists(candidate) && !Directory.Exists(candidate))
+        if (!remote && File.Exists(candidate) && !Directory.Exists(candidate))
         {
             error = "槽位路径不是目录";
             return false;

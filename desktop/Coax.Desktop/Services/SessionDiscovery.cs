@@ -193,6 +193,13 @@ public static class SessionDiscovery
     public static GrokDiskSession? FindSession(string sessionId, string? cwd = null)
     {
         if (string.IsNullOrEmpty(sessionId)) return null;
+        if (RemoteFs.IsRemote)
+        {
+            // SSH 远端模式：会话档案在远端主机，经 RemoteSessions（含主从槽位目录）查找。
+            var remoteSessions = RemoteSessions.List(cwd);
+            return remoteSessions.FirstOrDefault(s =>
+                string.Equals(s.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+        }
         GrokDiskSession? best = null;
         foreach (var home in HomeCandidates())
         {
@@ -210,6 +217,9 @@ public static class SessionDiscovery
     public static string? FindSessionDirectory(string sessionId, string? cwd = null)
     {
         if (string.IsNullOrEmpty(sessionId)) return null;
+        // SSH 远端模式下 ~/.grok/sessions 在远端主机，本机没有可直读的 updates.jsonl；
+        // 历史回放依赖远端 leader 的 session/load 重放（见 2026-12-31-ssh-mode-fixes.md）。
+        if (RemoteFs.IsRemote) return null;
         string? bestDir = null;
         long bestMs = long.MinValue;
         foreach (var home in HomeCandidates())

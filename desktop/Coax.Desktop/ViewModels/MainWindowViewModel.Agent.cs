@@ -2013,11 +2013,15 @@ public partial class MainWindowViewModel
         if (Coax.Acp.Remote.SshRemote.IsActive)
         {
             // SSH 远端会话访问不到本机 127.0.0.1：经 ssh -R 反向转发暴露 chatacp-todo（TODO 派发会话
-            // 必须能调 todo_complete），其余本机 MCP 端点仍不下发。
+            // 必须能调 todo_complete），主从工作区 Master 会话再额外暴露 chatacp-master；
+            // 其余本机 MCP 端点仍不下发。
             var remoteBase = services.EnsureRemoteMcpUrl();
             if (remoteBase is null) return [];
+            var remoteNames = new List<string> { "chatacp-todo" };
+            if (role == "master" && MasterWorkerStore.IsEnabled(workspace.Cwd))
+                remoteNames.Add("chatacp-master");
             return services.Surface.FilterServers(
-                    services.Mcp.BuildMcpServers(["chatacp-todo"], role, remoteBase), role)
+                    services.Mcp.BuildMcpServers(remoteNames, role, remoteBase), role)
                 .Where(server => AllowedForAgent(Json.StrOf(server, "name"), agent))
                 .ToList();
         }

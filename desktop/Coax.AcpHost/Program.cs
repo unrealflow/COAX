@@ -59,7 +59,8 @@ public static class Program
         if (serveMcp)
         {
             _mcpActive = true;
-            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, cts.Token));
+            var allowForwarded = Environment.GetEnvironmentVariable("COAX_MCP_ALLOW_FORWARDED") == "1";
+            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, cts.Token, allowForwarded));
         }
         if (pipeName.Length == 0)
         {

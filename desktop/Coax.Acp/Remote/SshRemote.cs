@@ -28,7 +28,8 @@ public sealed record SshHostProfile(
     string GrokExecutable,
     string ShellExe);
 
-public sealed record SshStatInfo(bool Exists, bool IsDir, long Length, long LastWriteUtcTicks);
+public sealed record SshStatInfo(bool Exists, bool IsDir, long Length, long LastWriteUtcTicks,
+    bool IsReparsePoint = false);
 
 public sealed record SshDirEntry(string Name, bool IsDir, bool Hidden, long Length, long LastWriteUtcTicks);
 
@@ -917,7 +918,8 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
         var f = reply.Split('\t');
         return new SshStatInfo(f[1] == "1", f[2] == "1",
             long.TryParse(f[3], out var len) ? len : 0,
-            long.TryParse(f[4], out var ticks) ? ticks : 0);
+            long.TryParse(f[4], out var ticks) ? ticks : 0,
+            f.Length > 5 && f[5] == "1");
     }
 
     public bool Exists(string path)

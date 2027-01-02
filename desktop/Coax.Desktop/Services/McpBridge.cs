@@ -125,7 +125,7 @@ public sealed class McpBridge : IAsyncDisposable
             try { _relay?.WaitForExit(1500); } catch (Exception) { /* 已退出 */ }
             try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
             _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
-                line => _log?.Invoke(line));
+                line => _log?.Invoke(line), Coax.Acp.Remote.SshRemote.IsActive);
         }
         WriteManifest();
         _log?.Invoke(_relay is null
@@ -152,7 +152,7 @@ public sealed class McpBridge : IAsyncDisposable
         lock (_relayGate)
         {
             _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
-                line => _log?.Invoke(line));
+                line => _log?.Invoke(line), Coax.Acp.Remote.SshRemote.IsActive);
         }
         _running = true;
         _loop = Task.Run(() => PipeLoopAsync(_cts.Token));

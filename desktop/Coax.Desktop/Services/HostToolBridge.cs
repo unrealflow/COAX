@@ -259,8 +259,10 @@ public sealed class HostToolBridge : IAsyncDisposable
     private async Task HandleAsync(HttpListenerContext ctx, CancellationToken ct)
     {
         // 回环 HTTP 前端统一校验 Host / Origin（B1-1 / S-07）；Origin 缺失放行。
+        // SSH 反向转发模式允许远端分配端口的回环 Host / Origin。
         if (!LocalEndpointPolicy.HeadersAllowed(
-                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], _port))
+                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], _port,
+                Coax.Acp.Remote.SshRemote.IsActive))
         {
             await ReplyAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }).ConfigureAwait(false);
             return;

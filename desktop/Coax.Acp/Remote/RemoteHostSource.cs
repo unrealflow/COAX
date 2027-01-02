@@ -635,16 +635,24 @@ namespace CoaxRemote
         {
             if (Directory.Exists(path))
             {
-                conn.WriteLine("ok\t1\t1\t0\t" + Directory.GetLastWriteTimeUtc(path).Ticks);
+                bool reparse = false;
+                try { reparse = (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+                catch { }
+                conn.WriteLine("ok\t1\t1\t0\t" + Directory.GetLastWriteTimeUtc(path).Ticks +
+                               "\t" + (reparse ? "1" : "0"));
                 return;
             }
             FileInfo fi = new FileInfo(path);
             if (!fi.Exists)
             {
-                conn.WriteLine("ok\t0\t0\t0\t0");
+                conn.WriteLine("ok\t0\t0\t0\t0\t0");
                 return;
             }
-            conn.WriteLine("ok\t1\t0\t" + fi.Length + "\t" + fi.LastWriteTimeUtc.Ticks);
+            bool fileReparse = false;
+            try { fileReparse = (fi.Attributes & FileAttributes.ReparsePoint) != 0; }
+            catch { }
+            conn.WriteLine("ok\t1\t0\t" + fi.Length + "\t" + fi.LastWriteTimeUtc.Ticks +
+                           "\t" + (fileReparse ? "1" : "0"));
         }
 
         private static void HandleRead(BufferedConnection conn, string path, int maxBytes)

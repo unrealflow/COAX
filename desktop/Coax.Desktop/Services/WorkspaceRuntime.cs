@@ -358,7 +358,7 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
     /// </summary>
     public string? EnsureRemoteBridgeUrl() => EnsureRemoteForward(bridge: true);
 
-    /// <summary>SSH 模式下从远端会话可达的 MCP 端点基址（只给远端会话下发 chatacp-todo）。</summary>
+    /// <summary>SSH 模式下从远端会话可达的 MCP 端点基址（按需下发 chatacp-todo / 主从 chatacp-master）。</summary>
     public string? EnsureRemoteMcpUrl() => EnsureRemoteForward(bridge: false);
 
     private string? EnsureRemoteForward(bool bridge)
