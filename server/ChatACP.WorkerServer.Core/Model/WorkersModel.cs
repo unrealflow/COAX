@@ -92,20 +92,6 @@ public sealed class WorkersToolArgs
     public string? CallerChannel { get; set; }        // mcp | http | panel（注入）
 }
 
-public sealed class WorkersToolError
-{
-    public string Code { get; set; } = "";
-    public string Message { get; set; } = "";
-}
-
-public sealed class WorkersToolResult
-{
-    public bool Ok { get; set; }
-    public string Mode { get; set; } = "";
-    public object? Data { get; set; }
-    public WorkersToolError? Error { get; set; }
-}
-
 /// <summary>回合 usage（usageStats.ts TurnUsage 同构）。</summary>
 public sealed class TurnUsage
 {
@@ -355,47 +341,11 @@ public sealed class WorkflowDiagnostics
     public string? Description { get; set; }
 }
 
-/// <summary>UI 全量快照 — WorkerUiSnapshot 同构 + server 附加字段（设计文档 §8.2）。</summary>
-public sealed class WorkerUiSnapshot
-{
-    public string ServerVersion { get; set; } = "";
-    public long StateSeq { get; set; }
-    public List<WorkspaceInfo> Workspaces { get; set; } = [];
-    public List<WorkerUiEntry> Workers { get; set; } = [];
-    public List<SubagentSpectatorUi> Spectators { get; set; } = [];
-    public bool UiPumpEnabled { get; set; } = true;
-    public bool PrimaryCreateLocked { get; set; } = true;
-    public WorkerUiConfig Config { get; set; } = new();
-    public List<AgentNameEntry> AgentNames { get; set; } = [];
-    public long? ContextWindow { get; set; }
-    public List<WorkerDutyInfo> Duties { get; set; } = [];
-    public string DefaultDuty { get; set; } = WorkerDutyId.Default;
-    public int PendingPermissionCount { get; set; }
-    public List<WorkflowListItem> Workflows { get; set; } = [];
-    public List<WorkflowScriptCatalogEntry> WorkflowScripts { get; set; } = [];
-    public PendingInteractions Pending { get; set; } = new();
-}
-
-public sealed class WorkerUiConfig
-{
-    public int MaxWorkers { get; set; }
-    public int MaxAgentProcesses { get; set; }
-    public bool Enabled { get; set; }
-}
-
 public sealed class AgentNameEntry
 {
     public string Name { get; set; } = "";
     public string? DisplayName { get; set; }
     public bool Virtual { get; set; }
-}
-
-public sealed class PendingInteractions
-{
-    public List<PendingPermissionInfo> Permissions { get; set; } = [];
-    public List<PendingConfirmInfo> Confirms { get; set; } = [];
-    public List<PendingElicitationInfo> Elicitations { get; set; } = [];
-    public List<PendingPlanInfo> Plans { get; set; } = [];
 }
 
 public sealed class PendingPermissionInfo
@@ -444,82 +394,7 @@ public sealed class PendingPlanInfo
     public string PlanText { get; set; } = "";
 }
 
-/// <summary>mode=wait 阻塞结果 — WorkerWaitData 同构（workerTypes.ts:285）。</summary>
-public sealed class WorkerWaitData
-{
-    public string WorkerId { get; set; } = "";
-    public string LocalId { get; set; } = "";
-    public string? SessionId { get; set; }
-    public string? Label { get; set; }
-    public string AgentName { get; set; } = "";
-    public string Duty { get; set; } = "";
-    public bool? CanWrite { get; set; }
-    public string? ModelId { get; set; }
-    public List<WorkerModelInfo>? AvailableModels { get; set; }
-    public string Status { get; set; } = "";
-    public bool Busy { get; set; }
-    public bool Waited { get; set; } = true;
-    public bool? TimedOut { get; set; }
-    public string? LastError { get; set; }
-    public string? ExportPath { get; set; }
-    public string? ResultText { get; set; }
-    public string? AssistantText { get; set; }
-    public List<WorkerMessageRecord>? Messages { get; set; }
-    public int? MessageCount { get; set; }
-    public List<WorkerWriteRecord>? WrittenFiles { get; set; }
-    public List<WorkerSessionInfo>? Sessions { get; set; }
-    public bool? PendingPermission { get; set; }
-    public int? QueueDepth { get; set; }
-    public string? Cwd { get; set; }
-    public string? Hint { get; set; }
-    public bool? NotifyPrimaryOnComplete { get; set; }
-    public bool? NotifyRegistered { get; set; }
-}
-
-/// <summary>mode=wait + notify 注册结果 — WorkerWaitNotifyData 同构。</summary>
-public sealed class WorkerWaitNotifyData
-{
-    public string WorkerId { get; set; } = "";
-    public string LocalId { get; set; } = "";
-    public bool Waited { get; set; } = false;
-    public bool NotifyPrimaryOnComplete { get; set; } = true;
-    public bool NotifyRegistered { get; set; } = true;
-    public string? NotifyMode { get; set; }
-    public bool? AlreadyRegistered { get; set; }
-    public string Hint { get; set; } = "";
-}
-
-/// <summary>send 的普通回执（panel 异步通道 / MCP send）。</summary>
-public sealed class WorkerSendData
-{
-    public string WorkerId { get; set; } = "";
-    public string LocalId { get; set; } = "";
-    public string? SessionId { get; set; }
-    public bool Reused { get; set; }
-    public bool Delivered { get; set; }
-    public bool? Queued { get; set; }
-    public bool TimedOut { get; set; }
-    public string? ExportPath { get; set; }
-    public string? ResultText { get; set; }
-    public string? AssistantText { get; set; }
-    public List<WorkerMessageRecord>? Messages { get; set; }
-    public List<WorkerWriteRecord>? WrittenFiles { get; set; }
-    public string? Hint { get; set; }
-}
-
 // ───────────────────────────── workspace ─────────────────────────────
-
-public sealed class WorkspaceRegistration
-{
-    public string WorkspacePath { get; set; } = "";
-    public string? Name { get; set; }
-    public string BridgeUrl { get; set; } = "";
-    public string BridgeToken { get; set; } = "";
-    public int? PluginPid { get; set; }
-    public long? ContextWindow { get; set; }
-    public List<string>? Capabilities { get; set; }
-    public List<AgentNameEntry>? VirtualAgents { get; set; }
-}
 
 public sealed class WorkspaceInfo
 {

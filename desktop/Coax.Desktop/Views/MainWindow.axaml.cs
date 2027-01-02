@@ -787,21 +787,6 @@ public partial class MainWindow : Window
         return row;
     }
 
-    private void OpenWorkspaceInNewWindow(string path)
-    {
-        var full = WorkspaceLauncher.Normalize(path);
-        if (full is null)
-        {
-            _vm?.NoteUi("工作区不存在：" + path);
-            return;
-        }
-        WorkspaceLauncher.Remember(full);
-        if (WorkspaceLauncher.TryOpenNewWindow(full, out var error))
-            _vm?.NoteUi("已在新窗口打开工作区：" + full);
-        else
-            _vm?.NoteUi("打开工作区失败：" + error);
-    }
-
     #if COAX_PROBE
     /// <summary>取证模式的 UI 线程间隔采样（§5 帧延迟实测）。</summary>
     private readonly List<double> _frameGaps = [];
