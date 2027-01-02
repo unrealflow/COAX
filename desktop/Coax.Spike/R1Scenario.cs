@@ -266,7 +266,7 @@ public static class R1Scenario
                 && jobsB[0].Id == "job-b",
                 $"a={jobsA.Count} b={jobsB.Count} a0='{(jobsA.Count > 0 ? jobsA[0].Id : "-")}'");
 
-            // 存储契约（workspace-store-split）：工作区作业写各自 .wci/automation/jobs.json，
+            // 存储契约（workspace-store-split）：工作区作业写各自 .vscode/.wci/automation/jobs.json，
             // 全局 cron.json 只留 @super / @all / @control / 空工作区作业。
             var (idsA, workspacesA) = ReadCronJobs(AutomationService.WorkspaceJobsPath(wsA));
             var (idsB, workspacesB) = ReadCronJobs(AutomationService.WorkspaceJobsPath(wsB));

@@ -152,7 +152,7 @@ public sealed class WorkspaceState
     private Services.Todo.TodoStore? _todoStore;
 
     /// <summary>
-    /// TODO 持久化（<c>.wci/todo/</c>）：与运行时里的调度器共用同一实例，
+    /// TODO 持久化（<c>.vscode/.wci/todo/</c>）：与运行时里的调度器共用同一实例，
     /// 懒加载使「没有会话也能当持久面板用」。构造不读盘，首次 Load 才读。
     /// </summary>
     public Services.Todo.TodoStore TodoStore => _todoStore ??= new Services.Todo.TodoStore(Cwd);
@@ -447,7 +447,7 @@ public sealed class WorkspaceState
     public readonly HashSet<string> PinnedSessions = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// 本工作区已归档的会话 id（<c>&lt;workspace&gt;/.wci/session-flags.json</c>）。
+    /// 本工作区已归档的会话 id（<c>&lt;workspace&gt;/.vscode/.wci/session-flags.json</c>）。
     /// 归档只影响历史列表可见性，不删磁盘会话、不动 ACP。
     /// </summary>
     public readonly HashSet<string> ArchivedSessions = new(StringComparer.Ordinal);

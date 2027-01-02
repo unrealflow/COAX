@@ -204,7 +204,7 @@ public sealed class AgentsConfig : IAgentsConfig, IAgentsConfigLastUsed, IDispos
         view.DirtyFilePolicy = dirty is "confirm" or "block" or "off" or "git" ? dirty : "confirm";
         var storage = GetString(raw, "workflowStorage") ?? GetSubString(raw, "workflow", "storage");
         view.WorkflowStorage = storage is "workspace" or "global" ? storage : "auto";
-        view.WorkflowWorkspacePath = GetSubString(raw, "workflow", "workspacePath") ?? ".wci/workflows";
+        view.WorkflowWorkspacePath = GetSubString(raw, "workflow", "workspacePath") ?? ".vscode/.wci/workflows";
         view.WorkflowRestoreLastOnOpen = GetSubBool(raw, "workflow", "restoreLastOnOpen") ?? true;
         var budget = GetSubInt(raw, "workflow", "agentBudget", 128);
         view.WorkflowAgentBudget = Math.Clamp(budget, 1, 1024);

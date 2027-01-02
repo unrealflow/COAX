@@ -28,7 +28,7 @@ public sealed class AutomationCronHost : IAsyncDisposable, IDisposable
     internal readonly List<CronSkipRecord> SkipLog = [];
     internal readonly List<WeakReference<AutomationService>> Owners = [];
     internal readonly HashSet<string> DeletedKeys = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>已涉及的工作区（打开过的实例 + 作业里出现过的路径），用于扫描各工作区的 .wci/automation/jobs.json。</summary>
+    /// <summary>已涉及的工作区（打开过的实例 + 作业里出现过的路径），用于扫描各工作区的 .vscode/.wci/automation/jobs.json。</summary>
     internal readonly HashSet<string> KnownWorkspaces = new(StringComparer.OrdinalIgnoreCase);
     internal bool WorkspaceMigrationTried;
     internal Timer? Timer;

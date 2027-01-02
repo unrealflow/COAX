@@ -45,7 +45,7 @@ public sealed class QuickOpenService
     private static readonly HashSet<string> SkipDirs = new(StringComparer.OrdinalIgnoreCase)
     {
         ".git", ".svn", ".hg", "bin", "obj", "node_modules", "dist", "build", "out", "target",
-        ".vs", ".idea", ".vscode", ".wci", ".cache", ".tmp", ".next", ".nuxt", "coverage",
+        ".vs", ".idea", ".vscode", ".cache", ".tmp", ".next", ".nuxt", "coverage",
         "artifacts", "packages", "library", "temp", "saved", "intermediate", "derivedatacache",
         "intermediate", "binaries", "cmake-build-debug", "cmake-build-release",
     };
@@ -55,7 +55,7 @@ public sealed class QuickOpenService
     {
         /// <summary>规范化的工作区键（索引字典键）。</summary>
         public required string Root { get; init; }
-        /// <summary>写回 <c>&lt;workspace&gt;/.wci/quick-open.json</c> 时用的原始工作区路径。</summary>
+        /// <summary>写回 <c>&lt;workspace&gt;/.vscode/.wci/quick-open.json</c> 时用的原始工作区路径。</summary>
         public required string SourceRoot { get; init; }
         public volatile string[]? Files;
         public volatile bool Building;
@@ -541,7 +541,7 @@ public sealed class QuickOpenService
             index = new WorkspaceIndex { Root = key, SourceRoot = root };
             try
             {
-                // 最近文件跟着工作区走：<workspace>/.wci/quick-open.json（SSH 模式经远端读写）。
+                // 最近文件跟着工作区走：<workspace>/.vscode/.wci/quick-open.json（SSH 模式经远端读写）。
                 var text = WorkspaceStore.ReadAllText(QuickOpenStorePath(root));
                 JsonArray? saved = null;
                 if (!string.IsNullOrWhiteSpace(text))
@@ -570,7 +570,7 @@ public sealed class QuickOpenService
     }
 
     private static string QuickOpenStorePath(string root) =>
-        Path.Combine(root, ".wci", "quick-open.json");
+        Path.Combine(root, ".vscode", ".wci", "quick-open.json");
 
     private static string Normalize(string root)
     {

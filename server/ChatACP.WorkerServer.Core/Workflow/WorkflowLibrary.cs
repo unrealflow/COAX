@@ -2,7 +2,7 @@
 // Port of src/acp-module/workers/workflowLibrary.ts.
 //
 // Two roots: global (~/.chatacp/workflows) and workspace
-// (<workspace>/<workflowWorkspacePath>, default .wci/workflows).
+// (<workspace>/<workflowWorkspacePath>, default .vscode/.wci/workflows).
 // Each .rhai file = one workflow. Security: all read/write ops check the
 // resolved path stays inside a known root.
 
@@ -49,7 +49,7 @@ public static partial class WorkflowLibrary
         {
             var rel = !string.IsNullOrEmpty(workspacePath) && !Path.IsPathRooted(workspacePath) && !workspacePath.Contains("..")
                 ? workspacePath
-                : Path.Combine(".wci", "workflows");
+                : Path.Combine(".vscode", ".wci", "workflows");
             workspaceDir = Path.GetFullPath(Path.Combine(workspaceRoot, rel));
         }
         return new LibraryRoots { GlobalDir = Path.GetFullPath(globalDir), WorkspaceDir = workspaceDir };

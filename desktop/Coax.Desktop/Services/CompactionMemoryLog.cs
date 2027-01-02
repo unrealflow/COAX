@@ -4,7 +4,7 @@ using System.Text;
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// 上下文压缩的追加式记忆日志 <c>.wci/memory/compactions.md</c>：每次压缩一节，按 checkpoint id 去重，
+/// 上下文压缩的追加式记忆日志 <c>.vscode/.wci/memory/compactions.md</c>：每次压缩一节，按 checkpoint id 去重，
 /// 供人和后续回合直接阅读。与顶部条 <see cref="ViewModels.SessionRuntime.CompactionSummary"/>
 /// （行预算裁掉的历史摘要）无关。
 /// </summary>

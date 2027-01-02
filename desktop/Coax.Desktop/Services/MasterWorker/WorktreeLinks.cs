@@ -34,8 +34,8 @@ public sealed class WorktreePurgeResult
 }
 
 /// <summary>
-/// 主从工作区的 worktree 目录复用：按 <c>&lt;workspace&gt;/.wci/worktree-links.json</c>
-/// 在 <c>.wci/worktrees/devN</c> 里为主工作区目录建立 / 更新目录联接（junction）。
+/// 主从工作区的 worktree 目录复用：按 <c>&lt;workspace&gt;/.vscode/.wci/worktree-links.json</c>
+/// 在 <c>.vscode/.wci/worktrees/devN</c> 里为主工作区目录建立 / 更新目录联接（junction）。
 /// 只创建不要求管理员权限的目录联接；worktree 侧配置目标若为普通目录 / 文件 / 其他非 junction 项，
 /// 只删除该目标本身（不触碰主工作区源目录与未配置目录）后替换为 junction。
 /// </summary>
@@ -61,7 +61,7 @@ public static class WorktreeLinks
     private sealed record LinkPlan(string Rel, string Source, string Target, EntryKind ReplaceKind = EntryKind.Missing);
 
     public static string ConfigPath(string workspace) =>
-        Path.Combine(workspace, ".wci", FileName);
+        Path.Combine(workspace, ".vscode", ".wci", FileName);
 
     /// <summary>
     /// 为新建 Worker 会话检查并同步槽位目录里的复用链接。失败时不留下半创建链接；
@@ -72,10 +72,10 @@ public static class WorktreeLinks
         var root = MasterWorkerStore.NormalizeRoot(workspace);
         if (root.Length == 0)
             return WorktreeLinksResult.Fail(WorktreeLinksResult.NotConfiguredError,
-                "工作区路径为空，无法读取 worktree 复用目录配置 .wci/worktree-links.json");
+                "工作区路径为空，无法读取 worktree 复用目录配置 .vscode/.wci/worktree-links.json");
         if (WorkspaceStore.IsRemote)
             return WorktreeLinksResult.Fail(WorktreeLinksResult.UnsupportedError,
-                $"SSH 工作区不支持 worktree 目录联接；请在本地工作区配置文件 .wci/worktree-links.json（{ConfigPath(root)}）");
+                $"SSH 工作区不支持 worktree 目录联接；请在本地工作区配置文件 .vscode/.wci/worktree-links.json（{ConfigPath(root)}）");
         if (slot.Role != "worker")
             return WorktreeLinksResult.Fail(WorktreeLinksResult.ConflictError, "只有 Worker 槽位需要同步 worktree 复用目录");
         if (!TryLoadConfig(root, out var directories, out var configError)) return configError!;
@@ -198,7 +198,7 @@ public static class WorktreeLinks
                 }
             }
             return WorktreeLinksResult.Fail(WorktreeLinksResult.FailedError,
-                $"同步 worktree 复用目录失败（{ex.Message}）：请检查配置 .wci/worktree-links.json（{ConfigPath(root)}）");
+                $"同步 worktree 复用目录失败（{ex.Message}）：请检查配置 .vscode/.wci/worktree-links.json（{ConfigPath(root)}）");
         }
     }
 
@@ -262,13 +262,13 @@ public static class WorktreeLinks
         catch (Exception ex)
         {
             error = WorktreeLinksResult.Fail(WorktreeLinksResult.NotConfiguredError,
-                $"无法读取 worktree 复用目录配置 .wci/worktree-links.json（{path}）：{ex.Message}。请修正该文件为 {{\"directories\":[\"node_modules\",\"vendor\"]}} 后重试");
+                $"无法读取 worktree 复用目录配置 .vscode/.wci/worktree-links.json（{path}）：{ex.Message}。请修正该文件为 {{\"directories\":[\"node_modules\",\"vendor\"]}} 后重试");
             return false;
         }
         if (text is null)
         {
             error = WorktreeLinksResult.Fail(WorktreeLinksResult.NotConfiguredError,
-                $"未配置 worktree 复用目录：缺少配置文件 .wci/worktree-links.json（{path}）。请创建该文件并写入 {{\"directories\":[\"node_modules\",\"vendor\"]}}（相对工作区根的目录列表）后重新创建 Worker 会话");
+                $"未配置 worktree 复用目录：缺少配置文件 .vscode/.wci/worktree-links.json（{path}）。请创建该文件并写入 {{\"directories\":[\"node_modules\",\"vendor\"]}}（相对工作区根的目录列表）后重新创建 Worker 会话");
             return false;
         }
         JsonNode? node;
@@ -331,7 +331,7 @@ public static class WorktreeLinks
 
     private static WorktreeLinksResult InvalidConfig(string path, string reason) =>
         WorktreeLinksResult.Fail(WorktreeLinksResult.NotConfiguredError,
-            $"worktree 复用目录配置无效：{reason}；配置文件 .wci/worktree-links.json（{path}）。请修正为 {{\"directories\":[\"node_modules\",\"vendor\"]}}（相对工作区根，禁止绝对路径、盘符、..、空项、重复项、嵌套项及 .wci/.git 等内部目录）");
+            $"worktree 复用目录配置无效：{reason}；配置文件 .vscode/.wci/worktree-links.json（{path}）。请修正为 {{\"directories\":[\"node_modules\",\"vendor\"]}}（相对工作区根，禁止绝对路径、盘符、..、空项、重复项、嵌套项及 .vscode/.git 等内部目录）");
 
     private static string? NormalizeRelative(string raw, out string reason)
     {
@@ -366,12 +366,12 @@ public static class WorktreeLinks
                 reason = "不允许包含 ..";
                 return null;
             }
-            if (part.Equals(".wci", StringComparison.OrdinalIgnoreCase) ||
+            if (part.Equals(".vscode", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals(".svn", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals(".hg", StringComparison.OrdinalIgnoreCase))
             {
-                reason = "不允许指向 .wci/.git 等内部目录";
+                reason = "不允许指向 .vscode/.git 等内部目录";
                 return null;
             }
             if (part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -484,7 +484,7 @@ public static class WorktreeLinks
                     }
                     if (kind != EntryKind.Directory) continue;
                     if (name.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals(".wci", StringComparison.OrdinalIgnoreCase)) continue;
+                        name.Equals(".vscode", StringComparison.OrdinalIgnoreCase)) continue;
                     stack.Push((entry, rel));
                 }
             }

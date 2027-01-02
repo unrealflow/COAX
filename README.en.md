@@ -34,15 +34,15 @@ It depends on neither VS Code nor Node.js. The UI is built with Avalonia 12 and 
 ## ✨ Highlights
 
 - **🤖 Built for ACP agents**: an ACP session kernel with Grok CLI (`grok agent … stdio`) and Super Agent (`Coax.AgentHost` standalone process); the CLI is installed automatically via the official script when missing on local or SSH execution machines; collapsible tool calls, trajectory view, subagent timeline, context usage and compaction summaries.
-- **🧭 Master-Worker workspaces**: convert a workspace into a Master-Worker group. The first session becomes Master, later sessions bind to `.wci/worktrees/devN` as Workers. Master drives them through the dedicated `chatacp-master` MCP endpoint (`worker_list / create / send / wait / cancel / delete`), and is notified when Workers finish.
+- **🧭 Master-Worker workspaces**: convert a workspace into a Master-Worker group. The first session becomes Master, later sessions bind to `.vscode/.wci/worktrees/devN` as Workers. Master drives them through the dedicated `chatacp-master` MCP endpoint (`worker_list / create / send / wait / cancel / delete`), and is notified when Workers finish.
 - **📦 Everyday developer essentials**: multi-workspace sessions, file tree and preview, Quick Open, source control (Git changes / diffs / discard), multi-tab terminal (ConPTY), Markdown rendering, `@` file mentions and slash commands.
-- **⏰ Automation**: cron-scheduled agent turns inside a workspace, stored in `.wci/automation/jobs.json`, with pause / enable / search.
+- **⏰ Automation**: cron-scheduled agent turns inside a workspace, stored in `.vscode/.wci/automation/jobs.json`, with pause / enable / search.
 - **✅ TODO queue and Autopilot**: `Pending / Running / Awaiting verification / Needs You / Done` workflow with Autopilot progression and an evidence verifier.
 - **📬 Notifications and mailbox**: Feishu channels (Webhook / OpenAPI / lark-cli) plus in-app toasts; a built-in IMAP mailbox with accounts, matching rules, an approval queue and mail-to-TODO planning; credentials encrypted with DPAPI.
 - **🔌 MCP tool bridge**: built-in local MCP endpoints (`context / master / todo / tools / workers`); external MCP servers and tools plug into sessions; Super Agent and workflows share the same bridge.
 - **🌐 SSH remote workspaces**: file access, terminal, MCP relay and reverse port forwarding run against a remote workspace daemon over SSH.
 - **🎨 Themes and polish**: built-in dark/light themes and wallpaper theme packs, an in-app motion toggle and text scaling; radii, spacing and durations all come from shared tokens.
-- **🧠 Zero-token memory**: compaction summaries are appended to `.wci/memory/compactions.md` and merged locally into `store.md` past a threshold (no model call), searchable via `memory_search`.
+- **🧠 Zero-token memory**: compaction summaries are appended to `.vscode/.wci/memory/compactions.md` and merged locally into `store.md` past a threshold (no model call), searchable via `memory_search`.
 - **⚡ Native performance**: self-contained publish, no PDBs, ~106 MiB; ANGLE by default with Vulkan / WGL / software rasterizer fallbacks and RenderDoc frame capture.
 
 ## 📸 Screenshots

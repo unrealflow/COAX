@@ -75,7 +75,7 @@ public sealed class WorkerPoolOptions
 /// 完成通知双通道：
 /// <list type="bullet">
 /// <item>HTTP 长轮询：MCP <c>workers</c> 工具的 <c>action=wait</c>（见 McpToolSurface）。</item>
-/// <item>文件通道：<c>&lt;cwd&gt;/.wci/host/worker-notifications.jsonl</c>，等价 ChatACP 的
+/// <item>文件通道：<c>&lt;cwd&gt;/.vscode/.wci/host/worker-notifications.jsonl</c>，等价 ChatACP 的
 /// <c>chatacp-worker-cli notify wait</c>，供外部 CLI 消费。</item>
 /// </list>
 /// 通知语义（primary / next / none）与 Next 链（designer → developer → reviewer → primary）复用 Core 实现。
@@ -152,7 +152,7 @@ public sealed class WorkerPool : IAsyncDisposable
         Inbox = new NotifyInbox(
             queueLimit: 100,
             persist: true,
-            // 返回工作区根目录：NotifyInbox 自己会再拼 <root>/.wci/host（多拼一层会落成 .wci/host/.wci/host）。
+            // 返回工作区根目录：NotifyInbox 自己会再拼 <root>/.vscode/.wci/host（多拼一层会落成 .vscode/.wci/host/.vscode/.wci/host）。
             persistDirForWorkspace: _ => options.Cwd);
     }
 

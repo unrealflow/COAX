@@ -622,7 +622,7 @@ public sealed class McpToolSurface
                 ["duty"] = duty,
                 ["delivered"] = true,
                 ["queued"] = true,
-                ["hint"] = "回合在后台进行；用 action=wait（带 id 或空 id 长轮询通知）拿结果，或读 .wci/host/worker-notifications.jsonl",
+                ["hint"] = "回合在后台进行；用 action=wait（带 id 或空 id 长轮询通知）拿结果，或读 .vscode/.wci/host/worker-notifications.jsonl",
             };
         }
         catch (Exception ex)

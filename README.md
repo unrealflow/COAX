@@ -34,15 +34,15 @@
 ## ✨ 核心亮点
 
 - **🤖 为 ACP Agent 而生**：内置 ACP 会话内核，支持 Grok CLI（`grok agent … stdio`）与 Super Agent（`Coax.AgentHost` 独立进程）；执行机（含 SSH 远端）缺少 Grok CLI 时自动按官方脚本安装；提供工具调用折叠、轨迹视图、子代理时间线、上下文用量与压缩摘要。
-- **🧭 主从工作区（Master-Worker）**：把一个工作区转换为 Master-Worker 组，首个会话自动成为 Master，后续会话依次绑定 `.wci/worktrees/devN` 作为 Worker。Master 通过专属 `chatacp-master` MCP 端点（`worker_list / create / send / wait / cancel / delete`）派活、等待、取消与回收，Worker 完成后自动回报并推送通知。
+- **🧭 主从工作区（Master-Worker）**：把一个工作区转换为 Master-Worker 组，首个会话自动成为 Master，后续会话依次绑定 `.vscode/.wci/worktrees/devN` 作为 Worker。Master 通过专属 `chatacp-master` MCP 端点（`worker_list / create / send / wait / cancel / delete`）派活、等待、取消与回收，Worker 完成后自动回报并推送通知。
 - **📦 开发日常一站式**：多工作区会话、文件树与文件预览、Quick Open、源码管理（Git 变更/差异/丢弃）、多标签终端（ConPTY）、Markdown 渲染、`@` 文件引用与斜杠命令。
-- **⏰ 自动化（Automation）**：按 cron 在工作区里定时触发 Agent 回合，任务定义落在 `.wci/automation/jobs.json`；支持暂停、启用与搜索。
+- **⏰ 自动化（Automation）**：按 cron 在工作区里定时触发 Agent 回合，任务定义落在 `.vscode/.wci/automation/jobs.json`；支持暂停、启用与搜索。
 - **✅ TODO 队列与 Autopilot**：待办按 `Pending / Running / Awaiting verification / Needs You / Done` 流转，Autopilot 自动推进，证据校验器核验完成依据。
 - **📬 通知与邮箱**：飞书通知渠道（Webhook / OpenAPI / lark-cli）与应用内 toast；内置 IMAP 邮箱面板，支持账户、匹配规则、审批队列与邮件转 TODO，凭据经 DPAPI 加密保存。
 - **🔌 MCP 工具桥**：桌面内置多套本机 MCP 端点（`context / master / todo / tools / workers`），外部 MCP 服务器与工具可接入会话；Super Agent 与工作流共享同一工具桥。
 - **🌐 SSH 远程工作区**：文件读写、终端、MCP 中继与反向端口转发经由 SSH 守护进程在远端工作区完成。
 - **🎨 主题与细节**：内置深色/浅色主题与壁纸主题包、自有动效开关、文字缩放；圆角、间距、时长全部走统一令牌。
-- **🧠 零 token 记忆**：上下文压缩摘要写入 `.wci/memory/compactions.md`，超过阈值后在本地合并进 `store.md`（不调用模型），并可通过 `memory_search` 检索。
+- **🧠 零 token 记忆**：上下文压缩摘要写入 `.vscode/.wci/memory/compactions.md`，超过阈值后在本地合并进 `store.md`（不调用模型），并可通过 `memory_search` 检索。
 - **⚡ 原生性能**：自包含发布、无 PDB、约 106 MiB；渲染默认 ANGLE，支持 Vulkan / WGL / 软件光栅回退与 RenderDoc 抓帧。
 
 ## 📸 界面预览

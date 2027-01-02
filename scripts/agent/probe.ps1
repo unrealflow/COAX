@@ -348,7 +348,7 @@ switch ($Command) {
             Write-Output ("PROBE-SHOT-ERROR {0}" -f $shotErrorFile)
             if ($code -eq 0) { $code = 2 }
         }
-        # 探针工作区：应用退出时工作区运行时会再握一次 TODO 写锁、把 .wci/todo 重新建出来，
+        # 探针工作区：应用退出时工作区运行时会再握一次 TODO 写锁、把 .vscode/.wci/todo 重新建出来，
         # 进程内的删除只能清到大部分。这里在退出后按本次命名口径（coax-agent-<8位hex> 等）补一次。
         if ($Scenario -in @('todo-bound', 'mainpanel', 'todo-aggregate', 'todo', 'master-worker')) {
             $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')

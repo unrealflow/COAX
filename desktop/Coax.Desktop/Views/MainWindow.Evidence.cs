@@ -1474,7 +1474,7 @@ public partial class MainWindow : Window
                         await tracker.KeepAsync(entry);
                         await tracker.KeepAsync(entry);
                         var entries = store.All();
-                        var storeFile = Path.Combine(e3Root, ".wci", "memory", "store.json");
+                        var storeFile = Path.Combine(e3Root, ".vscode", ".wci", "memory", "store.json");
                         var ok = entries.Count == 0 && !File.Exists(storeFile) &&
                                  entry.Status.ToString() == "Kept";
                         File.WriteAllText(Path.Combine(dir, "14d-keep-memory.probe.txt"),
@@ -2966,7 +2966,7 @@ public partial class MainWindow : Window
                             $"sessions={_vm.Sessions.Count}\nfirst='{first.Title}'\n" +
                             $"renameDraft='{draft}'\nrenameOpen={opened}\n" +
                             $"pinnedOnce={pinned}\nglyph='{glyph}'\npinnedNow={first.IsPinned}\n" +
-                            $"pinsFile={File.Exists(Path.Combine(_vm.Cwd, ".wci", "session-flags.json"))}\n");
+                            $"pinsFile={File.Exists(Path.Combine(_vm.Cwd, ".vscode", ".wci", "session-flags.json"))}\n");
                     }
                 });
                 await ShotAsync(dir, "40-history-pin");

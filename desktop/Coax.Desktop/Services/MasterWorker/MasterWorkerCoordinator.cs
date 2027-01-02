@@ -67,7 +67,7 @@ public sealed class WorkerNotice
 
 /// <summary>
 /// 主从工作区的完成通知收件箱（每工作区一份）：
-/// 通知落 <c>&lt;workspace&gt;/.wci/master-worker/notifications.jsonl</c>，消费后记 <c>notifications.ack</c>；
+/// 通知落 <c>&lt;workspace&gt;/.vscode/.wci/master-worker/notifications.jsonl</c>，消费后记 <c>notifications.ack</c>；
 /// <c>worker_wait</c> 在这里等待，Master 注入通过 <see cref="PeekPending"/> / <see cref="AckUpTo"/> 逐条确认。
 /// </summary>
 public sealed class MasterWorkerCoordinator
@@ -89,9 +89,9 @@ public sealed class MasterWorkerCoordinator
     private readonly List<WorkerNotice> _history = [];
     private readonly SemaphoreSlim _signal = new(0, int.MaxValue);
     private readonly string _workspace;
-    private string NoticePath => Path.Combine(_workspace, ".wci", "master-worker", "notifications.jsonl");
-    private string AckPath => Path.Combine(_workspace, ".wci", "master-worker", "notifications.ack");
-    private string WaitCursorPath => Path.Combine(_workspace, ".wci", "master-worker", "wait.cursor");
+    private string NoticePath => Path.Combine(_workspace, ".vscode", ".wci", "master-worker", "notifications.jsonl");
+    private string AckPath => Path.Combine(_workspace, ".vscode", ".wci", "master-worker", "notifications.ack");
+    private string WaitCursorPath => Path.Combine(_workspace, ".vscode", ".wci", "master-worker", "wait.cursor");
     private bool _loaded;
     private long _nextSeq = 1;
     private long _lastAck;

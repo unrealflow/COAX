@@ -14,7 +14,7 @@ namespace Coax.Desktop.ViewModels;
 
 /// <summary>
 /// 工作区级「TODO」顶层页（设计文档 §13）：自动驾驶状态条 + 队列分区 + 新建 / 编辑抽屉。
-/// 数据源是 <see cref="TodoStore"/>（<c>.wci/todo/queue.json</c>），写操作统一放到后台线程
+/// 数据源是 <see cref="TodoStore"/>（<c>.vscode/.wci/todo/queue.json</c>），写操作统一放到后台线程
 /// （写盘会在锁上阻塞轮询，UI 线程不取锁）。
 /// </summary>
 public sealed partial class TodoPageViewModel : ObservableObject, IPaneFreezable

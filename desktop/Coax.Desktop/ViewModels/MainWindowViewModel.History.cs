@@ -105,7 +105,7 @@ public partial class MainWindowViewModel
     partial void OnSessionLoadProgressChanged(string value) =>
         OnPropertyChanged(nameof(HasSessionLoadProgress));
 
-    /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>&lt;workspace&gt;/.wci/session-flags.json</c>。</summary>
+    /// <summary>当前工作区的置顶会话 id（R2）；持久化到 <c>&lt;workspace&gt;/.vscode/.wci/session-flags.json</c>。</summary>
     private HashSet<string> _pinnedSessions => _state.PinnedSessions;
 
     /// <summary>按工作区加载置顶/归档：每块工作区一份内存集合，切过去不会沿用上一块的标记。</summary>

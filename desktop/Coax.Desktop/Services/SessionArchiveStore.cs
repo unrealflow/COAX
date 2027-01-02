@@ -4,7 +4,7 @@ namespace Coax.Desktop.Services;
 
 /// <summary>
 /// 工作区级会话标记：置顶（pinned）与归档（archived）列表。
-/// 2026-12-31 起存到 <c>&lt;workspace&gt;/.wci/session-flags.json</c>（SSH 模式经远端工作区读写）；
+/// 2026-12-31 起存到 <c>&lt;workspace&gt;/.vscode/.wci/session-flags.json</c>（SSH 模式经远端工作区读写）；
 /// 首次读取时兼容旧版本放在 <c>~/.chatacp/pinned-sessions.json</c> / <c>archived-sessions.json</c> 的分桶。
 /// </summary>
 public static class SessionArchiveStore
@@ -14,7 +14,7 @@ public static class SessionArchiveStore
     private const string ArchivedKey = "archived";
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(2);
 
-    private static string WorkspacePath(string cwd) => Path.Combine(cwd, ".wci", FileName);
+    private static string WorkspacePath(string cwd) => Path.Combine(cwd, ".vscode", ".wci", FileName);
 
     /// <summary>读取某工作区的归档集合；文件不存在或损坏时尝试旧全局分桶，仍为空返回空集。</summary>
     public static HashSet<string> Load(string home, string cwd)

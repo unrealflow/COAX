@@ -750,7 +750,7 @@ public partial class MainWindowViewModel
             slot = ResolveMasterWorkerSlotForSession(targetWorkspace, loadSessionId, replacing, out reservedByUs);
         }
 
-        // 新建 / 原地替换 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建；
+        // 新建 / 原地替换 Worker 会话前按 .vscode/.wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建；
         // 既有 Worker 槽位（历史重开 / 恢复）复用同一套策略刷新，缺配置 / SSH 时跳过以保持已有 Worker 可用。
         var isWorkerSlot = slot is { Role: "worker" } && slot.Name.Length > 0;
         var isNewWorkerSession = isWorkerSlot && string.IsNullOrEmpty(loadSessionId) && replacing is null;

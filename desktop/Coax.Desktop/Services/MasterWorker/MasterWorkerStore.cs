@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Coax.Desktop.Services.MasterWorker;
 
-/// <summary>主从工作区的一个槽位：master（工作区根目录）或 devN（.wci/worktrees/devN）。</summary>
+/// <summary>主从工作区的一个槽位：master（工作区根目录）或 devN（.vscode/.wci/worktrees/devN）。</summary>
 public sealed class MasterWorkerSlot
 {
     public string Name { get; set; } = "";
@@ -32,7 +32,7 @@ public sealed class MasterWorkerSlot
     };
 }
 
-/// <summary>主从工作区配置（&lt;workspace&gt;/.wci/master-worker.json）。</summary>
+/// <summary>主从工作区配置（&lt;workspace&gt;/.vscode/.wci/master-worker.json）。</summary>
 public sealed class MasterWorkerConfig
 {
     public bool Enabled { get; set; }
@@ -43,12 +43,12 @@ public sealed class MasterWorkerConfig
 }
 
 /// <summary>
-/// 主从工作区的持久化：<c>&lt;workspace&gt;/.wci/master-worker.json</c>（走 <see cref="WorkspaceStore"/>，SSH 模式同样落远端）。
-/// 槽位规则：master = 现有工作区目录；devN = <c>.wci/worktrees/devN</c>；目录缺失时只建目录。
+/// 主从工作区的持久化：<c>&lt;workspace&gt;/.vscode/.wci/master-worker.json</c>（走 <see cref="WorkspaceStore"/>，SSH 模式同样落远端）。
+/// 槽位规则：master = 现有工作区目录；devN = <c>.vscode/.wci/worktrees/devN</c>；目录缺失时只建目录。
 /// </summary>
 public static class MasterWorkerStore
 {
-    public const string DirName = ".wci/worktrees";
+    public const string DirName = ".vscode/.wci/worktrees";
     public const string MasterName = "master";
 
 #if COAX_PROBE
@@ -59,7 +59,7 @@ public static class MasterWorkerStore
     /// <summary>
     /// 探针运行写保护：默认拒绝一切主从状态落盘（槽位绑定 / 配置 / 通知 / ack），
     /// 只放行 master-worker 探针显式登记的临时工作区，避免 --shot 探针在真实工作区内
-    /// 新建 mock 会话时改写真实 .wci/master-worker.json。
+    /// 新建 mock 会话时改写真实 .vscode/.wci/master-worker.json。
     /// </summary>
     public static void EnableProbeGuard() => _probeGuard = true;
 
@@ -85,9 +85,9 @@ public static class MasterWorkerStore
     }
 
     public static string ConfigPath(string workspace) =>
-        Path.Combine(workspace, ".wci", "master-worker.json");
+        Path.Combine(workspace, ".vscode", ".wci", "master-worker.json");
 
-    public static string WorktreesRoot(string workspace) => Path.Combine(workspace, ".wci", "worktrees");
+    public static string WorktreesRoot(string workspace) => Path.Combine(workspace, ".vscode", ".wci", "worktrees");
 
     public static string AbsoluteDirectory(string workspace, MasterWorkerSlot slot)
     {
@@ -258,7 +258,7 @@ public static class MasterWorkerStore
         return int.TryParse(name.AsSpan(3), out index);
     }
 
-    /// <summary>.wci/worktrees 下现存 dev&lt;数字&gt; 目录的编号（供槽位编号选择；计数口径见 CountDevDirectories）。</summary>
+    /// <summary>.vscode/.wci/worktrees 下现存 dev&lt;数字&gt; 目录的编号（供槽位编号选择；计数口径见 CountDevDirectories）。</summary>
     private static List<int> ListDevDirectoryIndices(string workspace)
     {
         var list = new List<int>();
@@ -280,7 +280,7 @@ public static class MasterWorkerStore
     }
 
     /// <summary>
-    /// 取最小空闲 devN：同时考虑「配置里未绑定的槽位」与「.wci/worktrees 下未被任何槽位占用的现存 dev* 目录」。
+    /// 取最小空闲 devN：同时考虑「配置里未绑定的槽位」与「.vscode/.wci/worktrees 下未被任何槽位占用的现存 dev* 目录」。
     /// 现存空目录优先复用（第 2 个会话 dev0、第 3 个 dev1 的顺序不被手工目录/删除槽位打乱）。
     /// </summary>
     private static MasterWorkerSlot ChooseWorkerSlotLocked(string workspace, MasterWorkerConfig config)
@@ -459,7 +459,7 @@ public static class MasterWorkerStore
         agentSessionId is { Length: > 0 } &&
         FindSlotBySession(workspace, agentSessionId) is { Role: "worker" };
 
-    /// <summary>路径是否落在 &lt;workspace&gt;/.wci/worktrees/devN 槽位目录内。</summary>
+    /// <summary>路径是否落在 &lt;workspace&gt;/.vscode/.wci/worktrees/devN 槽位目录内。</summary>
     public static bool IsWorkerSessionCwd(string workspace, string? directory)
     {
         if (string.IsNullOrWhiteSpace(directory)) return false;
@@ -708,7 +708,7 @@ public static class MasterWorkerStore
         return dir;
     }
 
-    /// <summary>统计 .wci/worktrees 下现存 dev* 目录数（信息注入里的 x 口径，按用户约定的 dev* 前缀）。</summary>
+    /// <summary>统计 .vscode/.wci/worktrees 下现存 dev* 目录数（信息注入里的 x 口径，按用户约定的 dev* 前缀）。</summary>
     public static int CountDevDirectories(string workspace)
     {
         var root = WorktreesRoot(workspace);
@@ -766,7 +766,7 @@ public static class MasterWorkerStore
     }
 
     /// <summary>
-    /// 校验 Worker 槽位目录：归一化后必须严格位于工作区 <c>.wci/worktrees</c> 内，
+    /// 校验 Worker 槽位目录：归一化后必须严格位于工作区 <c>.vscode/.wci/worktrees</c> 内，
     /// 且路径各段不存在符号链接 / 重解析点（worker_delete / purge 的路径安全入口）。
     /// </summary>
     public static bool TryResolveSafeWorkerDirectory(string workspace, MasterWorkerSlot slot,
@@ -817,7 +817,7 @@ public static class MasterWorkerStore
         return true;
     }
 
-    /// <summary>已归一化的目录路径是否安全落在工作区 <c>.wci/worktrees</c> 内且无链接 / 重解析点。</summary>
+    /// <summary>已归一化的目录路径是否安全落在工作区 <c>.vscode/.wci/worktrees</c> 内且无链接 / 重解析点。</summary>
     public static bool IsSafeWorkerDirectory(string workspace, string path, out string error)
     {
         error = "";
@@ -830,7 +830,7 @@ public static class MasterWorkerStore
         string worktrees, candidate;
         try
         {
-            worktrees = NormalizeRoot(Path.Combine(root, ".wci", "worktrees"));
+            worktrees = NormalizeRoot(Path.Combine(root, ".vscode", ".wci", "worktrees"));
             candidate = NormalizeRoot(Path.GetFullPath(path));
         }
         catch (Exception)
@@ -842,7 +842,7 @@ public static class MasterWorkerStore
         if (candidate.Length <= worktrees.Length ||
             !candidate.StartsWith(worktrees + Path.DirectorySeparatorChar, comparison))
         {
-            error = "槽位路径越出工作区 .wci/worktrees";
+            error = "槽位路径越出工作区 .vscode/.wci/worktrees";
             return false;
         }
         if (WorkspaceStore.IsRemote) return true;

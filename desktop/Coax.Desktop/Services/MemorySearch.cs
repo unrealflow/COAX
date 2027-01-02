@@ -20,7 +20,7 @@ public sealed record MemorySearchResult(
     string? Fallback);
 
 /// <summary>
-/// 工作区记忆目录（<c>.wci/memory</c>）的字面检索：无索引、无 LLM、无排序打分，
+/// 工作区记忆目录（<c>.vscode/.wci/memory</c>）的字面检索：无索引、无 LLM、无排序打分，
 /// 每次出现都给 <c>{file,line,column,text}</c>。替代旧 <c>store.json</c> 的关键词打分摘要。
 /// </summary>
 public static class MemorySearch
@@ -46,7 +46,7 @@ public static class MemorySearch
         if (root.Length == 0) return Base("no_memory_dir", "open a folder workspace first");
         var dir = WorkspaceMemory.Dir(root);
         if (!WorkspaceStore.DirectoryExists(dir))
-            return Base("no_memory_dir", "no .wci/memory directory yet — nothing has been compacted here");
+            return Base("no_memory_dir", "no .vscode/.wci/memory directory yet — nothing has been compacted here");
 
         var maxMatches = Math.Clamp(limit, 1, ImplementMaxMatches);
         var needle = caseSensitive ? q : q.ToLowerInvariant();
@@ -108,7 +108,7 @@ public static class MemorySearch
         if (matches.Count == 0)
         {
             return new MemorySearchResult("empty", q, [], filesScanned, 0, false,
-                "no literal match in .wci/memory — try shorter terms or grep the repo");
+                "no literal match in .vscode/.wci/memory — try shorter terms or grep the repo");
         }
         return new MemorySearchResult("ok", q, matches, filesScanned, filesMatched, truncated,
             truncated ? "match cap reached — narrow the query or raise limit" : null);
@@ -190,6 +190,6 @@ public static class MemorySearch
             used += row.Length + 1;
         }
         if (lines.Count == 0) return "";
-        return "## memory 匹配（.wci/memory）\n\n" + string.Join("\n", lines);
+        return "## memory 匹配（.vscode/.wci/memory）\n\n" + string.Join("\n", lines);
     }
 }

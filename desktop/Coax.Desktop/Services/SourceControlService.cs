@@ -99,7 +99,7 @@ public static class SourceControlService
     private static readonly string[] RepoScanSkipDirs =
     [
         "node_modules", ".vs", ".idea", ".vscode", "bin", "obj", "Intermediate", "IntermediateData",
-        "Saved", "DerivedDataCache", "artifacts", ".wci", "Library", "Temp", "Build", ".cache",
+        "Saved", "DerivedDataCache", "artifacts", "Library", "Temp", "Build", ".cache",
     ];
 
     /// <summary>

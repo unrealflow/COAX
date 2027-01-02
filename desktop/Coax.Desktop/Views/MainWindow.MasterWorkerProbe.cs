@@ -153,7 +153,7 @@ public partial class MainWindow
         // 前缀避开旧版 probe.ps1 的全局清理规则（^coax-mw-<8hex>$）：多个工作树并行跑探针时
         // 旧脚本退出会顺带删掉其他进程仍在使用的 coax-mw-* 临时工作区。
         var probeWs = Path.Combine(Path.GetTempPath(), "coax-mwp-" + tag);
-        var worktrees = Path.Combine(probeWs, ".wci", "worktrees");
+        var worktrees = Path.Combine(probeWs, ".vscode", ".wci", "worktrees");
         var dev0 = Path.Combine(worktrees, "dev0");
         var dev1 = Path.Combine(worktrees, "dev1");
         var displayName = Path.GetFileName(probeWs.TrimEnd('\\', '/'));
@@ -445,7 +445,7 @@ public partial class MainWindow
             // ── MW3：Master 首条用户消息注入（会话流显示 agent 实际收到的完整文本） ──
             elicitation = ElicitationAutoResponder.Start(vm, probeWs);
             var raw1 = "主从探针：首轮用户消息";
-            var expected1 = "你作为Master管理.wci/worktrees下共0个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw1;
+            var expected1 = "你作为Master管理.vscode/.wci/worktrees下共0个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw1;
             var dispatch1 = await vm.ProbeSendAsync(raw1);
             var masterRows1 = vm.ProbeRowsOf(probeWs, masterLocal);
             var userRows1 = masterRows1.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
@@ -465,7 +465,7 @@ public partial class MainWindow
             Save();
             await EvidenceAsync("master-injection");
 
-            var linksConfigPath = Path.Combine(probeWs, ".wci", "worktree-links.json");
+            var linksConfigPath = Path.Combine(probeWs, ".vscode", ".wci", "worktree-links.json");
             var sharedMaster = Path.Combine(probeWs, "shared");
             var assetsCacheMaster = Path.Combine(probeWs, "assets", "cache");
 
@@ -477,7 +477,7 @@ public partial class MainWindow
             var userFailToastHit = await MwWaitAsync(() =>
             {
                 var recent = vm.ProbeToastTexts().Skip(beforeUserFailToasts).ToList();
-                return recent.Any(t => t.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                return recent.Any(t => t.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal) &&
                                        t.Contains("directories", StringComparison.Ordinal) &&
                                        t.Contains("worktree", StringComparison.OrdinalIgnoreCase));
             }, 5000);
@@ -491,7 +491,7 @@ public partial class MainWindow
                 !File.Exists(linksConfigPath) &&
                 beforeUserFailSessions == 1 && afterUserFailSessions == 1 &&
                 userFailToastHit &&
-                userFailToast.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                userFailToast.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal) &&
                 userFailToast.Contains("directories", StringComparison.Ordinal) &&
                 masterInfoAfterUserFail.Contains("role=master") && masterInfoAfterUserFail.Contains("slot=master") &&
                 vm.ProbeActiveLocalId == masterLocal &&
@@ -515,7 +515,7 @@ public partial class MainWindow
             Check("MW3d/missing-links-worker-create",
                 failCreate.Structured["ok"]?.GetValue<bool>() == false &&
                 failCreateError == WorktreeLinksResult.NotConfiguredError &&
-                failCreateMessage.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                failCreateMessage.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal) &&
                 failCreateMessage.Contains("directories", StringComparison.Ordinal) &&
                 afterFailCreateCfg.Slots.Select(s => s.Name).SequenceEqual(beforeUserFailSlots) &&
                 !afterFailCreateCfg.Slots.Any(s => s.Role == "worker") &&
@@ -531,7 +531,7 @@ public partial class MainWindow
             File.WriteAllText(linksConfigPath,
                 "{\"directories\":[\"shared\",\"assets\\\\cache\"]}", new UTF8Encoding(false));
 
-            // ── MW3b：普通「新建会话」自动路由到 .wci/worktrees/dev0，并按配置建立复用目录 junction ──
+            // ── MW3b：普通「新建会话」自动路由到 .vscode/.wci/worktrees/dev0，并按配置建立复用目录 junction ──
             await vm.ProbeNewSessionAsync();
             await vm.ProbeWaitReadyAsync(60000);
             autoDev0Local = vm.ProbeActiveLocalId;
@@ -609,7 +609,7 @@ public partial class MainWindow
             Check("MW4/worker-create",
                 create.IsError == false && create.Structured["ok"]?.GetValue<bool>() == true &&
                 workerName == "dev0" && workerLocal.Length > 0 && workerSessionId.Length > 0 &&
-                createDirRel == ".wci/worktrees/dev0" &&
+                createDirRel == ".vscode/.wci/worktrees/dev0" &&
                 Directory.Exists(dev0) &&
                 MwSamePath(dev0SharedAfterCreate, sharedMaster) &&
                 MwSamePath(dev0AssetsAfterCreate, assetsCacheMaster) &&
@@ -684,7 +684,7 @@ public partial class MainWindow
 
             // ── MW5：数量变化后 Master 重注入、数量不变不重复注入 ──
             var raw2 = "主从探针：dev0 已创建 [mock-stop:end_turn]";
-            var expected2 = "你作为Master管理.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw2;
+            var expected2 = "你作为Master管理.vscode/.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw2;
             var dispatch2 = await vm.ProbeSendAsync(raw2);
             var masterLast2 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var cfgAfterMaster2 = MasterWorkerStore.Load(probeWs);
@@ -776,10 +776,10 @@ public partial class MainWindow
             var toastHit1 = toastWatch.Snapshot().Any(t => t.StartsWith("Worker dev0 completed", StringComparison.Ordinal));
             var feishuBodies1 = await MwWaitFeishuBodiesAsync(feishu, "completed", 6000);
             var feishuBody1 = feishuBodies1.LastOrDefault() ?? "";
-            var jsonl1 = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
-                ? File.ReadAllText(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"))
+            var jsonl1 = File.Exists(Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.jsonl"))
+                ? File.ReadAllText(Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.jsonl"))
                 : "";
-            var ackPath = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackPath = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.ack");
             var ack1 = File.Exists(ackPath) ? File.ReadAllText(ackPath).Trim() : "";
             var mw6UserEq = workerUserRows1.Count == 2 &&
                             workerUserRows1[0] == rawWorkerSlash &&
@@ -826,7 +826,7 @@ public partial class MainWindow
                 $"toast={toastHit1} feishu={feishuBodies1.Count} feishuOk={mw6Feishu} feishuTail='{Shorten(feishuBody1.Length > 160 ? feishuBody1[^160..] : feishuBody1, 160)}' " +
                 $"ack='{ack1}' jsonlOk={jsonl1.Contains("\"worker\":\"dev0\"", StringComparison.Ordinal) && jsonl1.Contains("\"status\":\"completed\"", StringComparison.Ordinal)}");
             Save();
-            CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
+            CopyEvidenceFile(Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-completed.notifications.jsonl");
             await EvidenceAsync("completed-notice");
 
@@ -844,7 +844,7 @@ public partial class MainWindow
                 .Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var rawReinject = "主从探针：slash 后数量变化正常重注入 [mock-stop:end_turn]";
             var expectedReinject =
-                $"你作为Master管理.wci/worktrees下共{countWithSlashDir}个工作区\n" +
+                $"你作为Master管理.vscode/.wci/worktrees下共{countWithSlashDir}个工作区\n" +
                 "优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n" +
                 "不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" +
                 rawReinject;
@@ -1025,7 +1025,7 @@ public partial class MainWindow
             var wait3Ms = Environment.TickCount64 - wait3Start;
             var seq1 = wait1.Structured["seq"] is JsonValue sv1 && sv1.TryGetValue<long>(out var s1v) ? s1v : -1;
             var seq2 = wait2.Structured["seq"] is JsonValue sv2 && sv2.TryGetValue<long>(out var s2v) ? s2v : -1;
-            var cursorExists = File.Exists(Path.Combine(probeWs, ".wci", "master-worker", "wait.cursor"));
+            var cursorExists = File.Exists(Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "wait.cursor"));
             Check("MW7/worker-second-wait",
                 waitImmediateDefault &&
                 send2.IsError == false && send2.Structured["ok"]?.GetValue<bool>() == true &&
@@ -1233,7 +1233,7 @@ public partial class MainWindow
             var dev1SharedTarget10 = MwJunctionTarget(Path.Combine(dev1, "shared"));
             var dev1AssetsTarget10 = MwJunctionTarget(Path.Combine(dev1, "assets", "cache"));
             var raw4 = "主从探针：dev1 已创建 [mock-stop:end_turn]";
-            var expected4 = "你作为Master管理.wci/worktrees下共2个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw4;
+            var expected4 = "你作为Master管理.vscode/.wci/worktrees下共2个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw4;
             await vm.ProbeSendAsync(raw4);
             var masterLast4 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var count4 = MasterWorkerStore.Load(probeWs).MasterContextCount;
@@ -1242,14 +1242,14 @@ public partial class MainWindow
                 ["worker"] = "dev1", ["purge"] = true,
             });
             var raw5 = "主从探针：dev1 已删除 [mock-stop:end_turn]";
-            var expected5 = "你作为Master管理.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw5;
+            var expected5 = "你作为Master管理.vscode/.wci/worktrees下共1个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + raw5;
             await vm.ProbeSendAsync(raw5);
             var masterLast5 = vm.ProbeRowsOf(probeWs, masterLocal).Where(r => r.Kind == "user").Select(r => r.Text).LastOrDefault() ?? "";
             var count5 = MasterWorkerStore.Load(probeWs).MasterContextCount;
             var namesAfterDelete1 = (await MwToolAsync(vm, probeWs, "worker_list", new JsonObject())).Structured["workers"] as JsonArray;
             Check("MW10/count-dynamic-purge",
                 create1.Structured["worker"]?.GetValue<string>() == "dev1" &&
-                create1DirRel == ".wci/worktrees/dev1" &&
+                create1DirRel == ".vscode/.wci/worktrees/dev1" &&
                 MwSamePath(dev1SharedTarget10, sharedMaster) &&
                 MwSamePath(dev1AssetsTarget10, assetsCacheMaster) &&
                 masterLast4 == expected4 && count4 == 2 &&
@@ -1407,7 +1407,7 @@ public partial class MainWindow
             });
             var workerSlotRestart = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
             var noticeSeqBeforeReset = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
-            var noticeFileBeforeReset = Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl");
+            var noticeFileBeforeReset = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.jsonl");
             var persistedBeforeReset = File.Exists(noticeFileBeforeReset) &&
                                        File.ReadAllText(noticeFileBeforeReset).Contains("\"worker\":\"dev0\"", StringComparison.Ordinal);
             MasterWorkerCoordinator.ResetForProbe(probeWs);
@@ -1428,7 +1428,7 @@ public partial class MainWindow
             var restartNotice = vm.ProbeRowsOf(probeWs, restartMasterLocal)
                 .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal))
                 .Select(r => r.Text).LastOrDefault() ?? "";
-            var ackPathRestart = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackPathRestart = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.ack");
             var ackRestart = File.Exists(ackPathRestart) ? File.ReadAllText(ackPathRestart).Trim() : "";
             var restartWorkerSlot = MasterWorkerStore.FindSlotByName(probeWs, "dev0");
             var restartMasterSlot = MasterWorkerStore.FindSlotByName(probeWs, "master");
@@ -1481,7 +1481,7 @@ public partial class MainWindow
             // ── MW12e2：斜杠后普通首条用户消息必带工作区数量注入（不因前任 Master 注入过而跳过） ──
             var rawRestartMaster = "主从探针：重启后新 Master 首条消息 [mock-stop:end_turn]";
             var countForRestartMaster = MasterWorkerStore.CountDevDirectories(probeWs);
-            var expectedRestartMaster = $"你作为Master管理.wci/worktrees下共{countForRestartMaster}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawRestartMaster;
+            var expectedRestartMaster = $"你作为Master管理.vscode/.wci/worktrees下共{countForRestartMaster}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawRestartMaster;
             var dispatchRestartMaster = await vm.ProbeSendAsync(rawRestartMaster);
             var restartMasterRows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
             var restartMasterUsers = restartMasterRows.Where(r => r.Kind == "user").Select(r => r.Text).ToList();
@@ -1505,7 +1505,7 @@ public partial class MainWindow
             // ── MW12f：Master 忙碌时 Worker 完成通知保留待投递（不提前 ack），慢回合结束后送达 ──
             var noticesBeforeBusy = vm.ProbeRowsOf(probeWs, restartMasterLocal)
                 .Count(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
-            var ackPathBusy = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackPathBusy = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.ack");
             var ackBeforeBusy = File.Exists(ackPathBusy) ? File.ReadAllText(ackPathBusy).Trim() : "";
             var slowMasterTurn = vm.ProbeSendAsync("主从探针：Master 忙碌回合 [mock-delay:2000] [mock-stop:end_turn]");
             var masterBusySeen = await MwWaitAsync(() =>
@@ -1575,7 +1575,7 @@ public partial class MainWindow
                 .Count(r => r.Kind == "user" &&
                     r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
             var noticeSeqBeforeDraft = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
-            var ackPathDraft = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackPathDraft = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.ack");
             var ackBeforeDraft = File.Exists(ackPathDraft) ? File.ReadAllText(ackPathDraft).Trim() : "";
             var draftNoticeSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
             {
@@ -1656,7 +1656,7 @@ public partial class MainWindow
             // ── MW12j：排队消息取得回合槽即出队并刷新排队条；编辑 / 取消 / 忙碌拒绝保留 / 多条顺序 ──
             var queueWorkerLocal = MasterWorkerStore.FindSlotByName(probeWs, "dev0")?.SessionLocalId ?? workerLocal;
             var queueNoticeSeqBase = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
-            var queueAckPath = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var queueAckPath = Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.ack");
             // 先让 Master 保持忙碌，阻塞 Worker 完成通知投递，避免通知回合的 mock 交互把活动视图切回 Master。
             await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeActivate(restartMasterLocal));
             var queueMasterBlocker = "排队探针：Master 占用-" + tag + " [mock-delay:14000] [mock-stop:end_turn]";
@@ -2056,7 +2056,7 @@ public partial class MainWindow
             Check("MW12g/worker-create-prompt",
                 createWithPrompt.IsError == false && createWithPrompt.Structured["ok"]?.GetValue<bool>() == true &&
                 createPromptWorker == "dev1" &&
-                (string?)createWithPrompt.Structured["directory"] == ".wci/worktrees/dev1" &&
+                (string?)createWithPrompt.Structured["directory"] == ".vscode/.wci/worktrees/dev1" &&
                 createPromptDone &&
                 createPromptUsers.Count == 1 && createPromptUsers[0] == createPromptExpected &&
                 createPromptAgentText == createPromptExpected &&
@@ -2096,7 +2096,7 @@ public partial class MainWindow
             {
                 Name = "linkx",
                 Role = "worker",
-                Directory = ".wci/worktrees/linkx",
+                Directory = ".vscode/.wci/worktrees/linkx",
             });
             MasterWorkerStore.Save(probeWs, cfgForSafety);
             var delOutsideRel = await MwToolAsync(vm, probeWs, "worker_delete", new JsonObject
@@ -2169,6 +2169,7 @@ public partial class MainWindow
                 ("empty-item", "{\"directories\":[\"\"]}"),
                 ("duplicate", "{\"directories\":[\"shared\",\"SHARED\"]}"),
                 ("internal", "{\"directories\":[\".git/objects\"]}"),
+                ("internal-vscode", "{\"directories\":[\".vscode\"]}"),
                 ("nested", "{\"directories\":[\"assets\",\"assets/cache\"]}"),
             };
             var badAllRejected = true;
@@ -2290,7 +2291,7 @@ public partial class MainWindow
                 conflictCreate.Structured["ok"]?.GetValue<bool>() == true &&
                 conflictError.Length == 0 &&
                 conflictWorker == "dev2" && conflictLocal.Length > 0 &&
-                conflictDirRel == ".wci/worktrees/dev2" &&
+                conflictDirRel == ".vscode/.wci/worktrees/dev2" &&
                 MwSamePath(conflictTarget, conflictMaster) &&
                 conflictRead == "from-master-conflict" &&
                 conflictUserRemoved && conflictKeepIntact && conflictMasterIntact &&
@@ -2519,7 +2520,7 @@ public partial class MainWindow
             var newMasterServers = vm.ProbeMcpServersOf(probeWs, "master").Select(s => s.Name).ToList();
             var rawMasterReplace = "主从探针：原地替换 Master 首条消息 [mock-stop:end_turn]";
             var masterReplaceCount = MasterWorkerStore.CountDevDirectories(probeWs);
-            var expectedMasterReplace = $"你作为Master管理.wci/worktrees下共{masterReplaceCount}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawMasterReplace;
+            var expectedMasterReplace = $"你作为Master管理.vscode/.wci/worktrees下共{masterReplaceCount}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n" + rawMasterReplace;
             var masterReplaceSend = await vm.ProbeSendAsync(rawMasterReplace);
             var masterReplaceUsers = vm.ProbeRowsOf(probeWs, masterLocal)
                 .Where(r => r.Kind == "user").Select(r => r.Text).ToList();
@@ -2611,7 +2612,7 @@ public partial class MainWindow
             });
             var workerNoCfgLog = vm.ProbeLogsContaining("原地新建 Worker 会话失败", 3);
             var workerNoCfgToast = workerNoCfgToasts.FirstOrDefault(t =>
-                t.Contains(".wci/worktree-links.json", StringComparison.Ordinal)) ?? "";
+                t.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal)) ?? "";
             Check("MW16a/worker-inplace-missing-config-keeps-worker",
                 !File.Exists(linksConfigPath) &&
                 workerNoCfgBefore.Alive && workerNoCfgBefore.SessionId.Length > 0 &&
@@ -2626,10 +2627,10 @@ public partial class MainWindow
                 workerNoCfgAfter.TabIds == workerNoCfgBefore.TabIds &&
                 workerNoCfgAfter.SlotNames == workerNoCfgBefore.SlotNames &&
                 workerNoCfgAfter.Slot == workerNoCfgBefore.Slot &&
-                workerNoCfgToast.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                workerNoCfgToast.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal) &&
                 workerNoCfgToast.Contains(linksConfigPath, StringComparison.OrdinalIgnoreCase) &&
                 workerNoCfgToast.Contains("directories", StringComparison.Ordinal) &&
-                workerNoCfgLog.Contains(".wci/worktree-links.json", StringComparison.Ordinal) &&
+                workerNoCfgLog.Contains(".vscode/.wci/worktree-links.json", StringComparison.Ordinal) &&
                 workerNoCfgLog.Contains("directories", StringComparison.Ordinal),
                 $"before=(local='{workerNoCfgBefore.Local}',id='{workerNoCfgBefore.SessionId}',alive={workerNoCfgBefore.Alive},rows={workerNoCfgBefore.Rows},title='{workerNoCfgBefore.Title}',active='{workerNoCfgBefore.Active}',sessions={workerNoCfgBefore.Sessions},tabs={workerNoCfgBefore.Tabs},slot='{workerNoCfgBefore.Slot}') " +
                 $"after=(local='{workerNoCfgAfter.Local}',id='{workerNoCfgAfter.SessionId}',alive={workerNoCfgAfter.Alive},rows={workerNoCfgAfter.Rows},title='{workerNoCfgAfter.Title}',active='{workerNoCfgAfter.Active}',sameRuntime={workerNoCfgAfter.SameRuntime},sessions={workerNoCfgAfter.Sessions},tabs={workerNoCfgAfter.Tabs},slot='{workerNoCfgAfter.Slot}') " +
@@ -3009,7 +3010,7 @@ public partial class MainWindow
             }
 
             CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-final.master-worker.json");
-            CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
+            CopyEvidenceFile(Path.Combine(probeWs, ".vscode", ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-final.notifications.jsonl");
             foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal, extraLocal, dev2Local })
             {

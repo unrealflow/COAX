@@ -352,7 +352,7 @@ public sealed class TaskRunner
         TaskRunResult AttachLog(TaskRunResult result)
         {
             if (string.IsNullOrWhiteSpace(options.LogLabel)) return result;
-            var dir = Path.Combine(_root, ".wci", "validation");
+            var dir = Path.Combine(_root, ".vscode", ".wci", "validation");
             var last = Path.Combine(dir, "last.log");
             try
             {

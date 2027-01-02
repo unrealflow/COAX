@@ -33,7 +33,7 @@ public sealed class WorkerCompletionNotice
 /// <summary>
 /// 完成通知队列（per-workspace，设计文档 §10.1 NotifyInbox）：
 /// worker/workflow 完成 → Enqueue；调用方经 poll（非阻塞拉取即 ack）/ wait
-/// （长轮询）/ ack（幂等确认）消费。可选持久化到 &lt;ws&gt;/.wci/host/worker-notifications.jsonl，
+/// （长轮询）/ ack（幂等确认）消费。可选持久化到 &lt;ws&gt;/.vscode/.wci/host/worker-notifications.jsonl，
 /// server 重启后恢复未消费通知。
 /// </summary>
 public interface INotifyInbox
@@ -76,7 +76,7 @@ public sealed class NotifyInbox : INotifyInbox, IDisposable
     /// 构造。
     /// </summary>
     /// <param name="queueLimit">每工作区队列上限（满则丢弃最旧并记日志）；0=不限。</param>
-    /// <param name="persist">是否持久化到 &lt;ws&gt;/.wci/host/worker-notifications.jsonl。</param>
+    /// <param name="persist">是否持久化到 &lt;ws&gt;/.vscode/.wci/host/worker-notifications.jsonl。</param>
     /// <param name="persistDirForWorkspace">workspaceId → 持久化根目录；null = 不启用持久化。</param>
     public NotifyInbox(int queueLimit = 100, bool persist = false, Func<string, string>? persistDirForWorkspace = null)
     {
@@ -240,7 +240,7 @@ public sealed class NotifyInbox : INotifyInbox, IDisposable
         if (!_persist || _persistDirForWorkspace is null) return;
         try
         {
-            var dir = Path.Combine(_persistDirForWorkspace(workspaceId), ".wci", "host");
+            var dir = Path.Combine(_persistDirForWorkspace(workspaceId), ".vscode", ".wci", "host");
             HostIo.CreateDirectory(dir);
             var line = System.Text.Json.JsonSerializer.Serialize(notice, CoreJsonContext.Default.WorkerCompletionNotice);
             HostIo.AppendBytes(Path.Combine(dir, "worker-notifications.jsonl"),

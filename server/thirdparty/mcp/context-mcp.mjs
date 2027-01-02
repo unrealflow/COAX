@@ -8,7 +8,7 @@
  *   action=memory_checkpoint: summary | checkpoints[] (batch write) — agent-owned
  *
  * No git tools — use shell/terminal. Host does NOT inject workspace primer into
- * prompts; agents call this tool on demand. Host refreshes .wci/host snapshots
+ * prompts; agents call this tool on demand. Host refreshes .vscode/.wci/host snapshots
  * on each user send so snapshot is current when queried.
  *
  * Env: CHATACP_CWD — workspace root
@@ -17,7 +17,7 @@
  *      CHATACP_WORKERS_URL/TOKEN — loopback bridge; when both are set,
  *        host_context forwards to POST /call (thin client, same implementation
  *        as the HTTP skill). ask_user keeps its dedicated bridge. Without a
- *        bridge host_context reads .wci/host locally.
+ *        bridge host_context reads .vscode/.wci/host locally.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -26,8 +26,8 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 
 const CWD = process.env.CHATACP_CWD || process.cwd();
-const WCI_HOST = path.join(CWD, '.wci', 'host');
-const MEMORY_PATH = path.join(CWD, '.wci', 'memory', 'store.json');
+const WCI_HOST = path.join(CWD, '.vscode', '.wci', 'host');
+const MEMORY_PATH = path.join(CWD, '.vscode', '.wci', 'memory', 'store.json');
 const MAX_BATCH = 12;
 const ASK_URL = (process.env.CHATACP_ASK_URL || '').replace(/\/$/, '');
 const ASK_TOKEN = process.env.CHATACP_ASK_TOKEN || '';
@@ -78,12 +78,12 @@ function snapshot() {
   const diagnostics =
     readJson(path.join(WCI_HOST, 'diagnostics.json'), null) ||
     ctx?.diagnostics || {
-      note: 'No diagnostics snapshot yet. Send a chat message so the host refreshes .wci/host/.',
+      note: 'No diagnostics snapshot yet. Send a chat message so the host refreshes .vscode/.wci/host/.',
     };
   const openEditors =
     readJson(path.join(WCI_HOST, 'open-editors.json'), null) || ctx?.openEditors || [];
   const hostMap = readJson(path.join(WCI_HOST, 'workspace-map.json'), null);
-  const rootMap = readJson(path.join(CWD, '.wci', 'workspace-map.json'), null);
+  const rootMap = readJson(path.join(CWD, '.vscode', '.wci', 'workspace-map.json'), null);
   const workspaceMap =
     hostMap?.lines ||
     rootMap?.entries ||
@@ -667,7 +667,7 @@ async function handle(msg) {
  *   node media/mcp/context-mcp.mjs --call '{"name":"host_context","arguments":{"action":"memory_checkpoint","summary":"..."}}'
  *   node media/mcp/context-mcp.mjs --call '{"name":"ask_user","arguments":{"questions":[...]}}'
  *
- * Runs ONE tool call against local .wci state and exits (no MCP client needed).
+ * Runs ONE tool call against local .vscode/.wci state and exits (no MCP client needed).
  * Same implementation / args / result shape as the MCP tools.
  */
 const ARGV = process.argv.slice(2);

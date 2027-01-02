@@ -184,9 +184,9 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>共享 cron 文件：只保留全局 / 特殊目标作业；具体工作区作业在各自工作区。</summary>
     public static string CronPath => Path.Combine(SharedConfig.Home, "cron.json");
 
-    /// <summary>工作区级任务定义：<c>&lt;workspace&gt;/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。</summary>
+    /// <summary>工作区级任务定义：<c>&lt;workspace&gt;/.vscode/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。</summary>
     public static string WorkspaceJobsPath(string workspace) =>
-        Path.Combine(workspace, ".wci", "automation", "jobs.json");
+        Path.Combine(workspace, ".vscode", ".wci", "automation", "jobs.json");
 
     private static bool IsWorkspaceScoped(CronJob job) =>
         !string.IsNullOrWhiteSpace(job.Workspace)
@@ -1438,7 +1438,7 @@ public sealed class AutomationService : IAsyncDisposable
         if (!Host.WorkspaceMigrationTried)
         {
             Host.WorkspaceMigrationTried = true;
-            // 旧版把工作区任务混在全局 cron.json：首次加载时迁到各工作区的 .wci/automation/jobs.json。
+            // 旧版把工作区任务混在全局 cron.json：首次加载时迁到各工作区的 .vscode/.wci/automation/jobs.json。
             var legacy = jobs.Where(j => IsWorkspaceScoped(j)
                 && SafeWorkspaceDirExists(j.Workspace)).ToList();
             if (legacy.Count > 0) PersistLocked();
@@ -1462,7 +1462,7 @@ public sealed class AutomationService : IAsyncDisposable
         NotifyShared();
     }
 
-    /// <summary>读全部持久化作业：全局 <c>~/.chatacp/cron.json</c> + 各已登记工作区 <c>&lt;ws&gt;/.wci/automation/jobs.json</c>。</summary>
+    /// <summary>读全部持久化作业：全局 <c>~/.chatacp/cron.json</c> + 各已登记工作区 <c>&lt;ws&gt;/.vscode/.wci/automation/jobs.json</c>。</summary>
     private static List<CronJob> ReadDiskJobsLocked()
     {
         var byKey = new Dictionary<string, CronJob>(StringComparer.OrdinalIgnoreCase);
@@ -1654,7 +1654,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     /// <summary>
     /// 整表写回：全局文件只保留全局/特殊目标作业；具体工作区作业写回各自的
-    /// <c>&lt;workspace&gt;/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。
+    /// <c>&lt;workspace&gt;/.vscode/.wci/automation/jobs.json</c>（SSH 模式在远端工作区）。
     /// 两个文件都按「读盘 → 合并 → 原子替换」做，删除墓碑在全部写成功后清空。
     /// </summary>
     private static void PersistLocked()

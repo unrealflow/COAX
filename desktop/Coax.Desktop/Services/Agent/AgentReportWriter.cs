@@ -20,10 +20,10 @@ public sealed class AgentReportWriter
     public const long MaxBytes = 2L * 1024 * 1024;
     public const int MaxFiles = 50;
 
-    /// <summary>把回合切片写成 <c>&lt;workspace&gt;/.wci/agent/reports/&lt;sessionId&gt;-&lt;turnSeq&gt;.md</c>。</summary>
+    /// <summary>把回合切片写成 <c>&lt;workspace&gt;/.vscode/.wci/agent/reports/&lt;sessionId&gt;-&lt;turnSeq&gt;.md</c>。</summary>
     public AgentReport Write(string workspace, DispatchedTurn turn, IReadOnlyList<TranscriptRow> rows)
     {
-        var directory = Path.Combine(workspace, ".wci", "agent", "reports");
+        var directory = Path.Combine(workspace, ".vscode", ".wci", "agent", "reports");
         var session = Sanitize(turn.SessionId.Length > 0 ? turn.SessionId : turn.LocalId);
         var path = Path.Combine(directory, $"{session}-{turn.TurnSeq}.md");
 

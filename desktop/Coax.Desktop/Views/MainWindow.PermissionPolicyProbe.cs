@@ -162,8 +162,8 @@ public partial class MainWindow
                 $"lines={aAudit.Length} forbidden={aAudit.Count(line => forbidden.Any(f => line.Contains(f, StringComparison.Ordinal)))} " +
                 $"sample={string.Join(" || ", aAudit.Take(2))}");
 
-            var queuePath = Path.Combine(probeWs, ".wci", "todo", "queue.json");
-            var eventsPath = Path.Combine(probeWs, ".wci", "todo", "events.jsonl");
+            var queuePath = Path.Combine(probeWs, ".vscode", ".wci", "todo", "queue.json");
+            var eventsPath = Path.Combine(probeWs, ".vscode", ".wci", "todo", "events.jsonl");
             var queueText = File.Exists(queuePath) ? File.ReadAllText(queuePath) : "";
             var eventsText = File.Exists(eventsPath) ? File.ReadAllText(eventsPath) : "";
             var queueOk = false;

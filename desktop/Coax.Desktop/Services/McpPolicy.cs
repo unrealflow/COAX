@@ -96,11 +96,11 @@ public sealed record McpAuditEntry(
     }
 }
 
-/// <summary>把审计行同时写到进程日志与工作区 <c>.wci/host/mcp-audit.jsonl</c>。</summary>
+/// <summary>把审计行同时写到进程日志与工作区 <c>.vscode/.wci/host/mcp-audit.jsonl</c>。</summary>
 public static class McpAuditLog
 {
     public static string PathFor(string cwd) =>
-        System.IO.Path.Combine(cwd, ".wci", "host", "mcp-audit.jsonl");
+        System.IO.Path.Combine(cwd, ".vscode", ".wci", "host", "mcp-audit.jsonl");
 
     public static void Append(string cwd, McpAuditEntry entry, Action<string>? log)
     {

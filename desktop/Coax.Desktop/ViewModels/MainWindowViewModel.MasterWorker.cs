@@ -117,7 +117,7 @@ public partial class MainWindowViewModel
         text.TrimStart().StartsWith("/", StringComparison.Ordinal);
 
     /// <summary>
-    /// 首次 / 重注入身份提示：Master 按 .wci/worktrees 下现存 dev* 目录数判断变化；
+    /// 首次 / 重注入身份提示：Master 按 .vscode/.wci/worktrees 下现存 dev* 目录数判断变化；
     /// Worker 仅首次发送注入。注入文本拼在用户消息前，会话流原样显示 agent 实际收到的文本。
     /// </summary>
     private string ApplyMasterWorkerInjection(SessionRuntime runtime, string text)
@@ -138,7 +138,7 @@ public partial class MainWindowViewModel
                 var first = MasterWorkerStore.TryMarkFirstPromptInjected(root, runtime.SlotName);
                 if (!first && config.MasterContextCount == count) return text;
                 MasterWorkerStore.UpdateMasterContextCount(root, count);
-                return $"你作为Master管理.wci/worktrees下共{count}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n{text}";
+                return $"你作为Master管理.vscode/.wci/worktrees下共{count}个工作区\n优先调用worker在worktree完成任务，Master验收后合并到主工作区。\n不要过多替Worker设计实现，只交代目标、约束与验收；优先复用空闲Worker并行派活，尽量少新建会话与worktree。\n\n{text}";
             }
             if (runtime.SlotRole == "worker")
             {
@@ -265,7 +265,7 @@ public partial class MainWindowViewModel
         var slot = MasterWorkerStore.ReserveWorkerSlot(root);
         if (slot is null)
             return MasterWorkerError("MASTER_WORKER_DISABLED", "该工作区未启用主从工作区模式");
-        // 新建 Worker 前按 .wci/worktree-links.json 检查并刷新槽位目录链接；失败释放槽位，不留半创建状态。
+        // 新建 Worker 前按 .vscode/.wci/worktree-links.json 检查并刷新槽位目录链接；失败释放槽位，不留半创建状态。
         var links = WorktreeLinks.EnsureWorkerSlot(root, slot);
         if (!links.Ok)
         {

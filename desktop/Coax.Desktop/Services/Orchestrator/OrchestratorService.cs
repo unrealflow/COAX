@@ -673,7 +673,7 @@ public sealed class OrchestratorService
         catch (Exception ex) { _ports.Log?.Invoke("编排修复回合注入失败：" + ex.Message, "orchestrator"); }
     }
 
-    private string PlanDir(RunRuntime run) => Path.Combine(_cwd, ".wci", "orchestrator", run.PlanId);
+    private string PlanDir(RunRuntime run) => Path.Combine(_cwd, ".vscode", ".wci", "orchestrator", run.PlanId);
 
     /// <summary>
     /// 计划快照保留（<c>workers.orchestrator.keepPlans</c>，ChatACP 默认 20）：
@@ -686,7 +686,7 @@ public sealed class OrchestratorService
         try { keep = _ports.KeepPlans?.Invoke() ?? OrchestratorPolicy.DefaultKeepPlans; }
         catch (Exception ex) { _ports.Log?.Invoke("编排读取 keepPlans 失败：" + ex.Message, "orchestrator"); return; }
         if (keep <= 0) return;
-        var root = Path.Combine(_cwd, ".wci", "orchestrator");
+        var root = Path.Combine(_cwd, ".vscode", ".wci", "orchestrator");
         try
         {
             if (!WorkspaceStore.DirectoryExists(root)) return;

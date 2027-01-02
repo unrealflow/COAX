@@ -351,7 +351,7 @@ public sealed class WorkersConfigView
     public string DirtyFilePolicy { get; set; } = "confirm";      // confirm | block | off
     public bool RestoreLastUsedOnOpen { get; set; } = false;
     public string WorkflowStorage { get; set; } = "auto";
-    public string WorkflowWorkspacePath { get; set; } = ".wci/workflows";
+    public string WorkflowWorkspacePath { get; set; } = ".vscode/.wci/workflows";
     public bool WorkflowRestoreLastOnOpen { get; set; } = true;
     public int? WorkflowRunTimeoutMs { get; set; }
     public int WorkflowAgentBudget { get; set; } = 128;

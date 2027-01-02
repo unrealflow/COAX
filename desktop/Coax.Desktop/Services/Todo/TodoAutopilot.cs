@@ -1248,7 +1248,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
 
     /// <summary>
     /// 非 git 工作区的进展指纹：工作区文件的最新 mtime，跳过状态目录与构建产物。
-    /// 早先只扫 `.wci/todo`，会把调度器自己的写盘算成进展，第三道停机闸永不触发。
+    /// 早先只扫 `.vscode/.wci/todo`，会把调度器自己的写盘算成进展，第三道停机闸永不触发。
     /// 遍历被截断或读盘失败时返回 null（未知），调用方按「有进展」处理，避免误判阻塞。
     /// </summary>
     private string? FileFingerprint()
@@ -1256,7 +1256,7 @@ public sealed class TodoAutopilot : IAsyncDisposable
         try
         {
             var (truncated, latestTicks) = WorkspaceStore.LatestWriteTicks(_cwd,
-                ".wci,.git,bin,obj,node_modules,.vs,artifacts", 20_000);
+                ".vscode,.git,bin,obj,node_modules,.vs,artifacts", 20_000);
             return truncated ? null : "nongit|" + latestTicks;
         }
         catch (Exception) { return null; }

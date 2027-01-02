@@ -38,7 +38,7 @@ public interface ISidebarHost
     /// <summary>改名成功：窗口的标题 / 工作区名等派生文本要重算。</summary>
     void OnWorkspaceRenamed();
 
-    /// <summary>主从工作区开关切换后的提示与刷新（持久化由 Sidebar 写入 .wci/master-worker.json）。</summary>
+    /// <summary>主从工作区开关切换后的提示与刷新（持久化由 Sidebar 写入 .vscode/.wci/master-worker.json）。</summary>
     void OnMasterWorkerChanged(string path, bool enabled);
 
     string DefaultWorkspace { get; }
@@ -305,7 +305,7 @@ public sealed partial class SidebarViewModel : ObservableObject
         ApplyFilter(_filterQuery);
     }
 
-    /// <summary>右键：把普通工作区转为「主从工作区」/ 退出主从模式（状态落 .wci/master-worker.json）。</summary>
+    /// <summary>右键：把普通工作区转为「主从工作区」/ 退出主从模式（状态落 .vscode/.wci/master-worker.json）。</summary>
     [RelayCommand]
     private void ToggleMasterWorker(WorkspaceRow? row)
     {

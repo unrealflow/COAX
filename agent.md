@@ -109,6 +109,6 @@
 
 ## 10. Master-Worker worktree 资源共享
 
-- 启用或重建 Master-Worker 工作区前，Master 必须分析主工作区中**未被 Git 跟踪、非编译中间文件（`obj/`、`bin/` 等）、非最终输出产物（`artifacts/` 等）**的目录，把可共享的目录尽量写入 `<workspace>/.wci/worktree-links.json` 的 `directories`；只有确实没有可共享目录时才写空数组。
-- 目录联接按整目录共享：包含 Git 跟踪文件的目录与单个文件（如 `mock-notes.md`）不能写入；`.wci`、`.git` 等内部目录禁止写入。
+- 启用或重建 Master-Worker 工作区前，Master 必须分析主工作区中**未被 Git 跟踪、非编译中间文件（`obj/`、`bin/` 等）、非最终输出产物（`artifacts/` 等）**的目录，把可共享的目录尽量写入 `<workspace>/.vscode/.wci/worktree-links.json` 的 `directories`；只有确实没有可共享目录时才写空数组。
+- 目录联接按整目录共享：包含 Git 跟踪文件的目录与单个文件（如 `mock-notes.md`）不能写入；`.vscode`、`.git` 等内部目录禁止写入。
 - 每次新建 / 原地替换 Worker 会话，以及复用既有 Worker 槽位（历史重开 / `worker_send` 恢复）时，`WorktreeLinks.EnsureWorkerSlot` / `RefreshExistingWorkerSlot` 会按配置同步 worktree 同路径为指向主工作区同路径的目录联接：目标缺失则创建；已是正确联接则保持不动；指向其他位置的联接更新目标；普通目录、文件或其他非联接项只删除 worktree 侧该目标本身（普通目录连同其中内容）并直接替换为联接，不再返回 `WORKTREE_LINKS_CONFLICT`。主工作区源目录、worktree 未配置目录与上级未受管理链接不被触碰；既有 Worker 复用刷新遇配置缺失 / 非法或 SSH 远端时跳过，新建 / 原地替换仍按原失败语义拒绝且不泄漏槽位。

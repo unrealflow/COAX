@@ -1636,7 +1636,7 @@ public sealed class SessionRuntime
     public string? BoundTodoId { get; set; }
 
     /// <summary>
-    /// 主从工作区槽位：master（工作区根目录）/ worker（.wci/worktrees/devN）；空串 = 普通会话。
+    /// 主从工作区槽位：master（工作区根目录）/ worker（.vscode/.wci/worktrees/devN）；空串 = 普通会话。
     /// </summary>
     public string SlotRole { get; set; } = "";
 

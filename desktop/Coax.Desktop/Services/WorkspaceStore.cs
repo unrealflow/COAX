@@ -10,7 +10,7 @@ namespace Coax.Desktop.Services;
 public readonly record struct WorkspaceItem(string FullPath, string Name, bool IsDir, long Length, long LastWriteUtcTicks);
 
 /// <summary>
-/// 工作区级存储的统一入口（<c>&lt;workspace&gt;/.wci/...</c> 及工作区内文件）：
+/// 工作区级存储的统一入口（<c>&lt;workspace&gt;/.vscode/.wci/...</c> 及工作区内文件）：
 /// 本机模式走本地文件系统 + <see cref="AtomicFile"/>，SSH 模式经 <see cref="SshRemote"/> 落到远端工作区。
 /// 远端没有跨进程锁，<see cref="Acquire"/> 在远端退化为进程内按路径互斥。
 /// </summary>
@@ -238,14 +238,14 @@ public static class WorkspaceStore
 }
 
 /// <summary>
-/// 工作区记忆目录：统一在 <c>&lt;workspace&gt;/.wci/memory</c>，不读取旧目录 <c>.vscode/.wci/memory</c>。
+/// 工作区记忆目录：统一在 <c>&lt;workspace&gt;/.vscode/.wci/memory</c>。
 /// </summary>
 public static class WorkspaceMemory
 {
-    public const string DirRel = ".wci/memory";
-    public const string CompactionsRel = ".wci/memory/compactions.md";
+    public const string DirRel = ".vscode/.wci/memory";
+    public const string CompactionsRel = ".vscode/.wci/memory/compactions.md";
 
-    public static string Dir(string workspaceRoot) => Path.Combine(workspaceRoot, ".wci", "memory");
+    public static string Dir(string workspaceRoot) => Path.Combine(workspaceRoot, ".vscode", ".wci", "memory");
 
     public static string StorePath(string workspaceRoot) => Path.Combine(Dir(workspaceRoot), "store.json");
 

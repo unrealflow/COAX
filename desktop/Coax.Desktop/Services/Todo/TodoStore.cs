@@ -9,7 +9,7 @@ using Coax.Acp;
 namespace Coax.Desktop.Services.Todo;
 
 /// <summary>
-/// TODO 的工作区持久化（设计文档 §4）：<c>&lt;workspace&gt;/.wci/todo/</c> 下的 queue.json 是权威快照，
+/// TODO 的工作区持久化（设计文档 §4）：<c>&lt;workspace&gt;/.vscode/.wci/todo/</c> 下的 queue.json 是权威快照，
 /// events.jsonl 只增不改，autopilot.lease 做单实例仲裁，sessions.json 保存 todo → Grok 会话映射。
 /// <para>
 /// 写入走 「取跨进程锁 → 重读盘 → 改 → 原子替换 → 追加事件」；解析失败的文件只隔离、不静默重建空队列。
@@ -40,7 +40,7 @@ public sealed class TodoStore
         _now = now ?? (() => DateTimeOffset.UtcNow);
     }
 
-    public string RootDir => Path.Combine(_cwd, ".wci", "todo");
+    public string RootDir => Path.Combine(_cwd, ".vscode", ".wci", "todo");
 
     /// <summary>本队列所属工作区根（聚合面板据此标注归属）。</summary>
     public string WorkspacePath => _cwd;

@@ -3821,7 +3821,7 @@ public sealed partial class CompactionRow : TranscriptRow
     [ObservableProperty]
     private string _summary;
 
-    /// <summary>记忆日志的相对路径（<c>.wci/memory/compactions.md</c>）。</summary>
+    /// <summary>记忆日志的相对路径（<c>.vscode/.wci/memory/compactions.md</c>）。</summary>
     [ObservableProperty]
     private string? _memoryPath;
 

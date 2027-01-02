@@ -3,7 +3,7 @@ using System.Text;
 namespace Coax.Desktop.Services;
 
 /// <summary>
-/// 压缩日志 → 持久记忆文档的本地合并通道（零 token）：<c>.wci/memory/compactions.md</c>
+/// 压缩日志 → 持久记忆文档的本地合并通道（零 token）：<c>.vscode/.wci/memory/compactions.md</c>
 /// 超过 <see cref="TriggerEntries"/> 条时，把条目原样并入 <c>store.md</c>，再截断已搬运的日志字节。
 /// <para>
 /// 不调用模型：条目按文本原样拼接并去重；文档超过 <see cref="StoreMaxChars"/> 时丢弃最旧的条目。
@@ -25,7 +25,7 @@ public static class CompactionDigest
 
     internal const string Header =
         "# Context memory\n\n" +
-        "Compaction summaries merged from `.wci/memory/compactions.md`.\n" +
+        "Compaction summaries merged from `.vscode/.wci/memory/compactions.md`.\n" +
         "Newest entries are appended at the bottom.\n\n";
 }
 

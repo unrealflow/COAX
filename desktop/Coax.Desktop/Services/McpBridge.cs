@@ -634,7 +634,7 @@ public sealed class McpBridge : IAsyncDisposable
                 ("needContent", "boolean", "为每条结果返回页面正文（默认 false）", false),
                 ("oriQuestion", "string", "用户原始问题（1–128 字符），帮助引擎理解意图", false),
                 ("localization", "string", "偏好本地化结果的 IP；留空 = 不指定", false))),
-            ("memory_search", "记忆目录 .wci/memory 的字面子串检索：返回每次出现的 {file,line,column,text}；不是语义搜索，也不是正则。", Schema(
+            ("memory_search", "记忆目录 .vscode/.wci/memory 的字面子串检索：返回每次出现的 {file,line,column,text}；不是语义搜索，也不是正则。", Schema(
                 ("query", "string", "要查找的字面文本（1–256，默认不区分大小写）", true),
                 ("caseSensitive", "boolean", "区分大小写（默认 false）", false),
                 ("limit", "number", "最多返回条数 1–200（默认 50）", false),
@@ -681,7 +681,7 @@ public sealed class McpBridge : IAsyncDisposable
 
         "chatacp-master" => Defs(
             ("worker_list", "列出主从工作区的槽位（Master / devN）与会话状态。只读。Worker 完成时结果会自动投递到 Master；不要用本工具轮询等待 Worker 完成。", Schema()),
-            ("worker_create", "创建一个 Worker 会话：分配最小空闲 devN，缺失时只创建 .wci/worktrees/devN 空目录；可带首条指令。Worker 完成后结果会自动投递到 Master，禁止轮询等待（不要循环调用 worker_list / worker_wait 或 sleep）。", Schema(
+            ("worker_create", "创建一个 Worker 会话：分配最小空闲 devN，缺失时只创建 .vscode/.wci/worktrees/devN 空目录；可带首条指令。Worker 完成后结果会自动投递到 Master，禁止轮询等待（不要循环调用 worker_list / worker_wait 或 sleep）。", Schema(
                 ("title", "string", "会话标题（可选）", false),
                 ("prompt", "string", "创建后立即发送的首条指令（可选）", false))),
             ("worker_send", "给指定 Worker 会话发送消息；Worker 执行完回到 listening 监听状态，完成后结果会自动通知并投递到 Master。默认不等待，禁止轮询等待；仅在明确需要同步取回本轮结果时使用 wait=true。", Schema(

@@ -2116,7 +2116,7 @@ public partial class MainWindowViewModel
     public void ShowFilesPane() => OpenFilesTab();
 
     /// <summary>
-    /// 压缩卡的「在右栏查看」：把压缩记忆日志（<c>.wci/memory/compactions.md</c>）开进文件查看器。
+    /// 压缩卡的「在右栏查看」：把压缩记忆日志（<c>.vscode/.wci/memory/compactions.md</c>）开进文件查看器。
     /// 复用现成的打开链路，不另造面板：这份日志本来就是全部压缩记录的 Markdown 汇总。
     /// </summary>
     [RelayCommand]

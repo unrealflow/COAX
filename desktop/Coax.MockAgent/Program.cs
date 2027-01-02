@@ -1354,7 +1354,7 @@ internal static class Program
 
         await McpToolAsync("call_mcp_master_list", "chatacp-master", "worker_list", new JsonObject(),
             """
-            {"ok":true,"workspace":"COAX","count":2,"workers":[{"name":"master","role":"master","directory":".","sessionLocalId":"session-1","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d897a","title":"调整亮色主题对比度与可读性","state":"running","busy":true,"queueDepth":0,"lastSummary":"","lastError":""},{"name":"dev0","role":"worker","directory":".wci/worktrees/dev0","sessionLocalId":"session-2","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d898b","title":"亮色主题参考调研","state":"listening","busy":false,"queueDepth":0,"lastSummary":"调研完成","lastError":""}]}
+            {"ok":true,"workspace":"COAX","count":2,"workers":[{"name":"master","role":"master","directory":".","sessionLocalId":"session-1","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d897a","title":"调整亮色主题对比度与可读性","state":"running","busy":true,"queueDepth":0,"lastSummary":"","lastError":""},{"name":"dev0","role":"worker","directory":".vscode/.wci/worktrees/dev0","sessionLocalId":"session-2","sessionId":"01a2d40d-2d2e-73e2-a148-afdd6f2d898b","title":"亮色主题参考调研","state":"listening","busy":false,"queueDepth":0,"lastSummary":"调研完成","lastError":""}]}
             """, failed: false, unit, ct).ConfigureAwait(false);
 
         await McpToolAsync("call_mcp_master_send", "chatacp-master", "worker_send",
@@ -1402,7 +1402,7 @@ internal static class Program
         await McpToolAsync("call_mcp_context", "chatacp-context", "host_context",
             new JsonObject { ["action"] = "snapshot" },
             """
-            {"ok":true,"kind":"coax-desktop","cwd":"D:\\SDK\\COAX","workspace":{"root":"D:\\SDK\\COAX"},"problems":[],"problemsNote":"不挂 LSP：Problems 段恒为空集","memory":{"dir":".wci/memory","store":".wci/memory/store.json","storeRetired":true,"note":"store.json 已退役；记忆目录检索请用工具 memory_search"}}
+            {"ok":true,"kind":"coax-desktop","cwd":"D:\\SDK\\COAX","workspace":{"root":"D:\\SDK\\COAX"},"problems":[],"problemsNote":"不挂 LSP：Problems 段恒为空集","memory":{"dir":".vscode/.wci/memory","store":".vscode/.wci/memory/store.json","storeRetired":true,"note":"store.json 已退役；记忆目录检索请用工具 memory_search"}}
             """, failed: false, unit, ct).ConfigureAwait(false);
 
         await McpToolAsync("call_mcp_tools_search", "chatacp-tools", "search",
@@ -1431,7 +1431,7 @@ internal static class Program
                 ["prompt"] = "检查亮色对比度",
             },
             """
-            {"ok":true,"workerId":"dev0","duty":"developer","delivered":true,"queued":true,"hint":"回合在后台进行；用 action=wait 或读 .wci/host/worker-notifications.jsonl 拿结果"}
+            {"ok":true,"workerId":"dev0","duty":"developer","delivered":true,"queued":true,"hint":"回合在后台进行；用 action=wait 或读 .vscode/.wci/host/worker-notifications.jsonl 拿结果"}
             """, failed: false, unit, ct).ConfigureAwait(false);
 
         // 普通工具对照：一条 read（成批）与一条带 diff 的 write（不参与 MCP 展示改造）。

@@ -94,7 +94,7 @@ public static class SessionDiscovery
         var cwds = ExpandCwds(cwd);
         if (!string.IsNullOrEmpty(cwd))
         {
-            // cwd 的编码候选按 home 根探测；主从工作区同时纳入 .wci/worktrees 槽位目录。
+            // cwd 的编码候选按 home 根探测；主从工作区同时纳入 .vscode/.wci/worktrees 槽位目录。
             // 所有根都没有候选目录时才退回整根扫描（非常规编码的旧档案）。
             foreach (var home in HomeCandidates())
                 foreach (var candidate in cwds)
@@ -177,7 +177,7 @@ public static class SessionDiscovery
         return sessions;
     }
 
-    /// <summary>主从工作区：发现 / 打开会话时把 .wci/worktrees 槽位目录一并纳入；其它情况原样返回。</summary>
+    /// <summary>主从工作区：发现 / 打开会话时把 .vscode/.wci/worktrees 槽位目录一并纳入；其它情况原样返回。</summary>
     public static IReadOnlyList<string?> ExpandCwds(string? cwd)
     {
         if (string.IsNullOrEmpty(cwd)) return [cwd];
