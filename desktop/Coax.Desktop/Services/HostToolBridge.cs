@@ -64,6 +64,7 @@ public sealed class HostToolBridge : IAsyncDisposable
     private Task? _loop;
     private bool _exitHooked;
     private int _port;
+    private volatile int _forwardHostPort;
 
     public HostToolBridge(Func<GrokSession?> session, string cwd, Action<string>? log = null,
         AgentTerminals? terminals = null,
@@ -146,6 +147,12 @@ public sealed class HostToolBridge : IAsyncDisposable
 
     /// <summary>本机 HTTP 监听端口；SSH 模式据此开反向端口转发给远端 TODO 会话。</summary>
     public int Port => _port;
+
+    /// <summary>
+    /// 反向转发在远端分配的端口（SSH 模式）：远端会话经 ssh -R 访问本机桥时，HTTP Host / Origin
+    /// 仍是这个远端端口，回环校验需要同时接受它。0 表示当前没有反向转发。
+    /// </summary>
+    public void SetForwardHostPort(int port) => _forwardHostPort = port > 0 ? port : 0;
 
     public string Token { get; private set; } = "";
 
@@ -259,10 +266,12 @@ public sealed class HostToolBridge : IAsyncDisposable
     private async Task HandleAsync(HttpListenerContext ctx, CancellationToken ct)
     {
         // 回环 HTTP 前端统一校验 Host / Origin（B1-1 / S-07）；Origin 缺失放行。
-        // SSH 反向转发模式允许远端分配端口的回环 Host / Origin。
-        if (!LocalEndpointPolicy.HeadersAllowed(
-                ctx.Request.Headers["Host"], ctx.Request.Headers["Origin"], _port,
-                Coax.Acp.Remote.SshRemote.IsActive))
+        // SSH 反向转发过来的远端会话 Host 用的是远端分配端口，同时放行该端口。
+        var host = ctx.Request.Headers["Host"];
+        var origin = ctx.Request.Headers["Origin"];
+        var forwardPort = _forwardHostPort;
+        if (!LocalEndpointPolicy.HeadersAllowed(host, origin, _port) &&
+            !(forwardPort > 0 && LocalEndpointPolicy.HeadersAllowed(host, origin, forwardPort)))
         {
             await ReplyAsync(ctx, 403, new JsonObject { ["error"] = "forbidden" }).ConfigureAwait(false);
             return;

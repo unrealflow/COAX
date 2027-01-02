@@ -165,7 +165,7 @@ public static class AcpHostTransport
     /// 不在桌面进程里。宿主通过命名管道把请求转给桌面进程，管道名由调用方持有。
     /// </summary>
     public static Process? StartMcpRelay(int port, string pipeName, string token, Action<string>? log = null,
-        bool allowForwardedLoopbackPort = false)
+        int forwardHostPort = 0)
     {
         var path = ResolveHostPath();
         if (path is null)
@@ -175,7 +175,7 @@ public static class AcpHostTransport
         }
         try
         {
-            var info = BuildMcpRelayStartInfo(port, pipeName, token, path, allowForwardedLoopbackPort);
+            var info = BuildMcpRelayStartInfo(port, pipeName, token, path, forwardHostPort);
             var process = Process.Start(info);
             if (process is null) log?.Invoke("ACP 宿主启动失败：MCP 监听不可用");
             return process;
@@ -192,7 +192,7 @@ public static class AcpHostTransport
     /// 下发，不再出现在命令行参数与进程列表里（同用户进程仍可读取进程环境块，属系统同用户边界）。
     /// </summary>
     public static ProcessStartInfo BuildMcpRelayStartInfo(int port, string pipeName, string token, string hostPath,
-        bool allowForwardedLoopbackPort = false)
+        int forwardHostPort = 0)
     {
         var info = new ProcessStartInfo(hostPath)
         {
@@ -204,8 +204,12 @@ public static class AcpHostTransport
         info.ArgumentList.Add(port.ToString());
         info.ArgumentList.Add("--mcp-pipe");
         info.ArgumentList.Add(pipeName);
+        if (forwardHostPort > 0)
+        {
+            info.ArgumentList.Add("--mcp-forward-port");
+            info.ArgumentList.Add(forwardHostPort.ToString());
+        }
         info.Environment["COAX_MCP_TOKEN"] = token;
-        if (allowForwardedLoopbackPort) info.Environment["COAX_MCP_ALLOW_FORWARDED"] = "1";
         info.ArgumentList.Add("--parent-pid");
         info.ArgumentList.Add(Environment.ProcessId.ToString());
         return info;

@@ -469,6 +469,7 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
     public SshReverseForward? OpenReverseForward(int localPort, Action<string>? log = null)
     {
         if (!IsConnected || localPort <= 0) return null;
+        Process? process = null;
         try
         {
             var args = BuildSshArgs(tty: false,
@@ -482,7 +483,7 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            var process = Process.Start(psi);
+            process = Process.Start(psi);
             if (process is null) return null;
             _ = process.StandardOutput.ReadToEndAsync();
             var remotePort = 0;
@@ -539,6 +540,8 @@ Write-Output ('COAXSTATE|' + $oldPid + '|' + $port + '|' + $token + '|' + $exe)
         }
         catch (Exception ex)
         {
+            try { if (process is { HasExited: false }) process.Kill(entireProcessTree: true); } catch (Exception) { /* 退出竞态 */ }
+            try { process?.Dispose(); } catch (Exception) { /* 释放竞态 */ }
             log?.Invoke("[ssh] reverse forward failed: " + ex.Message);
             return null;
         }

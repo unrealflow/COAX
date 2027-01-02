@@ -31,6 +31,7 @@ public static class Program
         var pipeName = "";
         var mcpPort = 0;
         var mcpPipe = "";
+        var mcpForwardPort = 0;
         // B1-1 / S-07：token 优先经环境变量下发（不再出现在命令行参数里）；--mcp-token 仅留作手工兼容。
         var mcpToken = Environment.GetEnvironmentVariable("COAX_MCP_TOKEN") ?? "";
         for (var i = 0; i < args.Length; i++)
@@ -41,6 +42,9 @@ public static class Program
                 case "--parent-pid": if (i + 1 < args.Length && int.TryParse(args[++i], out var pid)) _parentPid = pid; break;
                 case "--mcp-port": if (i + 1 < args.Length && int.TryParse(args[++i], out var port)) mcpPort = port; break;
                 case "--mcp-pipe": if (i + 1 < args.Length) mcpPipe = args[++i]; break;
+                case "--mcp-forward-port":
+                    if (i + 1 < args.Length && int.TryParse(args[++i], out var forwardPort)) mcpForwardPort = forwardPort;
+                    break;
                 case "--mcp-token": if (i + 1 < args.Length) mcpToken = args[++i]; break;
             }
         }
@@ -59,8 +63,7 @@ public static class Program
         if (serveMcp)
         {
             _mcpActive = true;
-            var allowForwarded = Environment.GetEnvironmentVariable("COAX_MCP_ALLOW_FORWARDED") == "1";
-            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, cts.Token, allowForwarded));
+            _ = Task.Run(() => McpRelay.RunAsync(mcpPort, mcpPipe, mcpToken, cts.Token, mcpForwardPort));
         }
         if (pipeName.Length == 0)
         {

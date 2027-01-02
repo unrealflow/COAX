@@ -36,6 +36,7 @@ public sealed class McpBridge : IAsyncDisposable
     private Process? _relay;
     private readonly object _relayGate = new();
     private int _port;
+    private volatile int _forwardHostPort;
     private string _pipeName = "";
     private bool _running;
     private Task? _loop;
@@ -65,6 +66,23 @@ public sealed class McpBridge : IAsyncDisposable
 
     /// <summary>本机 HTTP 监听端口；SSH 模式据此开反向端口转发给远端会话。</summary>
     public int Port => _port;
+
+    /// <summary>
+    /// 反向转发在远端分配的端口（SSH 模式）：远端会话访问本机 MCP 中继时 HTTP Host / Origin
+    /// 用的是远端分配端口，宿主侧回环校验需同时接受它。端口变化时重启中继进程以更新放行端口。
+    /// </summary>
+    public void SetForwardHostPort(int port)
+    {
+        var next = port > 0 ? port : 0;
+        bool restart;
+        lock (_relayGate)
+        {
+            if (_forwardHostPort == next) return;
+            _forwardHostPort = next;
+            restart = next > 0 && _running;
+        }
+        if (restart) RestartRelay();
+    }
 
     /// <summary>dsh-cua HTTP 中转端点（宿主进程直接处理，按需拉起 dsh-cua 子进程）。</summary>
     public const string CuaPath = "/mcp/cua";
@@ -125,7 +143,7 @@ public sealed class McpBridge : IAsyncDisposable
             try { _relay?.WaitForExit(1500); } catch (Exception) { /* 已退出 */ }
             try { _relay?.Dispose(); } catch (Exception) { /* 已释放 */ }
             _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
-                line => _log?.Invoke(line), Coax.Acp.Remote.SshRemote.IsActive);
+                line => _log?.Invoke(line), _forwardHostPort);
         }
         WriteManifest();
         _log?.Invoke(_relay is null
@@ -152,7 +170,7 @@ public sealed class McpBridge : IAsyncDisposable
         lock (_relayGate)
         {
             _relay = AcpHostTransport.StartMcpRelay(_port, _pipeName, _token,
-                line => _log?.Invoke(line), Coax.Acp.Remote.SshRemote.IsActive);
+                line => _log?.Invoke(line), _forwardHostPort);
         }
         _running = true;
         _loop = Task.Run(() => PipeLoopAsync(_cts.Token));

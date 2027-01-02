@@ -29,60 +29,30 @@ public static class LocalEndpointPolicy
     }
 
     /// <summary>Host 头只接受当前监听端口的 127.0.0.1 / localhost（防 DNS rebinding）。</summary>
-    /// <param name="allowForwardedLoopbackPort">
-    /// SSH 反向转发（ssh -R）模式：远端请求的 Host 端口是远端分配端口，与本机监听端口不同，
-    /// 此时只要求主机名为回环地址与合法端口；本机模式保持严格匹配当前监听端口。
-    /// </param>
-    public static bool HostAllowed(string? hostHeader, int port, bool allowForwardedLoopbackPort = false)
+    public static bool HostAllowed(string? hostHeader, int port)
     {
         if (port <= 0 || string.IsNullOrWhiteSpace(hostHeader)) return false;
         var host = hostHeader.Trim();
-        if (!allowForwardedLoopbackPort)
-        {
-            return string.Equals(host, "127.0.0.1:" + port, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(host, "localhost:" + port, StringComparison.OrdinalIgnoreCase);
-        }
-        const string v4 = "127.0.0.1:";
-        const string name = "localhost:";
-        if (host.StartsWith(v4, StringComparison.OrdinalIgnoreCase)) return IsValidPort(host[v4.Length..]);
-        if (host.StartsWith(name, StringComparison.OrdinalIgnoreCase)) return IsValidPort(host[name.Length..]);
-        return false;
+        return string.Equals(host, "127.0.0.1:" + port, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(host, "localhost:" + port, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// Origin 头：缺失放行（本地 agent / MCP 客户端通常不带）；存在时只接受当前监听端口的
-    /// http://127.0.0.1 / http://localhost（SSH 反向转发模式放开端口，见 <see cref="HostAllowed"/>）。
+    /// http://127.0.0.1 / http://localhost。
     /// </summary>
-    public static bool OriginAllowed(string? originHeader, int port, bool allowForwardedLoopbackPort = false)
+    public static bool OriginAllowed(string? originHeader, int port)
     {
         if (string.IsNullOrWhiteSpace(originHeader)) return true;
         if (port <= 0) return false;
         var origin = originHeader.Trim();
-        if (!allowForwardedLoopbackPort)
-        {
-            return string.Equals(origin, "http://127.0.0.1:" + port, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(origin, "http://localhost:" + port, StringComparison.OrdinalIgnoreCase);
-        }
-        const string v4 = "http://127.0.0.1:";
-        const string name = "http://localhost:";
-        if (origin.StartsWith(v4, StringComparison.OrdinalIgnoreCase)) return IsValidPort(origin[v4.Length..]);
-        if (origin.StartsWith(name, StringComparison.OrdinalIgnoreCase)) return IsValidPort(origin[name.Length..]);
-        return false;
-    }
-
-    private static bool IsValidPort(string token)
-    {
-        if (string.IsNullOrEmpty(token) || token.Length > 5) return false;
-        foreach (var ch in token)
-            if (ch < '0' || ch > '9') return false;
-        return int.TryParse(token, out var port) && port > 0 && port <= 65535;
+        return string.Equals(origin, "http://127.0.0.1:" + port, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(origin, "http://localhost:" + port, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Host 与 Origin 同时通过。</summary>
-    public static bool HeadersAllowed(string? hostHeader, string? originHeader, int port,
-        bool allowForwardedLoopbackPort = false) =>
-        HostAllowed(hostHeader, port, allowForwardedLoopbackPort) &&
-        OriginAllowed(originHeader, port, allowForwardedLoopbackPort);
+    public static bool HeadersAllowed(string? hostHeader, string? originHeader, int port) =>
+        HostAllowed(hostHeader, port) && OriginAllowed(originHeader, port);
 
     /// <summary>
     /// /health 与 / 的最小应答体：只保留 <c>ok:true</c>。

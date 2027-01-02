@@ -377,11 +377,13 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             {
                 _remoteBridgeForward = opened;
                 _remoteBridgeLocalPort = localPort;
+                Bridge.SetForwardHostPort(opened?.RemotePort ?? 0);
             }
             else
             {
                 _remoteMcpForward = opened;
                 _remoteMcpLocalPort = localPort;
+                Mcp.SetForwardHostPort(opened?.RemotePort ?? 0);
             }
             return opened?.Url;
         }
@@ -397,6 +399,8 @@ public sealed class WorkspaceRuntime : IAsyncDisposable
             _remoteMcpForward?.Dispose();
             _remoteMcpForward = null;
             _remoteMcpLocalPort = 0;
+            Bridge.SetForwardHostPort(0);
+            Mcp.SetForwardHostPort(0);
         }
     }
 
