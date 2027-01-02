@@ -814,7 +814,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxAccent88}" />
   </Style>
   <Style Selector="Button.miniBtn.create:disabled">
-    <Setter Property="Opacity" Value="0.5" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxCreateDisabledOpacity}" />
   </Style>
   <Style Selector="TextBlock.fieldLabel">
     <Setter Property="FontSize" Value="12" />
@@ -1709,7 +1709,7 @@
   <Style Selector="TextBlock.configLabel">
     <Setter Property="FontSize" Value="{DynamicResource CoaxFsBadge}" />
     <Setter Property="LetterSpacing" Value="0.5" />
-    <Setter Property="Opacity" Value="0.5" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxConfigLabelOpacity}" />
     <Setter Property="Margin" Value="0,0,0,2" />
   </Style>
   <Style Selector="TextBox.configInput">
@@ -1737,10 +1737,10 @@
   </Style>
   <!-- 载入 / 免重放续接在本工作区没有 agent 时不可点（MainWindowViewModel.CanLoadSession）。 -->
   <Style Selector="Button.rowBtn.historyRow:disabled">
-    <Setter Property="Opacity" Value="0.45" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxHistoryDisabledOpacity}" />
   </Style>
   <Style Selector="Button.iconBtn:disabled">
-    <Setter Property="Opacity" Value="0.35" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxIconDisabledOpacity}" />
   </Style>
   <Style Selector="Ellipse.historyDot">
     <Setter Property="Width" Value="7" />

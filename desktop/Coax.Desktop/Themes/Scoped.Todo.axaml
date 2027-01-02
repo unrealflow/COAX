@@ -77,7 +77,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxOkBg20}" />
   </Style>
   <Style Selector="TextBlock.goalRowText.done">
-    <Setter Property="Opacity" Value="0.62" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxDoneTextOpacity}" />
   </Style>
   <Style Selector="Button.msgGoal.done">
     <Setter Property="Opacity" Value="1" />

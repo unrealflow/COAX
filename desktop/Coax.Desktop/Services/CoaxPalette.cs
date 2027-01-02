@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace Coax.Desktop.Services;
 
@@ -88,42 +89,42 @@ public sealed record CoaxPalette(
 
     /// <summary>
     /// 内置 Light：纯内存构造的默认浅色主题（对标 ZCode 的 pierre-light 基线）。
-    /// 底 / 面板 / 强调 / 正文 / 次级正文 / 分隔线 / 语义色与代码高亮都按浅色底校准，
-    /// 正文与次级文案对白底均高于 4.5:1。
+    /// 页面底、面板、次要面板按参考调研取冷灰阶梯（不过亮），字段/卡片/选中态各自成形；
+    /// 主文本、次级文本、占位与语义色对页面/面板/字段底均校准到 4.5:1 以上。
     /// </summary>
     public static CoaxPalette BuiltinLight { get; } = new(
         LightId,
         "Coax Light",
         "内置 Light 主题",
         false,
-        Color.Parse("#ffffff"),
-        Color.Parse("#f3f3f3"),
-        Color.Parse("#ececec"),
-        Color.Parse("#005fb8"),
-        Color.Parse("#106ebe"),
-        Color.Parse("#005fb8"),
-        Color.Parse("#dbeafe"),
-        Color.Parse("#1f2328"),
-        Color.Parse("#5d6673"),
+        Color.Parse("#f6f7f9"),
+        Color.Parse("#eef0f4"),
+        Color.Parse("#e7eaef"),
+        Color.Parse("#08529f"),
+        Color.Parse("#07498f"),
+        Color.Parse("#08529f"),
+        Color.Parse("#dbe8f8"),
+        Color.Parse("#1b1f24"),
+        Color.Parse("#58616d"),
         Color.Parse("#d0d7de"),
         null,
-        SelectionInactive: Color.Parse("#eaeef2"),
-        TextSelection: Color.Parse("#b3d7ff"),
-        OkColor: Color.Parse("#1a7f37"),
-        WarnColor: Color.Parse("#9a6700"),
-        ErrColor: Color.Parse("#cf222e"),
-        RunningColor: Color.Parse("#0969da"),
-        PurpleColor: Color.Parse("#8250df"),
+        SelectionInactive: Color.Parse("#e9edf2"),
+        TextSelection: Color.Parse("#b8d9fa"),
+        OkColor: Color.Parse("#11602a"),
+        WarnColor: Color.Parse("#754b00"),
+        ErrColor: Color.Parse("#83121a"),
+        RunningColor: Color.Parse("#0758b9"),
+        PurpleColor: Color.Parse("#6f41c4"),
         TokKeyword: Color.Parse("#0000ff"),
         TokString: Color.Parse("#a31515"),
-        TokComment: Color.Parse("#008000"),
-        TokNumber: Color.Parse("#098658"),
+        TokComment: Color.Parse("#007a33"),
+        TokNumber: Color.Parse("#086f4a"),
         TokSymbol: Color.Parse("#795e26"),
-        TokType: Color.Parse("#267f99"),
+        TokType: Color.Parse("#1b6f86"),
         InlineCodeColor: Color.Parse("#a31515"),
         FileRefColor: Color.Parse("#0451a5"),
-        BellColor: Color.Parse("#9a6700"),
-        SelectChevronColor: Color.Parse("#6e7781"));
+        BellColor: Color.Parse("#754b00"),
+        SelectChevronColor: Color.Parse("#58616d"));
 
     /// <summary>无主题包时的默认外观（内置 Dark）。</summary>
     public static CoaxPalette Fallback => BuiltinDark;
@@ -228,6 +229,7 @@ public sealed record CoaxPalette(
     private static readonly Color DarkFileRef = Color.Parse("#6db0f1");
     private static readonly Color DarkBell = Color.Parse("#e5c07b");
     private static readonly Color DarkSelectChevron = Color.FromRgb(0x81, 0x85, 0x8C);
+    private static readonly Color LightCompact = Color.Parse("#965400");
 
     public Color TokKeywordValue => TokKeyword ?? DarkTokKeyword;
     public Color TokStringValue => TokString ?? DarkTokString;
@@ -285,17 +287,23 @@ public sealed record CoaxPalette(
             changed.Add((key, value));
         }
 
-        if (changed.Count == 0) return;
+        if (changed.Count > 0)
+        {
+            // SetItems 合并写入整批键，只触发 1 次 ResourcesChanged，避免逐键全树重解析。
+            if (app.Resources is ResourceDictionary dict)
+            {
+                dict.SetItems(changed.Select(item => new KeyValuePair<object, object?>(item.Key, item.Value)));
+            }
+            else
+            {
+                foreach (var (key, value) in changed) res[key] = value;
+            }
+        }
 
-        // SetItems 合并写入整批键，只触发 1 次 ResourcesChanged，避免逐键全树重解析。
-        if (app.Resources is ResourceDictionary dict)
-        {
-            dict.SetItems(changed.Select(item => new KeyValuePair<object, object?>(item.Key, item.Value)));
-        }
-        else
-        {
-            foreach (var (key, value) in changed) res[key] = value;
-        }
+        // Semi 的控件别名由 StaticResource 冻结在加载时的主题字典上；切到 Light 变体后
+        // Semi 控件的基础资源（阴影、字号外尺寸等）也跟随亮色，不能只靠覆盖 SemiColor*。
+        var variant = Dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        if (!Equals(app.RequestedThemeVariant, variant)) app.RequestedThemeVariant = variant;
     }
 
     private static bool PaletteValueEquals(object? current, object? value)
@@ -350,6 +358,7 @@ public sealed record CoaxPalette(
 
         void B(string key, Color c) => res[key] = new SolidColorBrush(c);
         void S(string key, string s) => res[key] = s;
+        void D(string key, double d) => res[key] = d;
 
         B("CoaxBg", bg);
         B("CoaxPanel", Panel);
@@ -387,7 +396,7 @@ public sealed record CoaxPalette(
         B("CoaxMwText", Mix(mwAccent, Text, Dark ? 0.35 : 0.25));
 
         // 上下文压缩卡（ChatACP `.compaction-*`：橙色强调边 + 顶部 7% 渐变）。
-        var compact = Compact;
+        var compact = Dark ? Compact : LightCompact;
         B("CoaxCompact", compact);
         B("CoaxCompactEdge", Alpha(compact, 0.80));
         B("CoaxCompactLine", Alpha(compact, 0.30));
@@ -406,7 +415,8 @@ public sealed record CoaxPalette(
         // nx 自带的 `.next-app .msg.user{background:…--nx-ok 24%…}` 因此不会生效；
         // 参考图实测卡内 rgb(48,51,62) 落在 accent 28%（49,52,63）上，ok 24% 会给 (49,78,60)。
         // 边框仍走 nx 的 `.msg.user{border:1px solid color-mix(--nx-ok 40%,transparent)}`（参考图边缘发绿）。
-        B("CoaxUserBg", Over(Accent, 0.28, bg));
+        // 亮色下用户气泡取更浅的 accent 叠层：28% 时气泡内 muted 文案与紫标签低于 4.5:1。
+        B("CoaxUserBg", Dark ? Over(Accent, 0.28, bg) : Over(Accent, 0.16, bg));
         B("CoaxUserBorder", Over(OkValue, 0.40, bg));
         B("CoaxUserLabel", Text);
         // color-mix 会把源色自身的 alpha 一并乘进比例，宿主选中底常带 alpha（#67769660→减半后 0.19），
@@ -414,7 +424,7 @@ public sealed record CoaxPalette(
         B("CoaxAgentBg", Over(SelectionInactiveColor, SelectionInactiveColor.A / 255.0 * 0.42,
                               Color.FromArgb(255, bg.R, bg.G, bg.B)));
         B("CoaxAgentBorder", Over(Line, 0.70, bg));
-        B("CoaxLabel", Over(Text, 0.55, bg));
+        B("CoaxLabel", Dark ? Over(Text, 0.55, bg) : Over(Text, 0.70, bg));
         B("CoaxLink", Mix(Secondary, Text, 0.15));
         // `.msg{box-shadow:0 1px 0 color-mix(in srgb,var(--nx-fg) 4%,transparent)}`：
         // 卡片下沿一条 1px 高光，随主题前景色走，因此存成带 alpha 的 BoxShadows 资源。
@@ -433,6 +443,8 @@ public sealed record CoaxPalette(
         B("CoaxToolDetailBg", Over(Text, 0.04, bg));
         B("CoaxCardBg", Over(Mix(bg, Accent, 0.08), 1.0, bg));
         B("CoaxCardBorder", Over(Text, 0.14, bg));
+        // 亮色过滤框/编辑器页签引用了 CoaxCardLine，但此前从未定义（动态资源静默失配）。
+        if (!Dark) B("CoaxCardLine", Line);
         B("CoaxChipBg", Over(Text, 0.18, bg));
         B("CoaxChipBorder", Over(Line, 0.90, bg));
         B("CoaxChangeBg", Over(Text, 0.04, bg));
@@ -488,8 +500,8 @@ public sealed record CoaxPalette(
         B("CoaxFg09", Over(Text, 0.09, bg));
         B("CoaxFg05", Over(Text, 0.05, bg));
         B("CoaxFg035", Over(Text, 0.035, bg));
-        B("CoaxMuted65", Over(Muted, 0.65, bg));
-        B("CoaxMuted70", Over(Muted, 0.70, bg));
+        B("CoaxMuted65", Dark ? Over(Muted, 0.65, bg) : Muted);
+        B("CoaxMuted70", Dark ? Over(Muted, 0.70, bg) : Mix(Muted, Text, 0.15));
         // 正文级说明文字（空态描述、设置项说明、品牌副标题这类 10-12px 次级文案）需要比
         // 装饰性 muted 更亮一档；65/45 只用于描边、圆珠与图标。
         B("CoaxMutedBody", Mix(Muted, Text, 0.22));
@@ -521,12 +533,14 @@ public sealed record CoaxPalette(
         // 进行中 running 62%/16%、完成 ok 65%/20%（均按 nx 的 mix 配方）。
         B("CoaxFg28", Over(Text, 0.28, bg));
         B("CoaxPurple85", Over(PurpleValue, 0.85, bg));
-        B("CoaxPurple80", Over(PurpleValue, 0.80, bg));
+        B("CoaxPurple80", Dark ? Over(PurpleValue, 0.80, bg) : Mix(PurpleValue, Text, 0.15));
         B("CoaxRunning62", Over(RunningValue, 0.62, bg));
         B("CoaxRunning16", Over(RunningValue, 0.16, bg));
-        B("CoaxOk65", Over(OkValue, 0.65, bg));
+        B("CoaxOk65", Dark ? Over(OkValue, 0.65, bg) : Mix(OkValue, Text, 0.15));
         B("CoaxOkBg20", Over(OkValue, 0.20, bg));
         // nx accent 实心主按钮的 hover：`color-mix(in srgb, accent 88%, bg)`。
+        // 亮色 Git HEAD ref 底取 14% accent：22% 时 chip 内的 muted 文本只有 ~4.1:1。
+        B("CoaxRefHeadBg", Dark ? Over(Accent, 0.22, bg) : Over(Accent, 0.14, bg));
         B("CoaxAccent88", Mix(bg, Accent, 0.88));
         // 珠描边：nx 里各 kind 用 42%~45% 的同色描边。
         B("CoaxRunningBorder", Over(RunningValue, 0.45, bg));
@@ -667,7 +681,8 @@ public sealed record CoaxPalette(
         // nx 的 select-chevron 是内联 SVG，描边写死 #81858C（不取主题变量），这里照抄同一字面值。
         B("CoaxSelectChevron", SelectChevronValue);
         // `.send-btn:hover:not(:disabled){background:color-mix(in srgb,accent 84%,#fff)}`。
-        B("CoaxSendHover", Mix(Accent, Colors.White, 0.16));
+        // 亮色下向白色混会降低白字对比度，改为向正文色压深一档。
+        B("CoaxSendHover", Dark ? Mix(Accent, Colors.White, 0.16) : Mix(Accent, Text, 0.12));
         // `.send-btn.cancel:hover:not(:disabled){background:color-mix(in srgb,err 34%,transparent)}`。
         B("CoaxErrBg34", Over(ErrValue, 0.34, bg));
         // nx `select:focus{box-shadow:0 0 0 1px color-mix(in srgb,accent 45%,transparent)}`：
@@ -722,12 +737,25 @@ public sealed record CoaxPalette(
         B("CoaxScrimAA", Color.Parse("#AA000000"));
 
         // 文件类型图标色收拢到一处：Scoped.Sidebar 与 Scoped.Details 共用同一组资源。
-        B("CoaxFtCode", Color.Parse("#FFD19A5B"));
-        B("CoaxFtCfg", Color.Parse("#FF8FBC8F"));
-        B("CoaxFtScript", Color.Parse("#FF9F80C9"));
-        B("CoaxFtDoc", Color.Parse("#FF7DA8DF"));
-        B("CoaxFtImg", Color.Parse("#FF87B98A"));
-        B("CoaxFtProj", Color.Parse("#FFC586C0"));
+        // 亮色改用压深后的同色系（原深色柔和色在浅底上仅 2.0–3.1:1）。
+        if (Dark)
+        {
+            B("CoaxFtCode", Color.Parse("#FFD19A5B"));
+            B("CoaxFtCfg", Color.Parse("#FF8FBC8F"));
+            B("CoaxFtScript", Color.Parse("#FF9F80C9"));
+            B("CoaxFtDoc", Color.Parse("#FF7DA8DF"));
+            B("CoaxFtImg", Color.Parse("#FF87B98A"));
+            B("CoaxFtProj", Color.Parse("#FFC586C0"));
+        }
+        else
+        {
+            B("CoaxFtCode", Color.Parse("#FF8A4B0F"));
+            B("CoaxFtCfg", Color.Parse("#FF2E6B34"));
+            B("CoaxFtScript", Color.Parse("#FF6B3FA0"));
+            B("CoaxFtDoc", Color.Parse("#FF205F9E"));
+            B("CoaxFtImg", Color.Parse("#FF2F7036"));
+            B("CoaxFtProj", Color.Parse("#FF8F3F86"));
+        }
 
         B("CoaxCapCloseHover", Color.Parse("#E81123"));
         B("CoaxAvatarFg", Color.Parse("#FFFFFFFF"));
@@ -736,7 +764,6 @@ public sealed record CoaxPalette(
         // 键名与类型对齐 Semi 的 Tokens/Palette/Dark.axaml：SemiColor* 全是 SolidColorBrush，
         // 控件模板的 Background / BorderBrush / Foreground 直接消费，写成 Color 会类型不匹配。
         // CoaxPalette.Apply 晚于 SemiTheme 的资源字典执行，Application.Resources 的同名覆盖生效。
-        void D(string key, double d) => res[key] = d;
 
         // 表面：Background0 是窗口底，Background1/2 是面板与浮层；Fill 是叠在控件上的交互层。
         // 一律用 alpha 画刷在本层合成，不按页面底色预混（AGENT §2）。
@@ -748,13 +775,13 @@ public sealed record CoaxPalette(
         B("SemiColorFill0", Alpha(Text, 0.12));
         B("SemiColorFill1", Alpha(Text, 0.16));
         B("SemiColorFill2", Alpha(Text, 0.20));
-        B("SemiColorBorder", Alpha(Text, 0.10));
+        B("SemiColorBorder", Dark ? Alpha(Text, 0.10) : Line);
         B("SemiColorText0", Text);
         B("SemiColorText1", Alpha(Text, 0.80));
-        B("SemiColorText2", Alpha(Text, 0.60));
-        B("SemiColorText3", Alpha(Text, 0.35));
-        B("SemiColorDisabledText", Alpha(Text, 0.42));
-        B("SemiColorDisabledFill", Alpha(Text, 0.04));
+        B("SemiColorText2", Dark ? Alpha(Text, 0.60) : Muted);
+        B("SemiColorText3", Dark ? Alpha(Text, 0.35) : Mix(Line, Muted, 0.70));
+        B("SemiColorDisabledText", Dark ? Alpha(Text, 0.42) : Muted);
+        B("SemiColorDisabledFill", Dark ? Alpha(Text, 0.04) : Over(PanelAlt, 0.55, bg));
         B("SemiColorDisabledBackground", PanelAlt);
         B("SemiColorDisabledBorder", Line);
         B("SemiColorWhite", Colors.White);
@@ -762,11 +789,12 @@ public sealed record CoaxPalette(
 
         // 语义色族：Semi 的 Primary / Secondary / Information 在 COAX 里收敛到同一个 accent；
         // 每个族带 Pointerover / Active / Disabled 与 20/30/40% 的 Light 档位。
+        // 亮色的 hover/active 需要压深而不是向白色混，否则白字对比度会掉到 4.5 以下。
         void Semantic(string baseName, Color c)
         {
             B(baseName, c);
-            B(baseName + "Pointerover", Mix(c, Colors.White, 0.16));
-            B(baseName + "Active", Mix(c, Colors.White, 0.28));
+            B(baseName + "Pointerover", Mix(c, Dark ? Colors.White : Text, Dark ? 0.16 : 0.12));
+            B(baseName + "Active", Mix(c, Dark ? Colors.White : Text, Dark ? 0.28 : 0.22));
             B(baseName + "Disabled", Over(c, 0.35, bg));
             B(baseName + "Light", Alpha(c, 0.20));
             B(baseName + "LightPointerover", Alpha(c, 0.30));
@@ -790,8 +818,320 @@ public sealed record CoaxPalette(
         B("AdornerLayerSolidBorderBrush", Text);
 
         // 禁用透明度与兼容键：模板读不到会落到 Semi 默认值。
-        D("ThemeDisabledOpacity", 0.42);
+        D("ThemeDisabledOpacity", Dark ? 0.42 : 0.78);
+        D("CoaxCrumbDisabledOpacity", Dark ? 1.0 : 0.78);
         B("ThemeForegroundBrush", Text);
+        D("CoaxPlaceholderOpacity", Dark ? 0.70 : 1.0);
+        D("CoaxSearchPlaceholderOpacity", Dark ? 0.75 : 1.0);
+        D("CoaxCancelledTextOpacity", Dark ? 0.55 : 1.0);
+        D("CoaxDoneTextOpacity", Dark ? 0.62 : 1.0);
+        D("CoaxCollapsedRowOpacity", Dark ? 0.88 : 1.0);
+        D("CoaxPlanSummaryOpacity", Dark ? 0.70 : 1.0);
+        // 亮色下小字/图标按钮的静息与禁用透明度：暗色保留原值，亮色按落点底色核算对比度。
+        D("CoaxConfigLabelOpacity", Dark ? 0.50 : 1.0);
+        D("CoaxSendDisabledOpacity", Dark ? 0.45 : 0.82);
+        D("CoaxCreateDisabledOpacity", Dark ? 0.50 : 0.82);
+        D("CoaxHistoryDisabledOpacity", Dark ? 0.45 : 0.92);
+        D("CoaxIconDisabledOpacity", Dark ? 0.35 : 0.78);
+        D("CoaxMsgActionOpacity", Dark ? 0.55 : 1.0);
+        D("CoaxRowActionOpacity", Dark ? 0.55 : 0.80);
+        D("CoaxTabCloseOpacity", Dark ? 0.75 : 1.0);
+        D("CoaxSectionArrowOpacity", Dark ? 0.70 : 1.0);
+
+        // 亮色 Semi 控件别名：Semi 的控件资源用 StaticResource 指向 SemiColor*，加载时已按
+        // Dark 字典冻结，所以只改 SemiColor* 压不住 #F9F9F9 占位符/下拉项/禁用字。这里直接把
+        // 每个控件消费的别名映射到 COAX 亮色令牌（深色分支保持既有值不动）。
+        if (!Dark)
+        {
+            var fieldBg = Over(PanelAlt, 0.92, bg);
+            var fieldHover = Over(Text, 0.04, fieldBg);
+            var fieldPressed = Over(Text, 0.08, fieldBg);
+            var panelHover = Over(Text, 0.06, Panel);
+            var panelPressed = Over(Text, 0.10, Panel);
+            var accentHover = Mix(Accent, Text, 0.12);
+            var accentActive = Mix(Accent, Text, 0.22);
+            var borderStrong = Mix(Line, Muted, 0.70);
+            var disabledBg = Over(PanelAlt, 0.55, bg);
+            var disabledAccent = Mix(Accent, bg, 0.35);
+            // 禁用文案本身取比 muted 更深一档，叠加 78% 控件透明度后仍 ≥4.5:1。
+            var disabledText = Mix(Muted, Text, 0.45);
+
+            // TextBox：占位符、光标、选区与禁用态
+            B("TextBoxTextCaretBrush", Text);
+            B("TextBoxForeground", Text);
+            B("TextBoxPlaceholderForeground", Muted);
+            B("TextBoxInnerForeground", Muted);
+            B("TextBoxDefaultBackground", fieldBg);
+            B("TextBoxDefaultBorderBrush", Line);
+            B("TextBoxPointeroverBackground", fieldHover);
+            B("TextBoxPointeroverBorderBrush", Accent);
+            B("TextBoxPressedBackground", fieldPressed);
+            B("TextBoxFocusBorderBrush", Accent);
+            B("TextBoxDisabledBackground", disabledBg);
+            B("TextBoxDisabledForeground", disabledText);
+            B("TextBoxDisabledBorderBrush", Line);
+            B("TextBoxBorderedDefaultBackground", Colors.Transparent);
+            B("TextBoxBorderedDefaultBorderBrush", borderStrong);
+            B("TextBoxBorderedPointeroverBackground", Colors.Transparent);
+            B("TextBoxBorderedPointeroverBorderBrush", Accent);
+            B("TextBoxSelectionBackground", Alpha(Accent, 0.30));
+            B("TextBoxSelectionForeground", Text);
+
+            // ComboBox：选择框、占位符、箭头、弹层与下拉项
+            B("ComboBoxSelectorBackground", fieldBg);
+            B("ComboBoxSelectorPlaceHolderForeground", Muted);
+            B("ComboBoxSelectorPointeroverBackground", fieldHover);
+            B("ComboBoxSelectorFocusBackground", fieldHover);
+            B("ComboBoxSelectorPressedBackground", fieldPressed);
+            B("ComboBoxSelectorDisabledBackground", disabledBg);
+            B("ComboBoxSelectorDisabledBorderBrush", Line);
+            B("ComboBoxSelectorBorderBrush", Line);
+            B("ComboBoxSelectorPointeroverBorderBrush", Accent);
+            B("ComboBoxSelectorFocusBorderBrush", Accent);
+            B("ComboBoxSelectorPressedBorderBrush", Accent);
+            B("ComboBoxIconDefaultForeground", Muted);
+            B("ComboBoxIconPointeroverForeground", Text);
+            B("ComboBoxIconFocusForeground", Text);
+            B("ComboBoxIconPressedForeground", Text);
+            B("ComboBoxIconDisabledForeground", disabledText);
+            B("ComboBoxDisabledForeground", disabledText);
+            B("ComboBoxPopupBackground", Panel);
+            B("ComboBoxPopupBorderBrush", Line);
+            B("ComboBoxItemForeground", Text);
+            B("ComboBoxItemBackground", Colors.Transparent);
+            B("ComboBoxItemPointeroverForeground", Text);
+            B("ComboBoxItemPointeroverBackground", panelHover);
+            B("ComboBoxItemFocusForeground", Text);
+            B("ComboBoxItemFocusBackground", panelHover);
+            B("ComboBoxItemPressedForeground", Text);
+            B("ComboBoxItemPressedBackground", panelPressed);
+            B("ComboBoxItemSelectedForeground", Text);
+            B("ComboBoxItemSelectedBackground", Highlight);
+            B("ComboBoxItemSelectedPointeroverBackground", Over(Accent, 0.20, Panel));
+            B("ComboBoxItemDisabledBackground", Colors.Transparent);
+            B("ComboBoxItemSelectedDisabledBackground", disabledBg);
+            B("ComboBoxSelectorBorderedBackground", Colors.Transparent);
+            B("ComboBoxSelectorBorderedBorderBrush", borderStrong);
+            B("ComboBoxSelectorBorderedPointeroverBackground", Colors.Transparent);
+            B("ComboBoxSelectorBorderedPointeroverBorderBrush", Accent);
+            B("ComboBoxSelectorBorderedFocusBackground", Colors.Transparent);
+            B("ComboBoxSelectorBorderedFocusBorderBrush", Accent);
+            B("ComboBoxSelectorBorderedPressedBackground", Colors.Transparent);
+            B("ComboBoxSelectorBorderedPressedBorderBrush", accentActive);
+
+            // CheckBox：文字、方框、勾选与禁用态
+            B("CheckBoxForeground", Text);
+            B("CheckBoxDisabledForeground", disabledText);
+            B("CheckBoxGlyphFill", accentFg);
+            B("CheckBoxDefaultBackground", Colors.Transparent);
+            B("CheckBoxDefaultBorderBrush", borderStrong);
+            B("CheckBoxPointeroverBackground", Over(Accent, 0.08, Panel));
+            B("CheckBoxPointeroverBorderBrush", Accent);
+            B("CheckBoxPressedBackground", Over(Accent, 0.14, Panel));
+            B("CheckBoxPressedBorderBrush", accentActive);
+            B("CheckBoxCheckedDefaultBackground", Accent);
+            B("CheckBoxCheckedDefaultBorderBrush", Accent);
+            B("CheckBoxCheckedPointeroverBackground", accentHover);
+            B("CheckBoxCheckedPointeroverBorderBrush", accentHover);
+            B("CheckBoxCheckedPressedBackground", accentActive);
+            B("CheckBoxCheckedPressedBorderBrush", accentActive);
+            B("CheckBoxDefaultDisabledBackground", disabledBg);
+            B("CheckBoxDefaultDisabledBorderBrush", Line);
+            B("CheckBoxCheckedDisabledBackground", disabledAccent);
+            B("CheckBoxCheckedDisabledBorderBrush", disabledAccent);
+            B("CheckBoxCardCheckedBackground", Highlight);
+            B("CheckBoxCardCheckedBorderBrush", Accent);
+            B("CheckBoxCardCheckedDisabledBorderBrush", disabledAccent);
+            B("CheckBoxCardPointeroverBackground", panelHover);
+            B("CheckBoxCardPressedBackground", panelPressed);
+            B("CheckBoxCardCheckedPointeroverBorderBrush", accentHover);
+            B("CheckBoxCardCheckedPressedBorderBrush", accentActive);
+
+            // Button：默认/实心/描边/无边框/禁用
+            B("ButtonDefaultPrimaryForeground", Accent);
+            B("ButtonDefaultSecondaryForeground", Secondary);
+            B("ButtonDefaultTertiaryForeground", Text);
+            B("ButtonDefaultSuccessForeground", OkValue);
+            B("ButtonDefaultWarningForeground", WarnValue);
+            B("ButtonDefaultDangerForeground", ErrValue);
+            B("ButtonDefaultDisabledForeground", disabledText);
+            B("ButtonDefaultBackground", Colors.Transparent);
+            B("ButtonDefaultPointeroverBackground", panelHover);
+            B("ButtonDefaultPressedBackground", panelPressed);
+            B("ButtonDefaultBorderBrush", Colors.Transparent);
+            B("ButtonDefaultPointeroverBorderBrush", Colors.Transparent);
+            B("ButtonDefaultPressedBorderBrush", Colors.Transparent);
+            B("ButtonDefaultDisabledBorderBrush", Colors.Transparent);
+            B("ButtonSolidForeground", Colors.White);
+            B("ButtonSolidPrimaryBackground", Accent);
+            B("ButtonSolidPrimaryPointeroverBackground", accentHover);
+            B("ButtonSolidPrimaryPressedBackground", accentActive);
+            B("ButtonSolidPrimaryPressedForeground", accentFg);
+            B("ButtonSolidPrimaryBorderBrush", Accent);
+            B("ButtonSolidPrimaryPointeroverBorderBrush", accentHover);
+            B("ButtonSolidPrimaryPressedBorderBrush", accentActive);
+            B("ButtonSolidSecondaryBackground", Secondary);
+            B("ButtonSolidSecondaryPointeroverBackground", Mix(Secondary, Text, 0.12));
+            B("ButtonSolidSecondaryPressedBackground", Mix(Secondary, Text, 0.22));
+            B("ButtonSolidSecondaryBorderBrush", Secondary);
+            B("ButtonSolidSecondaryPointeroverBorderBrush", Mix(Secondary, Text, 0.12));
+            B("ButtonSolidSecondaryPressedBorderBrush", Mix(Secondary, Text, 0.22));
+            B("ButtonSolidTertiaryBackground", Muted);
+            B("ButtonSolidTertiaryPointeroverBackground", Mix(Muted, Text, 0.12));
+            B("ButtonSolidTertiaryPressedBackground", Mix(Muted, Text, 0.22));
+            B("ButtonSolidTertiaryBorderBrush", Muted);
+            B("ButtonSolidTertiaryPointeroverBorderBrush", Mix(Muted, Text, 0.12));
+            B("ButtonSolidTertiaryPressedBorderBrush", Mix(Muted, Text, 0.22));
+            B("ButtonSolidSuccessBackground", OkValue);
+            B("ButtonSolidSuccessPointeroverBackground", Mix(OkValue, Text, 0.12));
+            B("ButtonSolidSuccessPressedBackground", Mix(OkValue, Text, 0.22));
+            B("ButtonSolidSuccessBorderBrush", OkValue);
+            B("ButtonSolidSuccessPointeroverBorderBrush", Mix(OkValue, Text, 0.12));
+            B("ButtonSolidSuccessPressedBorderBrush", Mix(OkValue, Text, 0.22));
+            B("ButtonSolidWarningBackground", WarnValue);
+            B("ButtonSolidWarningPointeroverBackground", Mix(WarnValue, Text, 0.12));
+            B("ButtonSolidWarningPressedBackground", Mix(WarnValue, Text, 0.22));
+            B("ButtonSolidWarningBorderBrush", WarnValue);
+            B("ButtonSolidWarningPointeroverBorderBrush", Mix(WarnValue, Text, 0.12));
+            B("ButtonSolidWarningPressedBorderBrush", Mix(WarnValue, Text, 0.22));
+            B("ButtonSolidDangerBackground", ErrValue);
+            B("ButtonSolidDangerPointeroverBackground", Mix(ErrValue, Text, 0.12));
+            B("ButtonSolidDangerPressedBackground", Mix(ErrValue, Text, 0.22));
+            B("ButtonSolidDangerBorderBrush", ErrValue);
+            B("ButtonSolidDangerPointeroverBorderBrush", Mix(ErrValue, Text, 0.12));
+            B("ButtonSolidDangerPressedBorderBrush", Mix(ErrValue, Text, 0.22));
+            B("ButtonSolidDisabledForeground", disabledText);
+            B("ButtonSolidDisabledBackground", disabledBg);
+            B("ButtonSolidDisabledBorderBrush", Colors.Transparent);
+            B("ButtonOutlineBackground", Colors.Transparent);
+            B("ButtonOutlineBorderBrush", borderStrong);
+            B("ButtonOutlinePointeroverBackground", panelHover);
+            B("ButtonOutlinePressedBackground", panelPressed);
+            B("ButtonOutlineSuccessBorderBrush", OkValue);
+            B("ButtonOutlineWarningBorderBrush", WarnValue);
+            B("ButtonOutlineDangerBorderBrush", ErrValue);
+            B("ButtonBorderlessBackground", Colors.Transparent);
+            B("ButtonBorderlessBorderBrush", Colors.Transparent);
+            B("ButtonInputInnerForeground", Muted);
+            B("ButtonInputInnerPointeroverForeground", Accent);
+            B("ButtonInputInnerPressedForeground", accentActive);
+
+            // Menu / ContextMenu
+            B("MenuFlyoutBackground", Panel);
+            B("MenuFlyoutBorderBrush", Line);
+            B("MenuFlyoutScrollViewerIconForeground", Muted);
+            B("MenuBackground", Colors.Transparent);
+            B("MenuItemBackground", Colors.Transparent);
+            B("MenuItemForeground", Text);
+            B("MenuItemSeparatorBackground", Line);
+            B("MenuItemPointeroverForeground", Text);
+            B("MenuItemPointeroverBackground", panelHover);
+            B("MenuItemPressedBackground", panelPressed);
+            B("MenuItemInputGestureTextForeground", Muted);
+            B("MenuItemExpandIconForeground", Muted);
+            B("MenuItemExpandIconOpenForeground", Text);
+            B("MenuItemDisabledForeground", Muted);
+            B("MenuItemDisabledInputGestureTextForeground", Muted);
+            B("MenuItemDisabledExpandIconForeground", Muted);
+
+            // ListBox / Flyout / AutoComplete / 卡片 / 校验错误
+            B("ListBoxItemDisabledForeground", Muted);
+            B("ListBoxItemDefaultBackground", Colors.Transparent);
+            B("ListBoxItemPointeroverForeground", Text);
+            B("ListBoxItemPointeroverBackground", panelHover);
+            B("ListBoxItemPressedForeground", Text);
+            B("ListBoxItemPressedBackground", panelPressed);
+            B("ListBoxItemSelectedForeground", Text);
+            B("ListBoxItemSelectedBackground", Highlight);
+            B("ListBoxItemSelectedPointeroverBackground", Over(Accent, 0.20, Panel));
+            B("ListBoxItemDisabledBackground", Colors.Transparent);
+            B("ListBoxItemSelectedDisabledBackground", disabledBg);
+            B("FlyoutBackground", Panel);
+            B("FlyoutForeground", Text);
+            B("FlyoutBorderBrush", Line);
+            B("AutoCompleteBoxPopupBackground", Panel);
+            B("AutoCompleteBoxPopupBorderBrush", Line);
+            B("BorderCardBackground", Panel);
+            B("BorderCardBorderBrush", Line);
+            B("DataValidationErrorsForeground", ErrValue);
+            B("DataValidationErrorsBackground", Over(ErrValue, 0.12, Panel));
+            B("DataValidationErrorsBorderBrush", Over(ErrValue, 0.35, Panel));
+            B("DataValidationErrorsPointeroverBackground", Over(ErrValue, 0.16, Panel));
+            B("DataValidationErrorsPointeroverBorderBrush", Over(ErrValue, 0.45, Panel));
+            B("DataValidationErrorsPressedBackground", Over(ErrValue, 0.20, Panel));
+            B("DataValidationErrorsPressedBorderBrush", Over(ErrValue, 0.55, Panel));
+            B("DataValidationErrorsSelectedBackground", Over(ErrValue, 0.12, Panel));
+            B("DataValidationErrorsSelectedBorderBrush", ErrValue);
+            B("DataValidationErrorsPointerOverBackground", Over(ErrValue, 0.16, Panel));
+            B("DataValidationErrorsPointerOverBorderBrush", Over(ErrValue, 0.45, Panel));
+
+            // TabItem / RadioButton / Slider
+            B("TabItemLinePipeBackground", Colors.Transparent);
+            B("TabItemLinePipeSelectedBackground", Accent);
+            B("TabItemLinePipePointeroverBorderBrush", Line);
+            B("TabItemLinePipePressedBorderBrush", borderStrong);
+            B("TabItemLineHeaderForeground", Muted);
+            B("TabItemLineHeaderPointeroverForeground", Text);
+            B("TabItemLineHeaderSelectedForeground", Text);
+            B("TabItemLineHeaderSelectedBackground", Highlight);
+            B("TabItemLineHeaderPointeroverBackground", panelHover);
+            B("TabItemLineHeaderPressedBackground", panelPressed);
+            B("TabItemCardHeaderSelectedBackground", bg);
+            B("TabItemCardHeaderPointeroverBackground", panelHover);
+            B("TabItemCardHeaderPressedBackground", panelPressed);
+            B("TabItemButtonHeaderSelectedForeground", Accent);
+            B("TabItemButtonHeaderSelectedBackground", Highlight);
+            B("TabItemButtonHeaderPointeroverBackground", panelHover);
+            B("TabItemButtonHeaderPressedBackground", panelPressed);
+            B("TabItemIconSelectedForeground", Accent);
+            B("TabItemHeaderDisabledForeground", Muted);
+            B("RadioButtonDisabledForeground", Muted);
+            B("RadioButtonForeground", Text);
+            B("RadioButtonDefaultBackground", Colors.Transparent);
+            B("RadioButtonDefaultBorderBrush", borderStrong);
+            B("RadioButtonGroupBackground", Over(Text, 0.06, Panel));
+            B("RadioButtonUncheckIconDefaultBackground", Colors.Transparent);
+            B("RadioButtonUncheckIconPointeroverBackground", panelHover);
+            B("RadioButtonUncheckIconPressedBackground", panelPressed);
+            B("RadioButtonUncheckIconDisabledBackground", disabledBg);
+            B("RadioButtonUncheckIconDefaultBorderBrush", borderStrong);
+            B("RadioButtonUncheckIconPointeroverBorderBrush", Accent);
+            B("RadioButtonUncheckIconPressedBorderBrush", accentActive);
+            B("RadioButtonUncheckIconDisabledBorderBrush", Line);
+            B("RadioButtonCheckIconDefaultBackground", Accent);
+            B("RadioButtonCheckIconPointeroverBackground", accentHover);
+            B("RadioButtonCheckIconPressedBackground", accentActive);
+            B("RadioButtonCheckIconDisabledBackground", disabledAccent);
+            B("RadioButtonCheckIconDefaultBorderBrush", Accent);
+            B("RadioButtonCheckIconPointeroverBorderBrush", accentHover);
+            B("RadioButtonCheckIconPressedBorderBrush", accentActive);
+            B("RadioButtonCheckIconDisabledBorderBrush", disabledAccent);
+            B("RadioButtonCheckGlyphFill", accentFg);
+            B("RadioButtonButtonUncheckedForeground", Text);
+            B("RadioButtonButtonUncheckedPointeroverBackground", panelHover);
+            B("RadioButtonButtonUncheckedDisabledForeground", Muted);
+            B("RadioButtonButtonCheckedBackground", Highlight);
+            B("RadioButtonButtonCheckedForeground", Accent);
+            B("RadioButtonButtonCheckedDisabledForeground", Muted);
+            B("RadioButtonCardDefaultBackground", Colors.Transparent);
+            B("RadioButtonCardDefaultBorderBrush", Colors.Transparent);
+            B("RadioButtonCardCheckedBackground", Highlight);
+            B("RadioButtonCardCheckDefaultBorderBrush", Accent);
+            B("RadioButtonCardCheckPointeroverBorderBrush", accentHover);
+            B("RadioButtonCardCheckPressedBorderBrush", accentActive);
+            B("RadioButtonCardUncheckPointeroverBackground", panelHover);
+            B("RadioButtonCardUncheckPressedBackground", panelPressed);
+            B("SliderTrackForeground", Accent);
+            B("SliderTrackBackground", Over(Text, 0.16, Panel));
+            B("SliderTickForeground", Mix(Line, Muted, 0.50));
+            B("SliderThumbBackground", Colors.White);
+            B("SliderThumbBorderBrush", Accent);
+            B("SliderThumbPointeroverBorderBrush", accentHover);
+            B("SliderThumbPressedBorderBrush", accentActive);
+            B("SliderTrackDisabledForeground", Mix(Line, Muted, 0.35));
+            B("SliderThumbDisabledBorderBrush", Mix(Accent, bg, 0.45));
+            B("SliderTrackDisabledBackground", Over(Text, 0.06, Panel));
+        }
 
         // ── 终端（内嵌 pwsh 面板）──
         // 右栏四类页签（工作台 / 文件 / 终端 / 检查器）是同一块第二主题表面：

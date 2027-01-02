@@ -116,18 +116,18 @@
     <!-- ══════════ 收口层：以下规则压过前两份主题文件（Avalonia 只按声明顺序覆盖）══════════
          只放「跨窗口共用、需要统一」的状态规则；具体控件外观仍留在各自主题里。 -->
 
-    <!-- 禁用态：未单独声明的控件此前落到基础主题默认灰，与自定义配色不成体系。统一 42%。 -->
+    <!-- 禁用态：统一走主题资源（暗色保持 42%，亮色提高到 78% 以保证禁用文案仍可读）。 -->
     <Style Selector="Button:disabled">
-      <Setter Property="Opacity" Value="0.42" />
+      <Setter Property="Opacity" Value="{DynamicResource ThemeDisabledOpacity}" />
     </Style>
     <Style Selector="TextBox:disabled">
-      <Setter Property="Opacity" Value="0.42" />
+      <Setter Property="Opacity" Value="{DynamicResource ThemeDisabledOpacity}" />
     </Style>
     <Style Selector="ComboBox:disabled">
-      <Setter Property="Opacity" Value="0.42" />
+      <Setter Property="Opacity" Value="{DynamicResource ThemeDisabledOpacity}" />
     </Style>
     <Style Selector="CheckBox:disabled">
-      <Setter Property="Opacity" Value="0.42" />
+      <Setter Property="Opacity" Value="{DynamicResource ThemeDisabledOpacity}" />
     </Style>
 
     <!-- 键盘焦点环：Semi 默认给焦点控件一圈 SemiColorPrimaryLightActive 外环；

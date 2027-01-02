@@ -856,7 +856,7 @@
                       Data="{StaticResource IconListChecks}" IsVisible="{Binding !HasGoal}" />
         <TextBlock Classes="planPill" Text="{Binding GoalText}" MaxWidth="320"
                    TextTrimming="CharacterEllipsis" IsVisible="{Binding HasGoal}" />
-        <TextBlock Classes="planPill" Text="{Binding PlanSummary}" Opacity="0.7"
+        <TextBlock Classes="planPill" Text="{Binding PlanSummary}" Opacity="{DynamicResource CoaxPlanSummaryOpacity}"
                    IsVisible="{Binding HasPlanEntries}" />
         <!-- 编排状态并入 Goal/Plan 胶囊（对齐 ChatACP 9ce8aab）：不占会话流行，折叠时看进度。 -->
         <StackPanel Orientation="Horizontal" Spacing="{StaticResource CoaxSpaceXs}"

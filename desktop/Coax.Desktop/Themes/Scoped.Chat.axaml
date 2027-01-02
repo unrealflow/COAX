@@ -367,7 +367,7 @@
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
   <Style Selector="Grid.spineRow.collapsed">
-    <Setter Property="Opacity" Value="0.88" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxCollapsedRowOpacity}" />
   </Style>
   <Style Selector="Grid.spineRow.collapsed:pointerover">
     <Setter Property="Opacity" Value="1" />
@@ -639,7 +639,7 @@
   </Style>
   <Style Selector="TextBox.composerInput /template/ TextBlock#PART_Placeholder">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="Opacity" Value="0.7" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxPlaceholderOpacity}" />
     <!-- 占位符不参与换行：右栏里的 worker 输入卡只有 200 出头宽，长占位文案按 Wrap 量成
          三行，会把 textarea 从 34 撑到 61、把工具条顶出圆角壳。nx 的 placeholder 是单行溢出。 -->
     <Setter Property="TextWrapping" Value="NoWrap" />
@@ -670,7 +670,7 @@
     <Setter Property="Background" Value="{DynamicResource CoaxSendHover}" />
   </Style>
   <Style Selector="Button.sendBtn:disabled">
-    <Setter Property="Opacity" Value="0.45" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxSendDisabledOpacity}" />
   </Style>
   <Style Selector="Border.sendRing">
     <Setter Property="CornerRadius" Value="{StaticResource CoaxRadiusPill}" />
@@ -754,7 +754,7 @@
   <Style Selector="TextBlock.planText.cancelled">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
     <Setter Property="TextDecorations" Value="Strikethrough" />
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxCancelledTextOpacity}" />
   </Style>
   <Style Selector="Border.goalPanel">
     <Setter Property="MaxWidth" Value="{DynamicResource CoaxOverlayW430}" />
@@ -1008,11 +1008,11 @@
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
   <Style Selector="TextBlock.goalRowText.done">
-    <Setter Property="Opacity" Value="0.62" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxDoneTextOpacity}" />
   </Style>
   <Style Selector="TextBlock.goalRowText.cancelled">
     <Setter Property="Foreground" Value="{DynamicResource CoaxMuted}" />
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxCancelledTextOpacity}" />
   </Style>
   <Style Selector="TextBlock.goalEmpty">
     <Setter Property="FontSize" Value="11" />
@@ -1034,7 +1034,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.bubble:pointerover Button.msgCopy">
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxMsgActionOpacity}" />
   </Style>
   <Style Selector="Button.msgCopy:pointerover">
     <Setter Property="Opacity" Value="1" />
@@ -1076,7 +1076,7 @@
     </Setter>
   </Style>
   <Style Selector="Border.bubble:pointerover Button.msgGoal">
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxMsgActionOpacity}" />
   </Style>
   <Style Selector="Button.msgGoal:pointerover">
     <Setter Property="Opacity" Value="1" />

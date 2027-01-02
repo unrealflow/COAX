@@ -315,7 +315,7 @@
     <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   </Style>
   <Style Selector="Grid.spineRow.collapsed">
-    <Setter Property="Opacity" Value="0.88" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxCollapsedRowOpacity}" />
   </Style>
   <Style Selector="Grid.spineRow.collapsed:pointerover">
     <Setter Property="Opacity" Value="1" />
@@ -603,7 +603,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Border.bubble:pointerover Button.msgCopy">
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxMsgActionOpacity}" />
   </Style>
   <Style Selector="Button.msgCopy:pointerover">
     <Setter Property="Opacity" Value="1" />
@@ -645,7 +645,7 @@
     </Setter>
   </Style>
   <Style Selector="Border.bubble:pointerover Button.msgGoal">
-    <Setter Property="Opacity" Value="0.55" />
+    <Setter Property="Opacity" Value="{DynamicResource CoaxMsgActionOpacity}" />
   </Style>
   <Style Selector="Button.msgGoal:pointerover">
     <Setter Property="Opacity" Value="1" />
