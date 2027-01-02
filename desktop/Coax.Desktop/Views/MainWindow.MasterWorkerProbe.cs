@@ -1551,6 +1551,107 @@ public partial class MainWindow
                 $"masterStatus='{vm.ProbeSessionStatusOf(probeWs, restartMasterLocal)}'");
             Save();
 
+            // ── MW12i：Master 输入框已有未发送草稿时，Worker 完成通知注入保留草稿、送达 Master 且不污染输入历史 ──
+            var draftNoticeText = "主从探针：Master 未发送草稿-" + tag;
+            var draftBefore = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                vm.ProbeActivate(restartMasterLocal);
+                vm.InputText = draftNoticeText;
+                var runtime = vm.ProbeWorkspaceAt(probeWs)?.Sessions
+                    .FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    Surface = vm.ChatSurface?.LocalId ?? "",
+                    Input = vm.InputText,
+                    BoxText = this.FindControl<TextBox>("ComposerInput")?.Text ?? "<missing>",
+                    Draft = runtime?.DraftText ?? "",
+                    HistoryCount = vm.InputHistory.Count,
+                    HistoryText = string.Join("\u001f", vm.InputHistory.Entries),
+                };
+            });
+            var noticeCountBeforeDraft = vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                .Count(r => r.Kind == "user" &&
+                    r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+            var noticeSeqBeforeDraft = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+            var ackPathDraft = Path.Combine(probeWs, ".wci", "master-worker", "notifications.ack");
+            var ackBeforeDraft = File.Exists(ackPathDraft) ? File.ReadAllText(ackPathDraft).Trim() : "";
+            var draftNoticeSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev0",
+                ["message"] = "Worker 探针：Master 草稿存在时完成 [mock-stop:end_turn]",
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var draftNoticeArrived = await MwWaitAsync(() =>
+            {
+                var rows = vm.ProbeRowsOf(probeWs, restartMasterLocal);
+                var count = rows.Count(r => r.Kind == "user" &&
+                    r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal));
+                var status = vm.ProbeSessionStatusOf(probeWs, restartMasterLocal);
+                return count > noticeCountBeforeDraft &&
+                       status.EndsWith("|False|False", StringComparison.Ordinal);
+            }, 30000);
+            var ackAdvancedDraft = await MwWaitAsync(() =>
+            {
+                var ack = File.Exists(ackPathDraft) ? File.ReadAllText(ackPathDraft).Trim() : "";
+                return ack.Length > 0 && ack != ackBeforeDraft &&
+                       ack == MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0").ToString();
+            }, 5000);
+            await Task.Delay(150);
+            var draftAfter = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var runtime = vm.ProbeWorkspaceAt(probeWs)?.Sessions
+                    .FirstOrDefault(r => r.LocalId == restartMasterLocal);
+                return new
+                {
+                    Active = vm.ProbeActiveLocalId,
+                    Surface = vm.ChatSurface?.LocalId ?? "",
+                    Input = vm.InputText,
+                    BoxText = this.FindControl<TextBox>("ComposerInput")?.Text ?? "<missing>",
+                    Draft = runtime?.DraftText ?? "",
+                    HistoryCount = vm.InputHistory.Count,
+                    HistoryText = string.Join("\u001f", vm.InputHistory.Entries),
+                };
+            });
+            var draftNoticeRows = vm.ProbeRowsOf(probeWs, restartMasterLocal)
+                .Where(r => r.Kind == "user" && r.Text.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal))
+                .Select(r => r.Text).ToList();
+            var draftNoticeRow = draftNoticeRows.LastOrDefault() ?? "";
+            var draftNoticeAgent = vm.ProbeSessionAgentText(probeWs, restartMasterLocal);
+            var noticeSeqAfterDraft = MasterWorkerCoordinator.For(probeWs).LatestSeqFor("dev0");
+            var ackAfterDraft = File.Exists(ackPathDraft) ? File.ReadAllText(ackPathDraft).Trim() : "";
+            Check("MW12i/master-draft-preserved-on-notice",
+                draftBefore.Active == restartMasterLocal &&
+                draftBefore.Surface == restartMasterLocal &&
+                draftBefore.Input == draftNoticeText && draftBefore.Draft == draftNoticeText &&
+                draftNoticeSend.IsError == false &&
+                draftNoticeSend.Structured["ok"]?.GetValue<bool>() == true &&
+                draftNoticeSend.Structured["state"]?.GetValue<string>() == "listening" &&
+                draftNoticeArrived &&
+                draftNoticeRows.Count == noticeCountBeforeDraft + 1 &&
+                draftNoticeRow.StartsWith("[Worker dev0 completed]", StringComparison.Ordinal) &&
+                draftNoticeAgent == draftNoticeRow &&
+                draftAfter.Active == restartMasterLocal &&
+                draftAfter.Surface == restartMasterLocal &&
+                draftAfter.Input == draftNoticeText &&
+                draftAfter.BoxText == draftNoticeText &&
+                draftAfter.Draft == draftNoticeText &&
+                !draftAfter.HistoryText.Contains("[Worker dev0 completed]", StringComparison.Ordinal) &&
+                noticeSeqAfterDraft == noticeSeqBeforeDraft + 1 &&
+                ackAdvancedDraft && ackAfterDraft == noticeSeqAfterDraft.ToString() &&
+                vm.ProbeSessionStatusOf(probeWs, restartMasterLocal).EndsWith("|False|False", StringComparison.Ordinal),
+                $"draftActive={draftBefore.Active}/{draftBefore.Surface} " +
+                $"before=(inputEq={draftBefore.Input == draftNoticeText},draftEq={draftBefore.Draft == draftNoticeText},history={draftBefore.HistoryCount}) " +
+                $"after=(active={draftAfter.Active},surface={draftAfter.Surface},input='{Shorten(draftAfter.Input, 60)}',box='{Shorten(draftAfter.BoxText, 60)}',draft='{Shorten(draftAfter.Draft, 60)}'," +
+                $"inputEq={draftAfter.Input == draftNoticeText},boxEq={draftAfter.BoxText == draftNoticeText},draftEq={draftAfter.Draft == draftNoticeText}," +
+                $"history={draftAfter.HistoryCount},historyHasNotice={draftAfter.HistoryText.Contains("[Worker dev0 completed]", StringComparison.Ordinal)}) " +
+                $"sendOk={draftNoticeSend.Structured["ok"]} state={draftNoticeSend.Structured["state"]} arrived={draftNoticeArrived} " +
+                $"notices={noticeCountBeforeDraft}->{draftNoticeRows.Count} seq={noticeSeqBeforeDraft}->{noticeSeqAfterDraft} " +
+                $"ack={ackBeforeDraft}->{ackAfterDraft} ackAdvanced={ackAdvancedDraft} " +
+                $"agentEqRow={draftNoticeAgent == draftNoticeRow} row='{Shorten(draftNoticeRow, 90)}' agent='{Shorten(draftNoticeAgent, 90)}'");
+            Save();
+
             // ── MW12g：worker_create 带 prompt 立即发送，首条 Worker 注入可见且完成后回到 listening ──
             var createPromptRaw = "Worker 探针：创建即发送 [mock-stop:end_turn]";
             var createPromptExpected = $"你是Worker在项目{displayName}的dev1工作区工作\n\n" + createPromptRaw;

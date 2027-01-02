@@ -775,9 +775,11 @@ public sealed class SessionController
                 try
                 {
                     if (_ui.CheckAccess())
-                        _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible);
+                        _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible,
+                            recordInput: revisionEligible);
                     else
-                        await _ui.InvokeAsync(() => _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible))
+                        await _ui.InvokeAsync(() => _uiBridge.OnSendBegin(runtime, text, images, turnSeq, revisionEligible,
+                                recordInput: revisionEligible))
                             .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
