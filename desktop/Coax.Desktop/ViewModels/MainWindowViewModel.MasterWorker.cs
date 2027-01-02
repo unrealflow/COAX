@@ -423,6 +423,11 @@ public partial class MainWindowViewModel
 
     private async Task<SessionRuntime?> EnsureWorkerRuntimeAsync(WorkspaceState state, MasterWorkerSlot slot)
     {
+        var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
+        // 复用既有 Worker 工作树时按当前配置刷新链接：缺失创建、普通目录转换、错误目标更新；缺配置 / SSH 跳过。
+        var refreshed = WorktreeLinks.RefreshExistingWorkerSlot(root, slot);
+        if (!refreshed.Ok)
+            AddLog($"[masterworker] 刷新已有 Worker 槽位 {slot.Name} 失败：{refreshed.Message}", "masterworker");
         var runtime = FindSlotRuntime(state, slot);
         if (runtime is not null && !runtime.Reclaimed) return runtime;
         if (runtime is not null && runtime.Reclaimed)
@@ -438,7 +443,6 @@ public partial class MainWindowViewModel
             if (loaded is not null) return loaded;
         }
         // 槽位仍保留但会话已被关闭（标签关闭 / 历史清理）：用该槽位重建绑定目录的 Worker 会话。
-        var root = MasterWorkerStore.NormalizeRoot(state.Cwd);
         if (MasterWorkerStore.IsEnabled(root) && MasterWorkerStore.FindSlotByName(root, slot.Name) is { Role: "worker" })
         {
             var fresh = await CreateSessionRuntimeAsync(null, $"Worker {slot.Name}", null, null, state, null, slot,

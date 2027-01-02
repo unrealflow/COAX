@@ -750,23 +750,33 @@ public partial class MainWindowViewModel
             slot = ResolveMasterWorkerSlotForSession(targetWorkspace, loadSessionId, replacing, out reservedByUs);
         }
 
-        // 每次新建 / 原地替换 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建。
-        var isNewWorkerSession = slot is { Role: "worker" } && slot.Name.Length > 0 &&
-                                 string.IsNullOrEmpty(loadSessionId) && replacing is null;
-        var isFreshWorkerReplacement = freshReplacement && slot is { Role: "worker" } && slot.Name.Length > 0;
-        if ((isNewWorkerSession || isFreshWorkerReplacement) && !workerLinksPrepared)
+        // 新建 / 原地替换 Worker 会话前按 .wci/worktree-links.json 检查并刷新槽位目录链接，失败不继续创建；
+        // 既有 Worker 槽位（历史重开 / 恢复）复用同一套策略刷新，缺配置 / SSH 时跳过以保持已有 Worker 可用。
+        var isWorkerSlot = slot is { Role: "worker" } && slot.Name.Length > 0;
+        var isNewWorkerSession = isWorkerSlot && string.IsNullOrEmpty(loadSessionId) && replacing is null;
+        var isFreshWorkerReplacement = freshReplacement && isWorkerSlot;
+        if (isWorkerSlot && !workerLinksPrepared)
         {
-            var links = WorktreeLinks.EnsureWorkerSlot(root, slot!);
-            if (!links.Ok)
+            if (isNewWorkerSession || isFreshWorkerReplacement)
             {
-                // 原地替换失败时原槽位仍属于旧 Worker，不得释放原槽位绑定。
-                if (reservedByUs && !isFreshWorkerReplacement)
-                    MasterWorkerStore.ReleaseUnboundSlot(root, slot!.Name);
-                AddLog(isFreshWorkerReplacement
-                    ? $"[masterworker] 原地新建 Worker 会话失败：{links.Message}"
-                    : $"[masterworker] 新建 Worker 会话失败：{links.Message}", "masterworker");
-                ShowToast(links.Message);
-                return null;
+                var links = WorktreeLinks.EnsureWorkerSlot(root, slot!);
+                if (!links.Ok)
+                {
+                    // 原地替换失败时原槽位仍属于旧 Worker，不得释放原槽位绑定。
+                    if (reservedByUs && !isFreshWorkerReplacement)
+                        MasterWorkerStore.ReleaseUnboundSlot(root, slot!.Name);
+                    AddLog(isFreshWorkerReplacement
+                        ? $"[masterworker] 原地新建 Worker 会话失败：{links.Message}"
+                        : $"[masterworker] 新建 Worker 会话失败：{links.Message}", "masterworker");
+                    ShowToast(links.Message);
+                    return null;
+                }
+            }
+            else
+            {
+                var refreshed = WorktreeLinks.RefreshExistingWorkerSlot(root, slot!);
+                if (!refreshed.Ok)
+                    AddLog($"[masterworker] 刷新已有 Worker 槽位 {slot!.Name} 失败：{refreshed.Message}", "masterworker");
             }
         }
 

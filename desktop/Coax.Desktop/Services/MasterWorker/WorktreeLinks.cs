@@ -36,7 +36,8 @@ public sealed class WorktreePurgeResult
 /// <summary>
 /// 主从工作区的 worktree 目录复用：按 <c>&lt;workspace&gt;/.wci/worktree-links.json</c>
 /// 在 <c>.wci/worktrees/devN</c> 里为主工作区目录建立 / 更新目录联接（junction）。
-/// 只创建不要求管理员权限的目录联接；普通目录 / 文件 / 符号链接一律拒绝覆盖。
+/// 只创建不要求管理员权限的目录联接；worktree 侧配置目标若为普通目录 / 文件 / 其他非 junction 项，
+/// 只删除该目标本身（不触碰主工作区源目录与未配置目录）后替换为 junction。
 /// </summary>
 public static class WorktreeLinks
 {
@@ -57,7 +58,7 @@ public static class WorktreeLinks
         OtherReparse,
     }
 
-    private sealed record LinkPlan(string Rel, string Source, string Target);
+    private sealed record LinkPlan(string Rel, string Source, string Target, EntryKind ReplaceKind = EntryKind.Missing);
 
     public static string ConfigPath(string workspace) =>
         Path.Combine(workspace, ".wci", FileName);
@@ -128,14 +129,11 @@ public static class WorktreeLinks
                     }
                     break;
                 case EntryKind.Directory:
-                    return WorktreeLinksResult.Fail(WorktreeLinksResult.ConflictError,
-                        $"worktree 目标已存在普通目录，拒绝覆盖（不删除用户数据）：{rel}（{target}）");
                 case EntryKind.File:
-                    return WorktreeLinksResult.Fail(WorktreeLinksResult.ConflictError,
-                        $"worktree 目标已存在文件，拒绝覆盖：{rel}（{target}）");
-                default:
-                    return WorktreeLinksResult.Fail(WorktreeLinksResult.ConflictError,
-                        $"worktree 目标已存在符号链接或其他重解析点，拒绝覆盖：{rel}（{target}）");
+                case EntryKind.OtherReparse:
+                    // 配置目标路径本身的非 junction 项：删除该项后替换为 junction（源目录与未配置目录不动）。
+                    creates.Add(new LinkPlan(rel, source, target, kind));
+                    break;
             }
         }
 
@@ -162,6 +160,8 @@ public static class WorktreeLinks
             }
             foreach (var plan in creates)
             {
+                if (plan.ReplaceKind != EntryKind.Missing)
+                    DeleteReplacedTarget(plan.Target, plan.ReplaceKind);
                 if (!Directory.Exists(plan.Source))
                     CreateDirectoryTracked(plan.Source, root, createdDirs);
                 var parent = Path.GetDirectoryName(plan.Target);
@@ -200,6 +200,22 @@ public static class WorktreeLinks
             return WorktreeLinksResult.Fail(WorktreeLinksResult.FailedError,
                 $"同步 worktree 复用目录失败（{ex.Message}）：请检查配置 .wci/worktree-links.json（{ConfigPath(root)}）");
         }
+    }
+
+    /// <summary>
+    /// 既有 Worker 槽位的复用 / 刷新入口：按当前配置同步槽位目录（缺失创建、非 junction 目标转换、错误目标更新）。
+    /// 配置缺失 / 非法与 SSH 远端工作区保持既有行为：跳过同步、不阻断已有 Worker。
+    /// </summary>
+    public static WorktreeLinksResult RefreshExistingWorkerSlot(string workspace, MasterWorkerSlot slot)
+    {
+        var root = MasterWorkerStore.NormalizeRoot(workspace);
+        if (root.Length == 0 || slot.Role != "worker" || WorkspaceStore.IsRemote ||
+            MasterWorkerStore.IsProbeProtected(root))
+            return WorktreeLinksResult.Success();
+        var result = EnsureWorkerSlot(workspace, slot);
+        if (!result.Ok && result.ErrorCode == WorktreeLinksResult.NotConfiguredError)
+            return WorktreeLinksResult.Success();
+        return result;
     }
 
     /// <summary>
@@ -604,6 +620,78 @@ public static class WorktreeLinks
                 (uint)buffer.Length, out var returned, IntPtr.Zero) || returned < 4)
             return 0;
         return BitConverter.ToUInt32(buffer, 0);
+    }
+
+    /// <summary>删除 worktree 配置目标路径本身的非 junction 项（普通目录连同其中内容；链接只删链接本身）。</summary>
+    private static void DeleteReplacedTarget(string path, EntryKind kind)
+    {
+        switch (kind)
+        {
+            case EntryKind.Directory:
+                DeleteDirectoryTreeKeepingLinks(path);
+                break;
+            case EntryKind.File:
+                DeleteFileForce(path);
+                break;
+            case EntryKind.OtherReparse:
+                DeleteReparseEntry(path);
+                break;
+            default:
+                throw new IOException($"目标类型不可替换：{path}");
+        }
+        if (ProbeEntry(path, out _, out var probeError) != EntryKind.Missing)
+            throw new IOException("删除 worktree 目标后路径仍存在：" + path +
+                                  (probeError.Length > 0 ? $"（{probeError}）" : ""));
+    }
+
+    private static void DeleteDirectoryTreeKeepingLinks(string dir)
+    {
+        var attrs = File.GetAttributes(dir);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+        {
+            DeleteReparseEntry(dir);
+            return;
+        }
+        if ((attrs & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(dir, attrs & ~FileAttributes.ReadOnly);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+        {
+            var entryAttrs = File.GetAttributes(entry);
+            if ((entryAttrs & FileAttributes.ReparsePoint) != 0) DeleteReparseEntry(entry);
+            else if ((entryAttrs & FileAttributes.Directory) != 0) DeleteDirectoryTreeKeepingLinks(entry);
+            else DeleteFileForce(entry);
+        }
+        Directory.Delete(dir, false);
+    }
+
+    private static void DeleteFileForce(string path)
+    {
+        var attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReadOnly) != 0)
+            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+        File.Delete(path);
+    }
+
+    private static void DeleteReparseEntry(string path)
+    {
+        var attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.Directory) != 0)
+        {
+            try
+            {
+                Directory.Delete(path, false);
+            }
+            catch (Exception)
+            {
+                RunCmd(out _, "/d", "/c", "rmdir", path);
+            }
+        }
+        else
+        {
+            DeleteFileForce(path);
+        }
+        if (ProbeEntry(path, out _, out _) != EntryKind.Missing)
+            throw new IOException("删除 worktree 链接失败：" + path);
     }
 
     private static void RemoveJunction(string path)

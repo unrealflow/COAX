@@ -164,6 +164,7 @@ public partial class MainWindow
         var reopenedLocal = "";
         var normalLocal = "";
         var extraLocal = "";
+        var dev2Local = "";
         var seededSummaryDirs = new List<string>();
         var fullEvidence = Environment.GetEnvironmentVariable("COAX_PROBE_FAST") != "1";
         async Task EvidenceAsync(string suffix)
@@ -2244,35 +2245,181 @@ public partial class MainWindow
             Save();
             try { if (Directory.Exists(wrongTarget)) Directory.Delete(wrongTarget, true); } catch (Exception) { /* 临时目录 */ }
 
-            // ── MW14c：worktree 目标已有普通目录 → 拒绝覆盖、保留用户数据且不泄漏槽位 ──
+            // ── MW14c：worktree 目标已有普通目录 → 删除该目录本身并转为 junction，读取主工作区源内容，槽位 / 会话正常 ──
             var conflictMaster = Path.Combine(probeWs, "conflict");
             Directory.CreateDirectory(conflictMaster);
+            File.WriteAllText(Path.Combine(conflictMaster, "master.txt"), "from-master-conflict");
             var conflictWorktreeDir = Path.Combine(worktrees, "dev2", "conflict");
-            Directory.CreateDirectory(conflictWorktreeDir);
+            Directory.CreateDirectory(Path.Combine(conflictWorktreeDir, "nested"));
             File.WriteAllText(Path.Combine(conflictWorktreeDir, "user.txt"), "keep-me");
+            File.WriteAllText(Path.Combine(conflictWorktreeDir, "nested", "deep.txt"), "deep");
+            var unconfiguredKeep = Path.Combine(worktrees, "dev2", "keep");
+            Directory.CreateDirectory(unconfiguredKeep);
+            File.WriteAllText(Path.Combine(unconfiguredKeep, "keep.txt"), "keep-unconfigured");
             File.WriteAllText(linksConfigPath,
                 "{\"directories\":[\"shared\",\"conflict\"]}", new UTF8Encoding(false));
             var slotsBeforeConflict = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
             var sessionsBeforeConflict = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
             var conflictCreate = await MwToolAsync(vm, probeWs, "worker_create",
-                new JsonObject { ["title"] = "冲突目录" });
+                new JsonObject { ["title"] = "普通目录转换" });
             var conflictError = (string?)conflictCreate.Structured["error"] ?? "";
-            var slotsAfterConflict = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
-            var sessionsAfterConflict = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
-            var conflictUserKept = File.Exists(Path.Combine(conflictWorktreeDir, "user.txt")) &&
-                                   File.ReadAllText(Path.Combine(conflictWorktreeDir, "user.txt")) == "keep-me";
+            var conflictWorker = (string?)conflictCreate.Structured["worker"] ?? "";
+            var conflictLocal = (string?)conflictCreate.Structured["sessionLocalId"] ?? "";
+            dev2Local = conflictLocal;
+            var conflictSessionId = (string?)conflictCreate.Structured["sessionId"] ?? "";
+            var conflictDirRel = (string?)conflictCreate.Structured["directory"] ?? "";
+            var conflictTarget = MwJunctionTarget(conflictWorktreeDir);
+            var conflictRead = File.Exists(Path.Combine(conflictWorktreeDir, "master.txt"))
+                ? File.ReadAllText(Path.Combine(conflictWorktreeDir, "master.txt")) : "";
+            var conflictUserRemoved = !File.Exists(Path.Combine(conflictWorktreeDir, "user.txt")) &&
+                                      !Directory.Exists(Path.Combine(conflictWorktreeDir, "nested"));
+            var conflictKeepIntact = File.Exists(Path.Combine(unconfiguredKeep, "keep.txt")) &&
+                                     File.ReadAllText(Path.Combine(unconfiguredKeep, "keep.txt")) ==
+                                     "keep-unconfigured";
+            var conflictMasterIntact = File.Exists(Path.Combine(conflictMaster, "master.txt")) &&
+                                       File.ReadAllText(Path.Combine(conflictMaster, "master.txt")) ==
+                                       "from-master-conflict";
             var dev2SharedPath = Path.Combine(worktrees, "dev2", "shared");
-            var conflictNoHalfLink = !Directory.Exists(dev2SharedPath) && MwJunctionTarget(dev2SharedPath).Length == 0;
-            Check("MW14c/conflict-no-overwrite",
-                conflictCreate.Structured["ok"]?.GetValue<bool>() == false &&
-                conflictError == WorktreeLinksResult.ConflictError &&
-                slotsAfterConflict.SequenceEqual(slotsBeforeConflict) &&
-                !slotsAfterConflict.Contains("dev2") &&
-                sessionsAfterConflict == sessionsBeforeConflict &&
-                conflictUserKept && conflictNoHalfLink,
-                $"create='{Shorten(conflictCreate.Structured.ToJsonString(), 150)}' " +
-                $"slots=[{string.Join(',', slotsAfterConflict)}] sessions={sessionsAfterConflict} " +
-                $"userKept={conflictUserKept} noHalfLink={conflictNoHalfLink}");
+            var slotsAfterConflict = MasterWorkerStore.Load(probeWs).Slots.Select(s => s.Name).ToList();
+            var dev2Slot = MasterWorkerStore.FindSlotByName(probeWs, "dev2");
+            var conflictInfo = conflictLocal.Length > 0
+                ? vm.ProbeSessionSlotInfo(probeWs, conflictLocal) : "<missing>";
+            var sessionsAfterConflict = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            Check("MW14c/plain-dir-converted",
+                conflictCreate.IsError == false &&
+                conflictCreate.Structured["ok"]?.GetValue<bool>() == true &&
+                conflictError.Length == 0 &&
+                conflictWorker == "dev2" && conflictLocal.Length > 0 &&
+                conflictDirRel == ".wci/worktrees/dev2" &&
+                MwSamePath(conflictTarget, conflictMaster) &&
+                conflictRead == "from-master-conflict" &&
+                conflictUserRemoved && conflictKeepIntact && conflictMasterIntact &&
+                MwSamePath(MwJunctionTarget(dev2SharedPath), sharedMaster) &&
+                slotsAfterConflict.Count == slotsBeforeConflict.Count + 1 &&
+                slotsBeforeConflict.All(slotsAfterConflict.Contains) && slotsAfterConflict.Contains("dev2") &&
+                dev2Slot is { Role: "worker" } && dev2Slot.SessionLocalId == conflictLocal &&
+                dev2Slot.SessionAgentId.Length > 0 &&
+                conflictInfo.Contains("role=worker") && conflictInfo.Contains("slot=dev2") &&
+                conflictInfo.Contains($"exec={Path.Combine(worktrees, "dev2")}") &&
+                sessionsAfterConflict == sessionsBeforeConflict + 1,
+                $"create='{Shorten(conflictCreate.Structured.ToJsonString(), 160)}' " +
+                $"target='{conflictTarget}' read='{conflictRead}' userRemoved={conflictUserRemoved} " +
+                $"keepIntact={conflictKeepIntact} masterIntact={conflictMasterIntact} " +
+                $"sharedTarget='{MwJunctionTarget(dev2SharedPath)}' " +
+                $"slots=[{string.Join(',', slotsAfterConflict)}] sessions={sessionsBeforeConflict}->{sessionsAfterConflict} " +
+                $"info='{Shorten(conflictInfo, 120)}'");
+            Save();
+
+            // ── MW14e：既有已绑定 Worker 复用（worker_send）按新策略刷新：缺失创建、普通目录转换、错误 junction 更新、正确 junction 不动、未配置目录保留 ──
+            var reuseExtraMaster = Path.Combine(probeWs, "extra");
+            Directory.CreateDirectory(reuseExtraMaster);
+            File.WriteAllText(Path.Combine(reuseExtraMaster, "extra.txt"), "extra-from-master");
+            var reuseFreshMaster = Path.Combine(probeWs, "fresh");
+            Directory.CreateDirectory(reuseFreshMaster);
+            File.WriteAllText(Path.Combine(reuseFreshMaster, "fresh.txt"), "fresh-from-master");
+            File.WriteAllText(linksConfigPath,
+                "{\"directories\":[\"shared\",\"conflict\",\"extra\",\"fresh\"]}", new UTF8Encoding(false));
+            var dev2Shared = Path.Combine(worktrees, "dev2", "shared");
+            var dev2SharedCreatedUtc = Directory.GetCreationTimeUtc(dev2Shared);
+            var dev2SharedWriteUtc = Directory.GetLastWriteTimeUtc(dev2Shared);
+            var dev2Conflict = Path.Combine(worktrees, "dev2", "conflict");
+            if (Directory.Exists(dev2Conflict)) Directory.Delete(dev2Conflict, false);
+            Directory.CreateDirectory(dev2Conflict);
+            File.WriteAllText(Path.Combine(dev2Conflict, "stale-user.txt"), "stale");
+            var wrongReuseTarget = Path.Combine(Path.GetTempPath(), "coax-mw-wrong-reuse-" + tag);
+            Directory.CreateDirectory(wrongReuseTarget);
+            File.WriteAllText(Path.Combine(wrongReuseTarget, "wrong.txt"), "wrong");
+            var dev2Extra = Path.Combine(worktrees, "dev2", "extra");
+            var reuseWrongJunction = await MwCreateJunctionAsync(dev2Extra, wrongReuseTarget);
+            var dev2Fresh = Path.Combine(worktrees, "dev2", "fresh");
+            var dev2FreshMissingBefore = !Directory.Exists(dev2Fresh) && !File.Exists(dev2Fresh);
+            var conflictSlotBeforeReuse = MasterWorkerStore.FindSlotByName(probeWs, "dev2");
+            var sessionsBeforeReuse = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            await Task.Delay(60);
+            var reuseSendRaw = "Worker 探针：既有 Worker 复用刷新 [mock-stop:end_turn]";
+            var reuseSend = await MwToolAsync(vm, probeWs, "worker_send", new JsonObject
+            {
+                ["worker"] = "dev2",
+                ["message"] = reuseSendRaw,
+                ["wait"] = true,
+                ["timeoutMs"] = 30000,
+            });
+            var reuseSharedAfter = Directory.Exists(dev2Shared) &&
+                                   MwSamePath(MwJunctionTarget(dev2Shared), sharedMaster) &&
+                                   Directory.GetCreationTimeUtc(dev2Shared) == dev2SharedCreatedUtc &&
+                                   Directory.GetLastWriteTimeUtc(dev2Shared) == dev2SharedWriteUtc;
+            var reuseConflictTarget = MwJunctionTarget(dev2Conflict);
+            var reuseConflictRead = File.Exists(Path.Combine(dev2Conflict, "master.txt"))
+                ? File.ReadAllText(Path.Combine(dev2Conflict, "master.txt")) : "";
+            var reuseConflictUserGone = !File.Exists(Path.Combine(dev2Conflict, "stale-user.txt"));
+            var reuseExtraTarget = MwJunctionTarget(dev2Extra);
+            var reuseWrongIntact = File.Exists(Path.Combine(wrongReuseTarget, "wrong.txt")) &&
+                                   !File.Exists(Path.Combine(wrongReuseTarget, "extra.txt"));
+            var reuseFreshTarget = MwJunctionTarget(dev2Fresh);
+            var reuseFreshRead = File.Exists(Path.Combine(dev2Fresh, "fresh.txt"))
+                ? File.ReadAllText(Path.Combine(dev2Fresh, "fresh.txt")) : "";
+            var dev2KeepAfter = File.Exists(Path.Combine(unconfiguredKeep, "keep.txt")) &&
+                                File.ReadAllText(Path.Combine(unconfiguredKeep, "keep.txt")) ==
+                                "keep-unconfigured";
+            var conflictSlotAfterReuse = MasterWorkerStore.FindSlotByName(probeWs, "dev2");
+            var sessionsAfterReuse = vm.ProbeWorkspaceAt(probeWs)?.Sessions.Count ?? -1;
+            var reuseExpectedMessage = $"你是Worker在项目{displayName}的dev2工作区工作\n\n{reuseSendRaw}";
+            var reuseAgentText = vm.ProbeSessionAgentText(probeWs, conflictLocal);
+            Check("MW14e/existing-worker-reuse-refresh",
+                reuseSend.IsError == false && reuseSend.Structured["ok"]?.GetValue<bool>() == true &&
+                reuseSharedAfter &&
+                MwSamePath(reuseConflictTarget, conflictMaster) && reuseConflictRead == "from-master-conflict" &&
+                reuseConflictUserGone &&
+                dev2FreshMissingBefore && MwSamePath(reuseFreshTarget, reuseFreshMaster) &&
+                reuseFreshRead == "fresh-from-master" &&
+                reuseWrongJunction.Ok && MwSamePath(reuseExtraTarget, reuseExtraMaster) && reuseWrongIntact &&
+                dev2KeepAfter &&
+                conflictSlotBeforeReuse is { Role: "worker" } &&
+                conflictSlotAfterReuse is { Role: "worker" } &&
+                conflictSlotAfterReuse.SessionLocalId == conflictSlotBeforeReuse.SessionLocalId &&
+                conflictSlotAfterReuse.SessionAgentId == conflictSlotBeforeReuse.SessionAgentId &&
+                sessionsAfterReuse == sessionsBeforeReuse &&
+                reuseAgentText == reuseExpectedMessage,
+                $"send='{Shorten(reuseSend.Structured.ToJsonString(), 130)}' " +
+                $"sharedRetained={reuseSharedAfter} conflictTarget='{reuseConflictTarget}' read='{reuseConflictRead}' " +
+                $"staleGone={reuseConflictUserGone} freshBefore={dev2FreshMissingBefore} " +
+                $"freshTarget='{reuseFreshTarget}' freshRead='{reuseFreshRead}' " +
+                $"wrongJunction={reuseWrongJunction.Ok} extraTarget='{reuseExtraTarget}' wrongIntact={reuseWrongIntact} " +
+                $"keep={dev2KeepAfter} sessions={sessionsBeforeReuse}->{sessionsAfterReuse} " +
+                $"agentEq={reuseAgentText == reuseExpectedMessage}");
+            Save();
+            try { if (Directory.Exists(wrongReuseTarget)) Directory.Delete(wrongReuseTarget, true); } catch (Exception) { /* 临时目录 */ }
+
+            // ── MW14f：既有 Worker 从历史重开（载入路径）同样按当前配置刷新链接 ──
+            var dev2Worktree = Path.Combine(worktrees, "dev2");
+            var seededDev2 = MwSeedSummary(dev2Worktree, conflictSessionId, "探针 dev2 历史", seededSummaryDirs);
+            if (Directory.Exists(dev2Shared)) Directory.Delete(dev2Shared, false);
+            Directory.CreateDirectory(dev2Shared);
+            File.WriteAllText(Path.Combine(dev2Shared, "reopen-stale.txt"), "stale");
+            var dev2Close = await Dispatcher.UIThread.InvokeAsync(() => vm.ProbeCloseSession(conflictLocal));
+            var dev2Closed = await MwWaitAsync(() => vm.ProbeRowCount(conflictLocal) < 0 &&
+                vm.ProbeWorkspaceAt(probeWs)?.Sessions.Any(r => r.LocalId == conflictLocal) == false, 15000);
+            if (conflictSessionId.Length > 0)
+                await Dispatcher.UIThread.InvokeAsync(() => { _ = vm.ProbeOpenSessionByIdAsync(conflictSessionId); });
+            var reopenedDev2Local = conflictSessionId.Length > 0
+                ? await vm.ProbeWaitSessionByAgentIdAsync(probeWs, conflictSessionId, 60000) : "";
+            if (reopenedDev2Local.Length > 0) dev2Local = reopenedDev2Local;
+            var reopenedDev2Info = reopenedDev2Local.Length > 0
+                ? vm.ProbeSessionSlotInfo(probeWs, reopenedDev2Local) : "<missing>";
+            var dev2SlotAfterReopen = MasterWorkerStore.FindSlotByName(probeWs, "dev2");
+            Check("MW14f/existing-worker-reopen-refresh",
+                seededDev2 != null && dev2Close && dev2Closed &&
+                MwSamePath(MwJunctionTarget(dev2Shared), sharedMaster) &&
+                !File.Exists(Path.Combine(dev2Shared, "reopen-stale.txt")) &&
+                File.Exists(Path.Combine(dev2Shared, "shared.txt")) &&
+                reopenedDev2Local.Length > 0 &&
+                reopenedDev2Info.Contains("role=worker") && reopenedDev2Info.Contains("slot=dev2") &&
+                dev2SlotAfterReopen is { Role: "worker" } &&
+                dev2SlotAfterReopen.SessionAgentId == conflictSessionId,
+                $"seeded={seededDev2 != null} close={dev2Close}/{dev2Closed} " +
+                $"sharedTarget='{MwJunctionTarget(dev2Shared)}' staleGone={!File.Exists(Path.Combine(dev2Shared, "reopen-stale.txt"))} " +
+                $"reopened='{reopenedDev2Local}' info='{Shorten(reopenedDev2Info, 110)}' " +
+                $"slot=(role={dev2SlotAfterReopen?.Role},agent='{dev2SlotAfterReopen?.SessionAgentId}')");
             Save();
             var delRefresh = await MwToolAsync(vm, probeWs, "worker_delete",
                 new JsonObject { ["worker"] = refreshWorker });
@@ -2864,7 +3011,7 @@ public partial class MainWindow
             CopyEvidenceFile(MasterWorkerStore.ConfigPath(probeWs), "91-master-worker-final.master-worker.json");
             CopyEvidenceFile(Path.Combine(probeWs, ".wci", "master-worker", "notifications.jsonl"),
                 "91-master-worker-final.notifications.jsonl");
-            foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal, extraLocal })
+            foreach (var local in new[] { masterLocal, workerLocal, autoDev0Local, autoDev1Local, reopenedLocal, normalLocal, extraLocal, dev2Local })
             {
                 if (string.IsNullOrEmpty(local) || _vm is not { } closing || closing.ProbeRowCount(local) < 0) continue;
                 try
