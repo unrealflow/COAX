@@ -88,12 +88,6 @@ public partial class MainWindowViewModel
             : null;
     }
 
-    /// <summary>mock / 探针入口：立即扫一遍 TODO 队列（只读）。</summary>
-    internal void AgentScanTodoNow() => _todoWatcher?.Scan();
-
-    /// <summary>mock / 探针入口：伪造应用内最后输入时刻（观察窗取消判定）。</summary>
-    internal static void AgentTouchInput(DateTimeOffset at) => AgentInputClock.Shared.OverrideLastInput(at);
-
     // ───────────────────────────── TODO 监视 ─────────────────────────────
 
     /// <summary>监视范围：驻留工作区 + <c>WorkspaceLauncher.List()</c>；非驻留工作区只读队列，不建运行时。</summary>

@@ -36,17 +36,11 @@ public partial class MainWindowViewModel
     /// <summary>R4：客户端级进程额度（跨工作区 primary + worker 观测值）。</summary>
     internal string ProbeProcessBudget => ProcessBudget.Shared.Describe();
 
-    /// <summary>R4：全部驻留工作区里的未回收会话（额度口径）。</summary>
-    internal IReadOnlyList<string> ProbeLiveSessions() =>
-        LiveSessions().Select(x => $"{Path.GetFileName(x.State.Cwd)}:{x.Runtime.LocalId}").ToList();
-
     internal Task ProbeNewSessionAsync() => CreateSessionAsync(null);
 
     internal Task<SendDispatchResult> ProbeSendAsync(string text) => SendTextWithResultAsync(text);
 
     internal Task ProbeReclaimIdleAsync() => EnforceSessionCapAsync(TimeSpan.Zero);
-
-    internal Task ProbeCapAsync() => EnforceSessionCapAsync();
 
     internal bool ProbeActivate(string localId)
     {
@@ -55,28 +49,6 @@ public partial class MainWindowViewModel
         ActivateSession(runtime);
         return true;
     }
-
-    /// <summary>探针：把一条工作区会话登记进派发观察窗（与 Super <c>create_session</c> 后的登记同一处）。</summary>
-    internal bool ProbeTrackDispatchedSession(string localId)
-    {
-        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
-        if (runtime is null) return false;
-        TrackDispatchedSession(_state, runtime, runtime.TrajectoryTitle);
-        return true;
-    }
-
-    /// <summary>探针：结束一个助手回合，为它开一个观察窗（真实回合结束时走同一处）。</summary>
-    internal void ProbeNoteDispatchedTurnEnded(string localId, DispatchedTurnStatus status, string lastAssistant)
-    {
-        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
-        if (runtime is null) return;
-        _dispatchTracker?.NoteTurnEnded(_state.Cwd, runtime.LocalId, runtime.SessionId,
-            runtime.TrajectoryTitle, status, lastAssistant);
-    }
-
-    /// <summary>探针：换一个秒级短窗口观察窗；<paramref name="seconds"/> &lt;= 0 恢复默认 5 分钟。</summary>
-    internal void ProbeDispatchTtl(int seconds) =>
-        AttachDispatchTracker(seconds > 0 ? TimeSpan.FromSeconds(seconds) : null);
 
     /// <summary>探针：某会话绑定的 TODO（<c>create_session(todoId)</c> 之后）；未绑定返回空串。</summary>
     internal string ProbeBoundTodoOf(string cwd, string localId) =>
@@ -113,16 +85,6 @@ public partial class MainWindowViewModel
         }
     }
 
-    /// <summary>探针：离开 Super 表面并投影回当前工作区会话（Live 档收尾用，不建会话）。</summary>
-    internal void ProbeLeaveSuperSurface()
-    {
-        if (!_superSurfaceActive) return;
-        DeactivateSuperSurface();
-        SuperSurfaceRouting.EnterComposer(Composer, _activeSession);
-        RestoreSessionSurface();
-        SessionViewChanged?.Invoke(_activeSession);
-    }
-
     /// <summary>
     /// 探针：模拟工作区活动会话的一次实时 usage 更新（走生产 <c>Apply</c> 路由）。
     /// 用于核对「中栏显示 Super 时，后台会话不得改写输入栏的用量环」。
@@ -147,12 +109,6 @@ public partial class MainWindowViewModel
         ApplySessionContextWindow(target, tokens);
         return true;
     }
-
-    /// <summary>探针：真实组合根装配出的 Agent 工具名（命令面 §1.2 的三件套是否真的挂上）。</summary>
-    internal IReadOnlyList<string> ProbeAgentToolNames =>
-                _superTools is { } tools && _superCapability is { } capability
-            ? capability.BuildTools().Select(entry => entry.Name).Where(name => name.Length > 0).ToList()
-: [];
 
     /// <summary>
     /// 探针：走能力通道的 JSON-RPC 分发（Bearer 鉴权 → tools/list → tools/call），不触网。
@@ -236,19 +192,12 @@ public partial class MainWindowViewModel
 
     internal bool ProbeAgentHasPredicate(string name) => _superRegistry?.HasApprovalPredicate(name) ?? false;
 
-    internal CoaxCommandRegistry? ProbeAgentRegistry => _superRegistry;
-
     /// <summary>探针：收口仍未决的命令审批卡（取证失败时不让待决调用挂在 10 分钟截止时间上）。</summary>
     internal void ProbeAgentCancelApprovals()
     {
         CancelPendingCommandApprovals("Cancelled — command not executed");
         CancelPendingAgentPermissions("Cancelled — request not executed");
     }
-
-    /// <summary>探针：Agent 运行时与压缩读数。</summary>
-    internal SessionRuntime? ProbeAgentRuntime => _superSession?.Runtime;
-
-    internal int ProbeAgentTurnCount => _superSession?.TurnCountForProbe ?? 0;
 
     /// <summary>
     /// 探针：按生产用量采集路径喂一个「工具循环」（N 次调用、同一 prompt），
@@ -259,8 +208,6 @@ public partial class MainWindowViewModel
 
     internal (int Calls, long Input, long LastPrompt, long? Context) ProbeAgentUsage =>
         _superSession?.ProbeUsageSnapshot ?? default;
-
-    internal int ProbeAgentStoredCompactions => _superStore?.LoadSnapshot().Compactions.Count ?? 0;
 
     internal IReadOnlyList<string> ProbeSessionList() => Sessions.Select(s =>
         $"{s.SessionId} title='{s.Title}' pinned={_pinnedSessions.Contains(s.SessionId)}").ToList();
@@ -433,12 +380,6 @@ public partial class MainWindowViewModel
     /// <summary>检查器报文桶数（取证：回收后应与通道列表一致，不随历史会话累积）。</summary>
     internal int ProbeInsBufferCount => Inspector.BufferCount;
 
-    /// <summary>页头探针（保留实例标识；胶囊已随盾牌移除）。</summary>
-    internal string ProbeReviewGoal() =>
-        ReviewLoop.Snapshot().Goal is { } goal
-            ? $"{goal.Status}:{goal.MessageId ?? "-"}:{goal.Reason ?? "-"}"
-            : "<none>";
-
     /// <summary>复核回路服务实例标识：按工作区各一份，不随切换复用。</summary>
     internal int ProbeReviewLoopId => ReviewLoop.GetHashCode();
 
@@ -490,11 +431,6 @@ public partial class MainWindowViewModel
 
     internal int ProbeRowCount(string localId) =>
         _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId)?.Rows.Count ?? -1;
-
-    /// <summary>探针：Super 全局会话里是否存在包含该文本的系统行（重载 / 失败提示的可见证据）。</summary>
-    internal bool ProbeSuperHasSystemRow(string text) =>
-        _superRuntime is { } runtime &&
-        runtime.Rows.OfType<SystemRow>().Any(row => row.Text.Contains(text, StringComparison.Ordinal));
 
     /// <summary>探针：Super 会话的 user / assistant 行数（重载前后不变即历史未丢）。</summary>
     internal (int User, int Assistant) ProbeSuperHistoryCounts() =>
@@ -792,22 +728,6 @@ public partial class MainWindowViewModel
             };
         }
         return total;
-    }
-
-    /// <summary>S3：会话流里最后一条朗读正文的字符数（后台继续产出时它在增长）。</summary>
-    internal int ProbeStreamLength(string localId)
-    {
-        var runtime = _sessionRuntimes.FirstOrDefault(r => r.LocalId == localId);
-        if (runtime is null) return -1;
-        for (var i = runtime.Rows.Count - 1; i >= 0; i--)
-        {
-            switch (runtime.Rows[i])
-            {
-                case AssistantRow a: return a.Text?.Length ?? 0;
-                case ThoughtRow th: return th.Text?.Length ?? 0;
-            }
-        }
-        return 0;
     }
 
     /// <summary>S3：某会话当前的末行摘要（切走 / 切回比对连续性）。</summary>

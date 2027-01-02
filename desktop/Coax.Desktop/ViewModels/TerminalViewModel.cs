@@ -334,10 +334,6 @@ public sealed partial class TerminalRow : ObservableObject
 
     // 选区 / 光标 / 搜索命中画刷：主题色由 TerminalThemeDefaults 统一下发（浅色右栏也够对比度）。
     internal static UiBrush SelectionBrush => TerminalThemeDefaults.Selection;
-    internal static UiBrush MatchBrush => TerminalThemeDefaults.Match;
-    internal static UiBrush CursorBrush => TerminalThemeDefaults.Cursor;
-    internal static UiBrush CursorTextBrush => TerminalThemeDefaults.CursorText;
-    internal static UiBrush UnfocusedCursorBrush => TerminalThemeDefaults.UnfocusedCursor;
 }
 
 /// <summary>终端文本快照（<c>terminal_snapshot</c>）：字符网格尺寸 + 文本 + 是否被字符上限截断。</summary>
@@ -1691,13 +1687,6 @@ public partial class TerminalViewModel : ObservableObject
     }
 
     // ── 命令导航（OSC 133）──
-
-    [RelayCommand]
-    private void JumpToLastPrompt()
-    {
-        var starts = PromptStarts;
-        if (starts.Count > 0) ScrollToLineRequested?.Invoke(starts[^1]);
-    }
 
     [RelayCommand]
     private void JumpToPreviousPrompt()

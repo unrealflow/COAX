@@ -1331,16 +1331,6 @@ public sealed class SessionController
     private long _lastStreamFlushTick;
     private volatile bool _streamFlushPending;
 
-    internal bool StreamFlushPendingForTest => _streamFlushPending;
-    internal bool FlushRetryPendingForTest => Volatile.Read(ref _flushRetry) != 0;
-    internal bool FlushScheduledForTest => Volatile.Read(ref _flushScheduled) != 0;
-
-    internal void FlushStreamingRowsThrottledForTest() => FlushStreamingRowsThrottled();
-
-    internal void ScheduleFlushRetryForTest() => ScheduleFlushRetry();
-
-    internal void ScheduleFlushForTest() => ScheduleFlush();
-
     /// <summary>把流式行缓冲的文本按片写回（G4）：分片进 StringBuilder，片尾只赋值一次。</summary>
     private static void FlushStreamingRows(SessionRuntime runtime)
     {

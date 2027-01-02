@@ -521,52 +521,6 @@ internal static class Program
     internal static void ProbeBuildMarker() { }
 #endif
 
-    /// <summary>测试缝（U-01）：把静态参数恢复为默认值，避免参数解析用例互相串扰。</summary>
-    internal static void ResetArgsForTest()
-    {
-        AutoRunPrompt = null;
-        StartupCwd = null;
-        WireLogDirectory = null;
-        AgentPath = null;
-        AgentId = null;
-        UseMockAgent = false;
-        SshTarget = null;
-        SshPort = 0;
-        SshIdentity = null;
-        AttachPath = null;
-        AutoElicitSeconds = 0;
-        ExitAfterSeconds = 0;
-        MemSoakTurns = 0;
-        MemSoakInput = false;
-        MemSoakImages = null;
-        MemSoakMinimizeAt = 0;
-        AbRuntime = null;
-        AbRuntimeTarget = "";
-        AbRuntimeAtSec = 0;
-        MemSoakScrollProbeMs = 0;
-        MemSoakEarlierPages = 0;
-        MemSoakScrollStopSec = 0;
-        MemSoakSecondSession = null;
-        MemSoakGcAt = 0;
-        MemSoakCancelSecond = false;
-        MemReplaySession = null;
-        MemReplayPerMinute = 20;
-        MemReplayMinutes = 30;
-        MemReplayGapMs = 0;
-        MemReplayAll = false;
-        ShotDirectory = null;
-        ShotWaitSeconds = 3;
-        ShotExit = false;
-        ShotTimeline = [];
-        ShotQuiet = false;
-        LoadSessionId = null;
-        GrokHome = null;
-        UseLeader = true;
-        LeaderPipe = null;
-        LeaderSocket = null;
-        StartupFile = null;
-    }
-
     /// <summary>
     /// 用命名互斥体判定第一个实例：互斥体在进程退出（含崩溃）时由内核释放，
     /// 不需要靠「探测管道失败」来推断，第一实例因此不付连接超时。
@@ -724,9 +678,6 @@ internal static class Program
     private static readonly object ExitGate = new();
     private static System.Timers.Timer? _exitTimer;
 
-    /// <summary>测试缝（U-02）：触发后是否还有存活计时器。</summary>
-    internal static bool ExitTimerPendingForTest => _exitTimer is not null;
-
     /// <summary>以 <c>--exit-after</c> 到点自动退出（无人值守取证）。重复调用幂等。</summary>
     public static void ScheduleExit()
     {
@@ -760,17 +711,6 @@ internal static class Program
                 }
             };
             timer.Start();
-        }
-    }
-
-    /// <summary>测试缝（U-02）：释放计时器并清字段。</summary>
-    internal static void ResetExitTimerForTest()
-    {
-        lock (ExitGate)
-        {
-            _exitTimer?.Stop();
-            _exitTimer?.Dispose();
-            _exitTimer = null;
         }
     }
 

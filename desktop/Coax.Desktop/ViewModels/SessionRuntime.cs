@@ -187,9 +187,6 @@ public sealed class SessionRuntime
     /// <summary>当前行数上限 = 常规上限 + 用户已翻出的历史（封顶 <see cref="MaxRevealedRows"/>）。</summary>
     private int RowLimit => MaxRows + Math.Min(RevealedRows, MaxRevealedRows);
 
-    /// <summary>测试缝：当前行数上限。</summary>
-    internal int RowLimitForTest => RowLimit;
-
     /// <summary>当前正文字符上限 = 常规上限 + 用户已翻出的历史正文。</summary>
     private long CharLimit => MaxRowCharsTotal + RevealedChars;
 
@@ -508,8 +505,6 @@ public sealed class SessionRuntime
     /// <summary>门控版预算每 N 片做一次全表校正（8 ms 片 × 32 ≈ 256 ms）。</summary>
     private const int BudgetReconcileSlices = 32;
 
-    internal long BudgetFullScansForTest => Interlocked.Read(ref _budgetFullScans);
-
     /// <summary>
     /// 全会话保留的正文总量上限（字符）：行数达标也可能被几行大工具输出撑爆。
     /// 真实会话回放（117 MB / 2.4 万条更新）实测：4M 字符时托管活堆到 184 MB，
@@ -790,30 +785,10 @@ public sealed class SessionRuntime
         });
     }
 
-    internal int CompactionFailuresForTest => _compactionFailures;
-
     internal string? LastCompactionTraceForTest { get; private set; }
-
-    internal long CompactionRetryAtForTest => _compactionRetryAt;
-
-    internal long LastCompactionSentAtForTest => _lastCompactionSentAt;
-
-    internal int LastCompactionTurnsForTest => _lastCompactionTurns;
 
     /// <summary>测试缝：替换真实压缩调用（Session 为 init 且无接口，与 PromptOverride 同口径）。</summary>
     internal Func<string, CancellationToken, Task<GrokCompactOutcome>>? CompactOverrideForTest { get; set; }
-
-    internal bool CompactionUnsupportedForTest => _compactionUnsupported;
-
-    internal void RequestAgentCompactionForTest() => RequestAgentCompaction();
-
-    internal void SetCompactionStateForTest(int turns, string summary)
-    {
-        _compaction.Restore(turns, summary);
-        _lastCompactionSentAt = 0;
-    }
-
-    internal void ClearCompactionRetryForTest() => _compactionRetryAt = 0;
 
     private long _lastCompactionSentAt;
     private int _lastCompactionTurns;
@@ -850,9 +825,6 @@ public sealed class SessionRuntime
         }
     }
 
-    /// <summary>测试缝：按给定上限走一次工具正文落盘，验证增量记账与全量扫描一致。</summary>
-    internal void EnforceToolOutputBudgetForTest(long limit) => EnforceToolOutputBudget(limit);
-
     /// <summary>重算保留行的正文总量；工具正文在行创建后增长，增量记账会低估。</summary>
     private void RecomputeRowChars()
     {
@@ -877,17 +849,6 @@ public sealed class SessionRuntime
         foreach (var row in Rows)
             if (row is ToolRow tool) owned += tool.OutputMemoryChars;
         Interlocked.Exchange(ref _ownedOutputChars, owned);
-    }
-
-    /// <summary>测试缝：全量重算当前工具正文占用（不写回缓存），用于核对增量记账。</summary>
-    internal long OwnedOutputCharsCachedForTest => OwnedOutputChars();
-
-    internal long OwnedOutputCharsRecomputedForTest()
-    {
-        long owned = 0;
-        foreach (var row in Rows)
-            if (row is ToolRow tool) owned += tool.OutputMemoryChars;
-        return owned;
     }
 
     /// <summary>视图未回报已实现行数时的兜底：视口 + 少量 overscan 的量级。</summary>
@@ -932,8 +893,6 @@ public sealed class SessionRuntime
     /// 头部行未必都在渲染窗口里，多轮收敛即可，避免按单份估算一次裁过头。
     /// </summary>
     private int _trimToBytesPasses;
-
-    internal int TrimToBytesPassesForTest => _trimToBytesPasses;
 
     private void TrimToBytes(long budget)
     {

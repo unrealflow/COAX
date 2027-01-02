@@ -32,10 +32,8 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(NotificationChannelsPage));
     }
 
-    [RelayCommand]
     private void OpenChannelsPage() => ShowMainPanel(MainPanel.Channels);
 
-    [RelayCommand]
     private void CloseChannelsPage()
     {
         if (CurrentMainPanel == MainPanel.Channels) ShowMainPanel(MainPanel.Conversation);

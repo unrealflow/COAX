@@ -297,8 +297,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     internal int ProbeJsonCards => _parser.Blocks.Count(b => b is MdJsonBlock);
 
-    internal int ProbeCodeFences => _parser.Blocks.Count(b => b is MdCodeFence);
-
     /// <summary>Mermaid 图摘要（32-diagram-math 探针）：复用解析器的节点 / 边统计。</summary>
     internal IReadOnlyList<MermaidProbe> ProbeMermaids
     {
@@ -376,9 +374,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         var height = index >= 0 && index < _blockHeights.Count ? _blockHeights[index] : 0;
         return new Rect(0, y, _lastWidth > 0 ? _lastWidth : Bounds.Width, height);
     }
-
-    internal IReadOnlyList<int> ProbeHeadingLevels =>
-        _parser.Blocks.OfType<MdHeading>().Select(h => h.Level).ToList();
 
     /// <summary>标题枚举（fold 探针的 H4–H6 同框）：级别 / 字号 / 控件内矩形 / 文本。</summary>
     internal IReadOnlyList<HeadingProbe> ProbeHeadings
@@ -645,38 +640,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     // ─────────────────────────── 测试缝（U-09） ───────────────────────────
 
-    /// <summary>测试缝：当前解析后的块实例序列（顺序即块下标）。</summary>
-    internal IReadOnlyList<MdBlock> BlocksForTest => _parser.Blocks;
-
-    /// <summary>测试缝：按指定宽度走排版（与 MeasureOverride 同一路径，不需要已挂可视树）。</summary>
-    internal void MeasureForTest(double width) => MeasureMarkdown(new Size(width, double.PositiveInfinity));
-
-    /// <summary>测试缝：按指定宽度走排版并返回 DesiredSize（核对 ShrinkToContent 的宽度）。</summary>
-    internal Size MeasureSizeForTest(double width) => MeasureMarkdown(new Size(width, double.PositiveInfinity));
-
-    /// <summary>测试缝：表格布局里的单元格 TextLayout 引用（行优先，含新增 / 变化行）。</summary>
-    internal IReadOnlyList<TextLayout> CellLayoutsForTest(MdBlock block)
-    {
-        var layout = LayoutFor(block);
-        if (layout is null || layout.Kind != BlockKind.Table) return [];
-        var result = new List<TextLayout>(layout.Cells.Count);
-        foreach (var cell in layout.Cells) result.Add(cell.Layout);
-        return result;
-    }
-
-    /// <summary>测试缝：表格布局里的单元格条目引用（核对前缀 SelectionEntry 复用）。</summary>
-    internal IReadOnlyList<object> CellEntriesForTest(MdBlock block)
-    {
-        var layout = LayoutFor(block);
-        if (layout is null || layout.Kind != BlockKind.Table) return [];
-        var result = new List<object>(layout.Cells.Count);
-        foreach (var cell in layout.Cells)
-        {
-            if (cell.Entry is { } entry) result.Add(entry);
-        }
-        return result;
-    }
-
     /// <summary>测试缝：选区锚点稳定标识。</summary>
     internal (MdBlock Block, int Row, int Column, int CharIndex)? AnchorIdentityForTest =>
         _selAnchorIdentity is { } id ? (id.Block, id.Row, id.Column, id.CharIndex) : null;
@@ -689,16 +652,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
     internal (int AnchorBlock, int AnchorChar, int FocusBlock, int FocusChar) SelectionIndicesForTest =>
         (_selAnchorBlock, _selAnchorChar, _selFocusBlock, _selFocusChar);
 
-    /// <summary>测试缝：规范化后的已解析正文（不含挂起尾部）。</summary>
-    internal string BuiltTextForTest => _builtText;
-
-    /// <summary>测试缝：自选路径写选区（与按下 / 自拖共用同一入口）。</summary>
-    internal void SelfSelectForTest(int anchorBlock, int anchorChar, int focusBlock, int focusChar) =>
-        SetSelfSelection(anchorBlock, anchorChar, focusBlock, focusChar);
-
-    /// <summary>测试缝：双击词选路径。</summary>
-    internal void SelectWordAtForTest(int entryIndex, int character) => SelectWordAt(entryIndex, character);
-
     // ─────────────────────────── 测试缝（U-10 / U-11 / U-12） ───────────────────────────
 
     internal int ParseRunsForTest { get; private set; }
@@ -707,11 +660,7 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
 
     internal int CursorWritesForTest { get; private set; }
 
-    internal int HitBlocksVisitedForTest => _hitBlocksVisited;
-
     internal bool HitUsedFullScanForTest => _hitUsedFullScan;
-
-    internal ModelRunSource? RunSourceForTest(MdBlock block) => LayoutFor(block)?.Source;
 
     internal IReadOnlyList<(MdBlock Block, Rect Rect)> CopyButtonRectsForTest
     {
@@ -734,82 +683,17 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
         }
     }
 
-    internal int CodeLinesDrawnForTest => _codeLinesDrawnThisFrame;
-
-    internal int CodeLinesTotalForTest => _codeLinesTotalThisFrame;
-
-    internal int RunPropertiesCacheCountForTest => _runPropsCache.Count;
-
-    internal bool TryHitEntryForTest(Point local, out int entryIndex, out int character) =>
-        TryHitEntry(local, out entryIndex, out character);
-
-    internal bool TryHitEntryFullScanForTest(Point local, out int entryIndex, out int character) =>
-        TryHitEntryFull(local, out entryIndex, out character);
-
-    internal void UpdateHoverForTest(Point local) => UpdateHover(local);
-
-    internal void SetVisibleForTest(bool visible)
-    {
-        _testVisibilityActive = true;
-        _testAttached = true;
-        _testVisible = visible;
-        _wasVisible = visible;
-        OnVisibilityChanged();
-    }
-
     /// <summary>U-19 测试缝：无头进程里模拟可视视口（内容坐标矩形）；null 恢复按 Bounds / 可视树计算。</summary>
     internal void SetViewportForTest(Rect? viewport) => _testViewport = viewport;
 
     /// <summary>U-19 测试缝：当前裁剪保留的块下标区间与指定块当前缓存布局宽度。</summary>
     internal (int Start, int End) RetainedLayoutRangeForTest => RetentionBlockRange();
 
-    internal double? LayoutWidthForTest(int blockIndex) =>
-        blockIndex >= 0 && blockIndex < _parser.Blocks.Count &&
-        _layouts.TryGetValue(_parser.Blocks[blockIndex], out var layout)
-            ? layout.Width
-            : null;
-
-    internal void FlushPendingRebuildForTest()
-    {
-        _testVisibilityActive = true;
-        _testAttached = true;
-        _testVisible = true;
-        _wasVisible = true;
-        if (!_pendingRebuild) return;
-        _pendingRebuild = false;
-        Rebuild();
-    }
-
-    internal void DetachForTest()
-    {
-        _testVisibilityActive = true;
-        _testAttached = false;
-        HandleDetachedFromTree();
-    }
-
     internal void AttachForTest()
     {
         _testVisibilityActive = true;
         _testAttached = true;
         HandleAttachedToTree();
-    }
-
-    internal void ThemeResourcesChangedForTest() => OnThemeResourcesChanged();
-
-    internal void RestartImagesForTest() => RestartImages();
-
-    internal object? ImageStateForTest(MdBlock block) =>
-        _images.TryGetValue(block, out var state) ? state : null;
-
-    internal bool InstallImageLeaseForTest(MdBlock block, ImageDecoder.ImageLease lease)
-    {
-        if (!_parser.Blocks.Contains(block)) return false;
-        var state = new ImageState("", "");
-        state.Bitmap = lease.Bitmap;
-        state.Lease = lease;
-        state.Cts = new CancellationTokenSource();
-        _images[block] = state;
-        return true;
     }
 
     internal readonly record struct CacheCounts(
@@ -822,13 +706,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             BlockHeights == 0 && BlockIndices == 0 && VisibleButtons == 0;
     }
 
-    internal CacheCounts CacheCountsForTest => new(
-        _entries.Count, _entryByBlock.Count, _entryByCell.Count, _entryIndex.Count, _layouts.Count,
-        _heights.Count, _images.Count, _entryCache.Count, _blockRemap.Count, _tops.Count, _blockHeights.Count,
-        _blockIndices.Count, _visibleButtons.Count);
-
-    internal int BlockIndexCountForTest => _blockIndices.Count;
-
     internal readonly record struct InteractionSnapshot(
         bool HoverLayout, int ActiveButton, bool BarLayout, bool BarVertical, bool BarPointer,
         bool SelfDragging, bool SelfPointer, bool BarCaptured, bool SelfCaptured)
@@ -837,38 +714,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             !HoverLayout && ActiveButton < 0 && !BarLayout && !BarVertical && !BarPointer &&
             !SelfDragging && !SelfPointer && !BarCaptured && !SelfCaptured;
     }
-
-    internal InteractionSnapshot InteractionStateForTest => new(
-        _hoverLayout is not null,
-        _activeButton,
-        _barLayout is not null,
-        _barVertical,
-        _barPointer is not null,
-        _selfDragging,
-        _selfPointer is not null,
-        _barPointer is not null && ReferenceEquals(_barPointer.Captured, this),
-        _selfPointer is not null && ReferenceEquals(_selfPointer.Captured, this));
-
-    internal bool BeginBarDragForTest(IPointer pointer, int blockIndex, bool vertical)
-    {
-        if (blockIndex < 0 || blockIndex >= _parser.Blocks.Count) return false;
-        var layout = LayoutFor(_parser.Blocks[blockIndex]);
-        if (layout is null) return false;
-        _barLayout = layout;
-        _barVertical = vertical;
-        _barPointer = pointer;
-        pointer.Capture(this);
-        return true;
-    }
-
-    internal void SetSelfDragForTest(IPointer pointer)
-    {
-        _selfDragging = true;
-        _selfPointer = pointer;
-        pointer.Capture(this);
-    }
-
-    internal void ReleaseParsedStateForTest() => ReleaseParsedState();
 
     internal bool IsLinkHit(Point hostPoint)
     {
@@ -2936,9 +2781,6 @@ public sealed class MarkdownView : Control, ITranscriptTextTarget
             box.Draw(context, _brush, _pen, origin.X + 1, origin.Y + box.B + 1);
         }
     }
-
-    private InlineMathRun MathRun(string latex, double size) =>
-        new(MathParser.Parse(latex, Math.Max(8, size), false), _style.Fg);
 
     private Typeface NormalTypeface() => new(_style.Ui, FontStyle.Normal, FontWeight.Normal);
 

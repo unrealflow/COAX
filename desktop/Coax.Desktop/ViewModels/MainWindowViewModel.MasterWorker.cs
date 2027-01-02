@@ -930,9 +930,6 @@ public partial class MainWindowViewModel
                $"busy={runtime.Busy} state={runtime.StatusState} prompt='{runtime.LastPrompt}'";
     }
 
-    internal string ProbeSessionLastPrompt(string cwd, string localId) =>
-        ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId)?.LastPrompt ?? "";
-
     internal string ProbeSessionStatusOf(string cwd, string localId)
     {
         var runtime = ProbeWorkspaceAt(cwd)?.Sessions.FirstOrDefault(r => r.LocalId == localId);
@@ -1039,7 +1036,5 @@ public partial class MainWindowViewModel
         return "";
     }
 
-    internal Task ProbeWaitSessionIdleInAsync(string cwd, string localId, int timeoutMs) =>
-        ProbeWaitTurnIdleInAsync(cwd, localId, timeoutMs);
 #endif
 }

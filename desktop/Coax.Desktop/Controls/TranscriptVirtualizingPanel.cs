@@ -166,16 +166,6 @@ namespace Coax.Desktop.Controls
         /// </summary>
         public int LastRealizedIndex => _realizedElements?.LastIndex ?? -1;
 
-        /// <summary>
-        /// Returns the viewport that contains any visible elements
-        /// </summary>
-        internal Rect ViewPort => _viewport;
-
-        /// <summary>
-        /// Returns the extended viewport that contains any visible elements and the additional elements for fast scrolling (viewport * CacheLength * 2)
-        /// </summary>
-        internal Rect LastMeasuredExtendedViewPort => _lastMeasuredExtendedViewport;
-
         protected override Size MeasureOverride(Size availableSize)
         {
             var items = Items;
@@ -752,10 +742,6 @@ namespace Coax.Desktop.Controls
             return _realizedElements?.Elements ?? Array.Empty<Control>();
         }
 
-        internal int RealizedVersion => _realizedVersion;
-
-        internal int RealizedSnapshotBuildsForTest => _realizedSnapshotBuilds;
-
         /// <summary>已实现顶层行的有序快照（行下标 + 行对象 + 容器）；随实现区间变化按版本重建。</summary>
         internal IReadOnlyList<(int Index, TranscriptRow Row, Control Container)> RealizedRowSnapshot
         {
@@ -800,42 +786,10 @@ namespace Coax.Desktop.Controls
                    $"viewport={_viewport.Top:0}..{_viewport.Bottom:0}";
         }
 
-        internal double SumItemHeightsForTest(IReadOnlyList<object?> items, int from, int toExclusive) =>
-            SumItemHeights(items, from, toExclusive);
-
         internal (int Index, double Position) FindAnchorForTest(double viewportStartU) =>
             _heights.FindAnchor(Items, viewportStartU);
 
-        internal int LastHeightScanForTest => _heights.LastScannedForTest;
-
         internal int ItemCount => Items.Count;
-
-        internal int HeightCacheVersionForTest => _heights.Version;
-
-        internal int HeightPrefixBuildsForTest => _heights.PrefixBuildsForTest;
-
-        internal int HeightCacheCountForTest => _heights.Count;
-
-        internal bool HasHeightForTest(object item) => _heights.Contains(item);
-
-        internal void RecordHeightForTest(object item, double height) => _heights.Record(item, height);
-
-        internal void PruneHeightCacheForTest(IReadOnlyList<object?> items, NotifyCollectionChangedAction action,
-            System.Collections.IList? oldItems) => PruneHeightCache(items, action, oldItems);
-
-        /// <summary>单测缝：注入已实现容器，验证高度缓存与快照版本复用，无需真实布局。</summary>
-        internal void SetRealizedForTest(int firstIndex, IReadOnlyList<Control> elements, int? totalCount = null)
-        {
-            if (totalCount is { } total) _testTotalCount = total;
-            _realizedElements ??= new();
-            _realizedElements.ResetForReuse();
-            for (var i = 0; i < elements.Count; i++)
-                _realizedElements.Add(firstIndex + i, elements[i], i * 100, 100);
-            _realizedVersion++;
-        }
-
-        /// <summary>单测缝：递增实现版本，模拟一次 Measure 后的快照失效。</summary>
-        internal void BumpRealizedVersionForTest() => _realizedVersion++;
 
         // ── U-03：可访问性测试缝与受控播报 ──
 
@@ -855,29 +809,6 @@ namespace Coax.Desktop.Controls
             (FirstRealizedIndex, LastRealizedIndex, TotalItemCount);
 
         internal int FocusedIndexForTest => _focusedIndex;
-
-        internal string LiveAnnouncementForTest => _announcedText;
-
-        internal int RaiseCountForTest => _announceRaiseCount;
-
-        /// <summary>U-03 单测缝：只驱动播报判定，不触碰排版与已实现容器。</summary>
-        internal void NoteItemsChangedForTest(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e) =>
-            NoteTranscriptChanged(items, e);
-
-        /// <summary>U-03：回合封口时由宿主 / 单测触发一次受控播报。</summary>
-        internal void NotifyTurnSealed()
-        {
-            if (_announcementText.Length == 0) _announcementText = BuildAnnouncementText(TotalItemCount);
-            _quietDue = false;
-            StopAnnounceTimer();
-            RaiseAnnouncement(force: true);
-        }
-
-        internal void FlushQuietAnnouncementForTest()
-        {
-            _quietDue = false;
-            RaiseAnnouncement();
-        }
 
         internal void SelectRowForAutomation(TranscriptRow row)
         {

@@ -375,13 +375,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     /// <summary>压缩事件配对：按会话隔离的标记队列与 15 s 同签名去重（重试不重复插卡）。</summary>
     private readonly Services.CompactionPairing _compactionPairing = new();
 
-    /// <summary>本回合累积的助手文本（auto-continue 判定输入；跨 await 读，字符串赋值是原子操作）。</summary>
-    private string _turnAssistantText
-    {
-        get => RenderState?.TurnAssistantText ?? "";
-        set { if (RenderState is { } state) state.TurnAssistantText = value; }
-    }
-
     private Dictionary<string, ToolRow> _toolRows => RenderState?.ToolRows ?? EmptyToolRows;
     private readonly SharedConfig _agentsConfig = SharedConfig.Agents;
     private readonly HibernationService _hibernation;
@@ -541,11 +534,7 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
     private MemoryStore _memory => Runtime.Memory;
     private WorkerPool _workers => Runtime.Workers;
     private WorkflowRunner _workflows => Runtime.Workflows;
-    private McpToolSurface _surface => Runtime.Surface;
     private McpBridge _mcp => Runtime.Mcp;
-    private ViewImageService _viewImage => Runtime.ViewImage;
-    private BrowserCdp _browser => Runtime.Browser;
-
     /// <summary>复核回路：送给 reviewer 的那条链需要 worker 池，因此按需建（见 <see cref="CreateReviewLoop"/>）。</summary>
     private ReviewLoopService ReviewLoop => _state.ReviewLoop ??= CreateReviewLoop(_state);
 
@@ -1301,20 +1290,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         }
         SelectDiffLine(line, extend: false);
         AddDiffAnnotation(line.DisplayIndex, line.DisplayIndex);
-    }
-
-    /// <summary>F2：把评论队列一次发给 agent（跨文件合成一条，复用 composer 的草稿与发送链路）。</summary>
-    [RelayCommand]
-    private async Task SendAnnotationsAsync()
-    {
-        if (!Composer.ComposeAnnotationsForSend())
-        {
-            ShowToast("No inline comments to send");
-            return;
-        }
-        await SendAsync().ConfigureAwait(true);
-        // 发送成功会清空草稿；仍留着说明没发出去（agent 启动失败等），状态保持草稿。
-        if (string.IsNullOrEmpty(InputText)) Composer.MarkAnnotationsSent();
     }
 
     // ── IComposerHost：输入 / 附件 / 模型 / 排队的窗口侧接线 ──
@@ -2471,13 +2446,6 @@ public partial class MainWindowViewModel : ObservableObject, ISidebarHost, IDeta
         if (visible && !_filesPanelVisible && _state.FileTreeIfConstructed is { Loaded: true } tree)
             _ = tree.RefreshGitStatusAsync();
         _filesPanelVisible = visible;
-    }
-
-    /// <summary>收起 details 列（宽度归零、子树保持挂载）；再打开时回到上一个 tab。</summary>
-    private void CloseMainPanels()
-    {
-        WorkbenchOpen = false;
-        DetailsOpen = false;
     }
 
     [ObservableProperty]

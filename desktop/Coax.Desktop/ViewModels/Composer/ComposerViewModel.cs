@@ -1392,10 +1392,6 @@ public sealed partial class ComposerViewModel : ObservableObject
         SetTurnUsage(ContextBudget.MergeLive(_turnUsage, total));
         return true;
     }
-    /// <summary>只拿到标量时的兼容入口（工作区恢复 / 旧调用点）：包成只含 TurnUsed 的用量。</summary>
-    private void SetTurnTokens(long tokens) => SetTurnUsage(
-        tokens > 0 ? new ContextUsage(null, null, null, tokens, null, null, null) : null);
-
     /// <summary>
     /// 分母：优先 agent 为本会话上报的窗口（含 context-window override），否则回落
     /// <c>chatacp.contextWindow</c> 等价缺省（250000，非正数同样回落）。

@@ -93,10 +93,6 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(MailPage));
     }
 
-    [RelayCommand]
-    private void OpenMailPage() => ShowMainPanel(MainPanel.Mail);
-
-    [RelayCommand]
     private void CloseMailPage()
     {
         if (CurrentMainPanel == MainPanel.Mail) ShowMainPanel(MainPanel.Conversation);

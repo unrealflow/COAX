@@ -130,12 +130,6 @@ public abstract partial class TranscriptRow : ObservableObject
     }
 
     /// <summary>
-    /// 被预算裁掉时留存的可重建副本（序列化格式，供单测 / 诊断）；返回 null 表示不可快照，
-    /// 裁剪后即永久丢弃（交互卡片 / 编排卡片这类离开现场就失效的行）。
-    /// </summary>
-    public virtual RowSnapshot? Snapshot() => null;
-
-    /// <summary>
     /// 会话流容器的下外边距（行距）。默认 12px；被相邻组吞并、整行不画的思考行必须归零，
     /// 否则虚拟化面板仍会为它保留 12px 槽位，视觉上出现 39px / 27px 交替的间距。
     /// </summary>
@@ -207,8 +201,6 @@ internal sealed class IncrementalAnsiText
     internal long StrippedCharsForTest { get; private set; }
 
     internal int FullStripsForTest { get; private set; }
-
-    internal string? EmittedForTest => _emitted;
 
     /// <summary>流式缓冲从 <paramref name="text"/> 续写时同步状态（该文本已是清洗后的正文）。</summary>
     internal void Reset(string text)
@@ -507,15 +499,6 @@ public sealed partial class UserRow : TranscriptRow, IStreamingRow
 
     public override string Role => "user";
 
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.User,
-        Seq = Seq,
-        Text = Text,
-        Chars = EstimatedChars,
-        Images = Images.Select(i => new ImageRefSnapshot(i.FilePath, i.MimeType, i.Bytes)).ToList(),
-    };
-
     partial void OnTextChanged(string value)
     {
         OnPropertyChanged(nameof(HasText));
@@ -599,14 +582,6 @@ public sealed partial class AssistantRow : TranscriptRow, IStreamingRow
     partial void OnRawModeChanged(bool value) => OnPropertyChanged(nameof(ShowRendered));
 
     public override string Role => "agent";
-
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Assistant,
-        Seq = Seq,
-        Text = Text,
-        Chars = EstimatedChars,
-    };
 
     /// <summary>切分结果的正文来源（当前 Text 实例）：下面的区间都相对它。</summary>
     private string _splitSource = "";
@@ -1186,15 +1161,6 @@ public sealed partial class ThoughtRow : TranscriptRow, IStreamingRow
     public override bool Spine => true;
 
     public override string Role => "thought";
-
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Thought,
-        Seq = Seq,
-        Text = Text,
-        FoldMode = FoldMode,
-        Chars = EstimatedChars,
-    };
 
     /// <summary>思考时长（秒）；回放的行没有起止台账，返回 null，不补造时长。</summary>
     public double? DurationSeconds
@@ -1996,25 +1962,6 @@ public sealed partial class ToolRow : TranscriptRow
 
     public override string Role => "tool";
 
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Tool,
-        Seq = Seq,
-        CallId = CallId,
-        Name = Name,
-        KindTag = KindTag,
-        Title = Title,
-        Status = Status,
-        Path = Path,
-        FoldMode = FoldMode,
-        Sections = Sections
-            .Select(s => new ToolSectionSnapshot(s.Label, s.Kind, s.Body, s.ImagePath, s.RawBody))
-            .ToList(),
-        OutputPath = _fullOutput.SpilledPath,
-        OutputLength = _fullOutput.Length,
-        Chars = EstimatedChars,
-    };
-
     /// <summary>复活工具行：按快照记下的落盘路径接管全文文件，预览按需从文件首尾读取。</summary>
     internal void AdoptSpilledOutput(string path, int length)
     {
@@ -2048,8 +1995,6 @@ public sealed partial class ToolRow : TranscriptRow
     internal string? McpServerName => _mcpServer;
 
     internal string? McpToolName => _mcpTool;
-
-    internal string? McpActionName => _mcpAction;
 
     internal void SetMcpCall(string baseTitle, string? argumentSummary, string? server, string? tool, string? action)
     {
@@ -2261,9 +2206,6 @@ public sealed partial class ToolRow : TranscriptRow
     /// <summary>「查看全文 / 复制全文」异步入口：完整正文（落盘时按需回填），8 M 字符不阻塞 UI 线程。</summary>
     public Task<string> ReadFullOutputAsync(CancellationToken ct = default) => _fullOutput.ReadAsync(ct);
 
-    /// <summary>测试缝：全文存储（供内存用例等待落盘写任务结束）。</summary>
-    internal ToolOutputStore FullOutputStoreForTest => _fullOutput;
-
     /// <summary>
     /// 全文比内联段长说明确实截断过；直接拿全文长度和 64000 上限比，
     /// 避免「全文略超上限、带提示的内联文本反而更长」把「查看全文」入口藏掉。
@@ -2346,9 +2288,6 @@ public sealed partial class ToolRow : TranscriptRow
     }
 
     private bool _previewSourceLoading;
-
-    /// <summary>测试缝：后台预览源加载是否仍在进行（内存用例测量前等待落定）。</summary>
-    internal bool PreviewSourceLoadingForTest => _previewSourceLoading;
 
     private async Task LoadPreviewSourceAsync()
     {
@@ -3161,8 +3100,6 @@ public sealed partial class SystemRow(string text) : TranscriptRow
 
     public override string Role => "system";
 
-    public override RowSnapshot? Snapshot() =>
-        new() { Kind = RowSnapshotKind.System, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
 public sealed partial class LogRow(string text, string category = "event") : TranscriptRow
@@ -3175,14 +3112,6 @@ public sealed partial class LogRow(string text, string category = "event") : Tra
 
     public override string Role => "log";
 
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Log,
-        Seq = Seq,
-        Text = Text,
-        Category = Category,
-        Chars = EstimatedChars,
-    };
 }
 
 public sealed partial class ErrorRow(string text) : TranscriptRow
@@ -3193,8 +3122,6 @@ public sealed partial class ErrorRow(string text) : TranscriptRow
 
     public override string Role => "error";
 
-    public override RowSnapshot? Snapshot() =>
-        new() { Kind = RowSnapshotKind.Error, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
 /// <summary>
@@ -3221,15 +3148,6 @@ public sealed partial class AutomationEventRow(string text, string level = "info
     public override string Role => "validation";
 
     public override UiThickness ContainerMargin => new(0, 0, 0, 2);
-
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Automation,
-        Seq = Seq,
-        Text = Text,
-        Level = Level,
-        Chars = EstimatedChars,
-    };
 
     private static string Normalize(string? value) => value?.Trim().ToLowerInvariant() switch
     {
@@ -3283,8 +3201,6 @@ public sealed partial class AgentNoticeRow : TranscriptRow
 
     public override string Role => "system";
 
-    public override RowSnapshot? Snapshot() =>
-        new() { Kind = RowSnapshotKind.System, Seq = Seq, Text = Text, Chars = EstimatedChars };
 }
 
 // ───────────────────────────── 卡片：权限 / 提问 ─────────────────────────────
@@ -3740,16 +3656,6 @@ public sealed partial class PlanRow : TranscriptRow
 
     public override string Role => "plan";
 
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Plan,
-        Seq = Seq,
-        PlanEntries = Entries
-            .Select(e => new PlanEntrySnapshot(e.Content, e.Status, e.Priority))
-            .ToList(),
-        Chars = EstimatedChars,
-    };
-
     public int DoneCount => Entries.Count(e => e.IsDone);
 
     public int TotalCount => Entries.Count;
@@ -3897,19 +3803,6 @@ public sealed partial class CompactionRow : TranscriptRow
 
     public override double EstimatedRowHeight => IsOpen ? 360 : 44;
 
-    public override RowSnapshot? Snapshot() => new()
-    {
-        Kind = RowSnapshotKind.Compaction,
-        Seq = Seq,
-        TokensBefore = TokensBefore ?? -1,
-        TokensAfter = TokensAfter ?? -1,
-        ElapsedMs = ElapsedMs ?? -1,
-        Pending = Pending,
-        Summary = Summary,
-        MemoryPath = MemoryPath,
-        IsOpen = IsOpen,
-        Chars = EstimatedChars,
-    };
 }
 
 /// <summary>

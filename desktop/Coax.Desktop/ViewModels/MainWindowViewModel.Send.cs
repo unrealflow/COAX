@@ -115,9 +115,6 @@ public partial class MainWindowViewModel
 
     // ───────────────────────────── 任务编排（Ctrl+Shift+Enter） ─────────────────────────────
 
-    /// <summary>编排计划步骤上限的兜底值（真实值取 <c>workers.orchestrator.maxSteps</c>，默认 8，clamp 1–32）。</summary>
-    private const int OrchestratorMaxSteps = OrchestratorPolicy.DefaultMaxSteps;
-
     /// <summary>
     /// 编排入口：策略与 designer 可用性检查 → 规划回合 → 校验 / 一次修正 →
     /// 编译两条通道并启动。规划回合隐藏正文（计划 JSON 只通过卡片与 plan.json 体现）。

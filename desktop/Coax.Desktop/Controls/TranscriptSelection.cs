@@ -724,15 +724,6 @@ public sealed class TranscriptSelection
 
     // ─────────────────────────── 测试缝 ───────────────────────────
 
-    internal int CollectCountForTest => _collectCount;
-
-    internal int AdapterCountForTest => _adapters.Count;
-
-    internal void AddAdapterForTest(SelectableTextBlock block) =>
-        _adapters[block] = new SelectableTextTarget(block, _host);
-
-    internal TextTargetHit? AnchorForTest => _anchor;
-
     internal void SetTargetsForTest(IReadOnlyList<ITranscriptTextTarget> targets)
     {
         var copy = targets.ToList();
@@ -743,23 +734,6 @@ public sealed class TranscriptSelection
     internal void SetRealizedRangeForTest(int first, int last) => _testRealized = (first, last);
 
     internal void SetRowCountForTest(int count) => _testRowCount = count;
-
-    internal void BeginDragForTest(TextTargetHit anchor)
-    {
-        ResetAppliedRange();
-        CaptureAnchor(anchor);
-        _focus = anchor;
-        _dragging = true;
-        Apply(anchor, anchor);
-    }
-
-    internal void ApplyForTest(TextTargetHit anchor, TextTargetHit focus)
-    {
-        _focus = focus;
-        Apply(anchor, focus);
-    }
-
-    internal void ReleaseForTest() => Release();
 
     private static bool IsWordChar(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == '/';
@@ -837,12 +811,6 @@ public sealed class TranscriptSelection
         if (ReferenceEquals(visual, _host)) return true;
         return FindAncestor<MarkdownView>(visual) is not null ||
                FindAncestor<SelectableTextBlock>(visual) is not null;
-    }
-
-    internal bool HandleKeyForTest(Key key, KeyModifiers modifiers, object? source, IInputElement? focus = null)
-    {
-        HandleKey(key, modifiers, source, focus, out var handled);
-        return handled;
     }
 
     private ContextMenu BuildMenu()

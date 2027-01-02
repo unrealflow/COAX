@@ -180,10 +180,6 @@ public partial class FileTreeNode : ObservableObject
     /// <summary>把这条路径作为 <c>@相对路径</c> 引用插进对话草稿（不自动发送）。</summary>
     [RelayCommand]
     private void MenuAddToChat() { Owner?.RequestAddToChat(this); }
-    [RelayCommand]
-    private void EditCommit() { Owner?.CommitEdit(this); }
-    [RelayCommand]
-    private void EditCancel() { Owner?.CancelEdit(this); }
 }
 
 /// <summary>
@@ -533,7 +529,6 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
         else OpenPath(node);
     }
 
-    [RelayCommand]
     private void ToggleExpand(FileTreeNode? node)
     {
         if (node is null || !node.IsDir) return;
@@ -718,12 +713,6 @@ public partial class FileTreeViewModel : ObservableObject, IPaneFreezable
                 OwnerRef = this,
             });
         }
-    }
-
-    [RelayCommand]
-    private void NavigateCrumb(FileTreeCrumb? crumb)
-    {
-        if (crumb is not null) NavigateTo(crumb.FullPath);
     }
 
     /// <summary>单击面包屑：定位该目录/文件行并展开其父链（VS Code explorer breadcrumb 行为）。</summary>

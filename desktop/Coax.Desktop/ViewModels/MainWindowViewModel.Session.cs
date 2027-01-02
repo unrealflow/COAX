@@ -1037,9 +1037,6 @@ public partial class MainWindowViewModel
         ReleaseWakeTurn(runtime, promptId: null, stopReason: "hold-expired");
     }
 
-    /// <summary>测试缝：直接跑一次 wake 兜底检查。</summary>
-    internal void ExpireWakeHoldForTest(SessionRuntime runtime) => ExpireWakeHold(runtime);
-
     private void UpsertTool(GrokUpdate update, bool isUpdate, SessionRuntime runtime)
     {
         var call = update.ToolCall;

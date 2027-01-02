@@ -293,15 +293,11 @@ public partial class MainWindowViewModel : IAgentToolHost, IAgentCommandHost
     }
 
     /// <summary>打开 / 关闭 Agent 历史浮层（只在 Agent 表面使用；入口与 Ctrl+H 都汇到 ToggleHistory）。</summary>
-    [RelayCommand]
     private void ToggleSuperHistory()
     {
         SuperHistoryOpen = !SuperHistoryOpen;
         if (SuperHistoryOpen) RefreshSuperHistory();
     }
-
-    [RelayCommand]
-    private void CloseSuperHistory() => SuperHistoryOpen = false;
 
     /// <summary>命令面的 /history：与入口 / Ctrl+H 同一套归档行，只负责把浮层展开。</summary>
     private void OpenSuperHistoryFromCommand()

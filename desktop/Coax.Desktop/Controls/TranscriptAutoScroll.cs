@@ -287,9 +287,6 @@ public sealed class TranscriptAutoScroll : IDisposable
     /// <summary>宿主离树时不再补建 / 写入滚动偏移（模板重建后重新挂载再恢复）。</summary>
     private static bool CanAttach(ScrollViewer host) => host.IsAttachedToVisualTree();
 
-    /// <summary>测试缝：不依赖可视树直接创建行为（用于计时器 / 事件隔离单测）。</summary>
-    internal static TranscriptAutoScroll EnsureForTest(ScrollViewer host) => Ensure(host);
-
     /// <summary>取已有行为；没有但开关为真时补建（模板实例重建后重新挂载）。</summary>
     private static TranscriptAutoScroll? TryAttach(ScrollViewer? host)
     {
@@ -491,26 +488,6 @@ public sealed class TranscriptAutoScroll : IDisposable
             }
         }
     }
-
-    internal void SetModeForTest(Mode mode) => SetMode(mode);
-
-    internal void ScheduleHydrationForTest(int delayMs) => ScheduleHydration(delayMs);
-
-    internal void CancelHydrationForTest() => CancelHydration();
-
-    internal void SetHydrationDueAtForTest(long dueAtTickMs) => _hydrationDueAt = dueAtTickMs;
-
-    internal int HydrationTimerGenerationForTest => _hydrationTimerGeneration;
-
-    internal void OnHydrationElapsedForTest(int generation) => OnHydrationElapsed(generation);
-
-    internal long HydrationDueAtForTest => _hydrationDueAt;
-
-    internal object? HydrationTimerForTest => _hydrationTimer;
-
-    internal int HydrationTimerAllocationsForTest => _hydrationTimerAllocations;
-
-    internal void RaiseIntentForTest(IntentKind kind) => RaiseIntent(kind);
 
     private void Browse()
     {

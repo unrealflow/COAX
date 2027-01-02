@@ -741,9 +741,6 @@ public partial class MainWindowViewModel
         try { await runtime.DisposeAsync().ConfigureAwait(false); } catch (Exception) { /* 退出期竞态 */ }
     }
 
-    private static string NewMcpToken() =>
-        Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-
     // ───────────────────────────── 内部工具 ─────────────────────────────
 
     private void AddSystem(string text) => Rows.Add(new SystemRow(text));

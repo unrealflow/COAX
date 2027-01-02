@@ -1022,8 +1022,6 @@ public sealed partial class AutomationPageViewModel : ObservableObject
         return $"{slug}-{DateTime.Now:yyyyMMddHHmmss}";
     }
 
-    private static string NextHourText() => DateTime.Now.AddHours(1).ToString("HH:00");
-
     private static bool TryParseTime(string text, out int hour, out int minute)
     {
         hour = 0;

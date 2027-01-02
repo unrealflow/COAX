@@ -22,7 +22,6 @@ public partial class MainWindowViewModel
 {
     // ───────────────────────────── 覆盖层与快捷键 ─────────────────────────────
 
-    [RelayCommand]
     private void OpenPalette()
     {
         PaletteQuery = "";

@@ -650,8 +650,6 @@ public sealed partial class SessionStreamViewModel : ObservableObject
     private bool IsUnreadVisible(TranscriptRow row) =>
         !row.IsAbsorbed && (_host.ShowThinking || row is not ThoughtRow);
 
-    internal int UnreadPendingCountForTest => _unreadPending.Count;
-
     private void TrackUnreadPending(TranscriptRow row, SessionRuntime runtime)
     {
         if (row.IsAbsorbed || row is not IStreamingRow) return;
@@ -1011,20 +1009,6 @@ public sealed partial class SessionStreamViewModel : ObservableObject
 
     private static long _sameEntrySetChecksForTest;
     private static long _reorderMovesForTest;
-
-    /// <summary>U-18 测试缝：SameEntrySet 逐项核对次数与 ReorderEntries 实际 Move 次数。</summary>
-    internal static long SameEntrySetChecksForTest => Interlocked.Read(ref _sameEntrySetChecksForTest);
-
-    internal static long ReorderMovesForTest => Interlocked.Read(ref _reorderMovesForTest);
-
-    internal static void ResetNormalizeCountersForTest()
-    {
-        Interlocked.Exchange(ref _sameEntrySetChecksForTest, 0);
-        Interlocked.Exchange(ref _reorderMovesForTest, 0);
-    }
-
-    internal static void ReorderEntriesForTest(ToolBatchRow host, List<TranscriptRow> entries) =>
-        ReorderEntries(host, entries);
 
     /// <summary>集合不变时的顺序调整：两端顺序一致时零通知；否则按目标序映射逐位 Move，保住容器。</summary>
     private static void ReorderEntries(ToolBatchRow host, List<TranscriptRow> entries)
@@ -1618,13 +1602,6 @@ public sealed partial class SessionStreamViewModel : ObservableObject
         {
             return (null, ex.Message);
         }
-    }
-
-    internal async Task<bool> PrefetchEarlierPageForTest(SessionRuntime runtime)
-    {
-        PrefetchEarlierPage(runtime);
-        if (_earlierReadTask is not { } task) return false;
-        return await task.ConfigureAwait(false) is not null;
     }
 
     private void PrefetchEarlierPage(SessionRuntime runtime)
