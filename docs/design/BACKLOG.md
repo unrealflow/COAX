@@ -353,6 +353,14 @@ Super agent 的 `todo.complete` 复核 `Checks` / 证据后才落 Done。代码�
 | P1 | 批量/连续派发与 TODO 自动驾驶接入槽位、git worktree 真正创建模式（D-1 已确认只建空目录；真实 worktree 作为 P1 可选）、任务/Worker 面板、环境引导与清理、Super `create_session` 批量放宽（单次调用已接入槽位与首次注入） | 待排期 |
 | P2 | SSH 远端、槽位回收池、同文件冲突串行化、合并队列/PR、端口与构建缓存共享、旧 `worktree` 脚本面改名 | 待评估 |
 
+## 2.32 内置 Light 主题参考调研（2027-01-02）
+
+来源：`todo/2027-01-02-light-theme-reference-research.md`。只读调研 dsh 桌面版 0.3.0-rc.5、ZCode 4.2.0 @ `82a618d`、OpenBot 0.99.0 @ `6bf5af1` 的亮色主题令牌与对比度，未改源码、未跑探针。
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 内置 Light 取值调整 | 按调研建议调整 `CoaxPalette.BuiltinLight`：底 `#f6f7f9`、面板 `#eef0f4`、次要面板 `#e7eaef`、正文 `#1b1f24`、次级 `#58616d`、边框保持 `#d0d7de`、强调 `#0a5fb8`，并复核占位符 `CoaxMuted` 绑定与选中/hover 派生令牌 | 待实施（调研已完成） |
+
 ## 3. 验收缺口（实现已落地，证据缺失）
 | 项 | 来源 | 需要的证据 | 状态 |
 |---|---|---|---|
